@@ -40,7 +40,7 @@ The Runtime environment preface asks every task to append a bounded `[交付物]
 
 Remote Runtime toolbars keep model and reasoning information visible instead of silently omitting the controls.
 
-Antigravity reads the current model from the ACP session's `configOptions` when the CLI does not expose it in the result, so a completed turn reports the model it actually used. Remote Claude and Codex expose their model-advertised reasoning levels as the same switchable thinking control used locally; the selected level is a desktop-owned state carried in the next Gateway run input and mapped by the Host adapter to Claude SDK `effort` or Codex `turn/start.effort`. Antigravity, OpenCode and remote Pi do not expose a verified level catalogue, so they keep the read-only “思考 自动” status. The task-type control uses the explicit labels “任务类型：单智能体” and “任务类型：多智能体协作” in both the button and its menu.
+Antigravity reads the current model from the ACP session's `configOptions` when the CLI does not expose it in the result, so a completed turn reports the model it actually used. Remote Claude, Codex, Pi, OpenCode and Antigravity expose their model-advertised reasoning levels through the same switchable thinking control used locally; the selected level is a desktop-owned state carried in the next Gateway run input and applied by the Host adapter as Claude SDK `effort`, Codex `turn/start.effort`, ACP `session/set_config_option`, or Pi `set_thinking_level`. The task-type control uses the explicit labels “任务类型：单智能体” and “任务类型：多智能体协作” in both the button and its menu.
 
 ## Event presentation boundary
 

@@ -247,7 +247,7 @@ test("remote gateway plugin exposes a v1 run with event snapshots", async () => 
   );
   assert.deepEqual(capabilityBody.plugin, {
     id: "agents-one-plugin-sdk",
-    version: "0.1.10",
+    version: "0.1.11",
     kind: "remote-gateway",
   });
   assert.deepEqual(capabilityBody.capabilities.eventStream, {
@@ -1287,14 +1287,16 @@ test("OpenCode ACP Remote Adapter keeps answer, thought, tool, model and artifac
     "const fs=require('node:fs');",
     "const rl=require('node:readline').createInterface({input:process.stdin});",
     "const send=(v)=>process.stdout.write(JSON.stringify(v)+'\\n');",
+    "let thought='';",
     "rl.on('line',(line)=>{const m=JSON.parse(line);",
     "if(m.method==='initialize')send({id:m.id,result:{protocolVersion:1,agentInfo:{name:'OpenCode',version:'remote-test'},agentCapabilities:{sessionCapabilities:{resume:true}},configOptions:[{id:'model',category:'model',currentValue:{provider:'deepseek',id:'deepseek-v4-flash'}}]}});",
-    "else if(m.method==='session/new'||m.method==='session/resume')send({id:m.id,result:{sessionId:'remote-session'}});",
+    "else if(m.method==='session/new'||m.method==='session/resume')send({id:m.id,result:{sessionId:'remote-session',configOptions:[{id:'model',category:'model',options:[{value:'deepseek/deepseek-v4-flash'}]},{id:'thought_level',category:'thought_level',options:[{value:'low'},{value:'high'}]}]}});",
+    "else if(m.method==='session/set_config_option'){if(m.params.configId==='thought_level')thought=m.params.value;send({id:m.id,result:{}});}",
     "else if(m.method==='session/prompt'){fs.writeFileSync(process.cwd()+'/remote-output.txt','remote artifact');",
     "send({method:'session/update',params:{sessionId:'remote-session',update:{sessionUpdate:'agent_thought_chunk',content:{type:'text',text:'内部摘要'}}}});",
     "send({method:'session/update',params:{sessionId:'remote-session',update:{sessionUpdate:'tool_call',toolCallId:'call-1',title:'read',kind:'read',rawInput:{path:'README.md'}}}});",
     "send({method:'session/update',params:{sessionId:'remote-session',update:{sessionUpdate:'tool_call_update',toolCallId:'call-1',title:'read',status:'completed',content:[{type:'text',text:'ok'}]}}});",
-    "send({method:'session/update',params:{sessionId:'remote-session',update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'远程答复'}}}});",
+    "send({method:'session/update',params:{sessionId:'remote-session',update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'远程答复'+(thought?':'+thought:'')}}}});",
     "send({id:m.id,result:{stopReason:'end_turn',usage:{inputTokens:3,outputTokens:2}}});}});",
   ].join("");
   const adapter = createOpenCodeAcpAdapter({
@@ -1306,6 +1308,8 @@ test("OpenCode ACP Remote Adapter keeps answer, thought, tool, model and artifac
   assert.equal(probe.healthy, true);
   assert.equal(probe.protocolVersion, 1);
   assert.equal(probe.manifest.runtimeVersion, "remote-test");
+  const models = await adapter.listModels();
+  assert.deepEqual(models[0]?.reasoningEfforts, ["low", "high"]);
   const host = createRemoteCliHost({
     token: "host-token",
     runtimes: [
@@ -1329,7 +1333,7 @@ test("OpenCode ACP Remote Adapter keeps answer, thought, tool, model and artifac
     body: JSON.stringify({
       runtimeId: "opencode-remote",
       mode: "safe_write",
-      input: { text: "hello" },
+      input: { text: "hello", thinkingLevel: "high" },
     }),
   });
   const created = await response.json();
@@ -1345,7 +1349,7 @@ test("OpenCode ACP Remote Adapter keeps answer, thought, tool, model and artifac
     ).json();
   }
   assert.equal(run.status, "succeeded");
-  assert.equal(run.output, "远程答复");
+  assert.equal(run.output, "远程答复:high");
   assert.equal(run.sessionId, "remote-session");
   assert.deepEqual(run.model, {
     provider: "deepseek",
@@ -1363,7 +1367,8 @@ test("OpenCode ACP Remote Adapter keeps answer, thought, tool, model and artifac
   assert.equal(
     run.events.some(
       (event) =>
-        event.type === "assistant.completed" && event.data.text === "远程答复",
+        event.type === "assistant.completed" &&
+        event.data.text === "远程答复:high",
     ),
     true,
   );

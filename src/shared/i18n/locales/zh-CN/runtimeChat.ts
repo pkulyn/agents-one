@@ -175,7 +175,7 @@ export default {
     nativeDefault: "由当前智能体或模型自动管理",
     picker: "选择当前会话思考等级",
     title: "思考",
-    scope: "仅显示当前 Pi 模型实际支持的等级",
+    scope: "仅显示当前模型实际支持的等级",
     list: "思考等级列表",
     option: "{{label}}（{{level}}）",
     empty: "当前 Pi 模型未声明可切换的思考等级。",

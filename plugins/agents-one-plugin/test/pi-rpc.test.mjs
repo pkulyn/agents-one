@@ -21,6 +21,7 @@ if (args.includes("auth")) {
 const send = frame => process.stdout.write(JSON.stringify(frame) + "\n");
 const response = (req, data) => send({ id: req.id, type: "response", command: req.type, success: true, data });
 const sessionId = "pi-native-fixture-id";
+let thought = "";
 const resume = args.includes("--session");
 const office = Boolean(process.env.AGENTS_ONE_OFFICE_BRIDGE_URL);
 const fullAccess = process.env.AGENTS_ONE_PI_MODE === "full_access";
@@ -41,7 +42,11 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line", async 
       response(request, { sessionId, model: { id: "fixture-model", provider: "fixture" } });
       break;
     case "get_available_models":
-      response(request, { models: [{ id: "fixture-model", provider: "fixture", name: "Fixture Model" }] });
+      response(request, { models: [{ id: "fixture-model", provider: "fixture", name: "Fixture Model", thinkingLevelMap: { off: null, low: "low", high: "high" } }] });
+      break;
+    case "set_thinking_level":
+      thought = request.level;
+      response(request, {});
       break;
     case "get_session_stats":
       response(request, { contextUsage: { tokens: 100, contextWindow: 1000, percent: 10 } });
@@ -72,7 +77,7 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line", async 
         send({ type: "agent_end", messages: [{ role: "assistant", stopReason: "stop", usage: { input: 5, output: 3, totalTokens: 8 } }] });
         break;
       }
-      const output = request.message === "pending" ? "waiting" : resume ? "续聊" : "你好";
+      const output = (request.message === "pending" ? "waiting" : resume ? "续聊" : "你好") + (thought ? ":" + thought : "");
       send({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: output } });
       if (request.message === "pending") break;
       if (request.message === "write") {
@@ -116,9 +121,14 @@ function fixture(missingPolicy = false) {
     adapter,
     events,
     artifacts,
-    start(text, mode = "analysis", sessionId) {
+    start(text, mode = "analysis", sessionId, thinkingLevel) {
       return adapter.startRun(
-        { input: { text }, sessionId, execution: { permissionMode: mode } },
+        {
+          input: { text },
+          sessionId,
+          ...(thinkingLevel ? { thinkingLevel } : {}),
+          execution: { permissionMode: mode },
+        },
         {
           emit: (event) => events.push(event),
           publishArtifact: (artifact) => artifacts.push(artifact),
@@ -148,6 +158,8 @@ test("Pi RPC discovers its policy and continues the same workspace session", asy
       id: "fixture/fixture-model",
       provider: "fixture",
       displayName: "Fixture Model",
+      reasoningEfforts: ["low", "high"],
+      isDefault: true,
     },
   ]);
   const started = await f.start("read");
@@ -179,6 +191,18 @@ test("Pi RPC discovers its policy and continues the same workspace session", asy
     resolvePiToolPath(f.workspaceRoot, ["read"], "write", { path: "within" }),
     undefined,
   );
+});
+
+test("Pi applies the selected thinking level from model metadata", async () => {
+  const f = fixture();
+  const started = await f.start("read", "analysis", undefined, "high");
+  const completed = await waitFor(
+    f,
+    started.vendorRunId,
+    (x) => x.status !== "running",
+  );
+  assert.equal(completed.status, "succeeded", completed.error);
+  assert.equal(completed.output, "你好:high");
 });
 
 test("Pi gates prompting on its policy, publishes confirmed writes and cancels an active turn", async () => {

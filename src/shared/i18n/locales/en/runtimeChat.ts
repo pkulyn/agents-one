@@ -201,7 +201,7 @@ export default {
     nativeDefault: "Managed by this Runtime or model",
     picker: "Choose a reasoning level for this conversation",
     title: "Reasoning",
-    scope: "Only levels supported by the current Pi model are shown",
+    scope: "Only levels supported by the current model are shown",
     list: "Reasoning level list",
     option: "{{label}} ({{level}})",
     empty: "The current Pi model did not declare switchable reasoning levels.",

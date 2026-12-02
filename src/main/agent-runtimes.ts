@@ -3938,8 +3938,9 @@ function baseRuntimeControlCommands(
     });
   }
   if (
-    ["pi", "one", "codex", "claude-code"].includes(runtime.kind) ||
-    (runtime.kind === "opencode" && runtime.location === "local")
+    ["pi", "one", "codex", "claude-code", "opencode", "antigravity"].includes(
+      runtime.kind,
+    )
   ) {
     commands.push({
       name: "thinking",
@@ -4314,13 +4315,6 @@ export async function getAgentRuntimeCommandCatalog(
         );
         nativeCommands = remote.commands;
       }
-      // Remote Pi exposes no verified reasoning-level catalogue; keep the
-      // honest read-only "auto" status instead of a control whose Host route
-      // is absent.
-      if (runtime.kind === "pi" && runtime.location === "remote")
-        nativeCommands = nativeCommands.filter(
-          (command) => command.name !== "thinking",
-        );
     } catch {
       // Legacy and degraded gateways retain their ordinary chat path.
     }
@@ -4506,11 +4500,14 @@ async function executeAgentRuntimeCommandOnce(
       : { type: "error", message: "停止任务失败，请稍后重试。" };
   }
 
-  // Codex and Claude effort is a desktop-owned selection carried on the next
-  // run; their Hosts do not expose the optional Gateway command routes.
+  // Codex, Claude and the remote ACP/Pi providers keep effort selection on the
+  // desktop and carry it on the next run; their Hosts do not expose the
+  // optional Gateway command routes.
   const desktopThinking =
     name === "thinking" &&
-    (runtime.kind === "codex" || runtime.kind === "claude-code");
+    ["codex", "claude-code", "pi", "opencode", "antigravity"].includes(
+      runtime.kind,
+    );
 
   if (
     isAgentsOneGatewayRuntime(runtime) &&
@@ -4700,6 +4697,35 @@ async function executeAgentRuntimeCommandOnce(
   }
 
   if (name === "thinking") {
+    // Remote ACP/Pi providers expose their level catalogue through /models;
+    // the Host applies the selected level on the next native turn.
+    if (
+      isAgentsOneGatewayRuntime(runtime) &&
+      ["pi", "opencode", "antigravity"].includes(runtime.kind)
+    ) {
+      const models = await runtimeModels(runtime, request.sessionId);
+      const requestedModel = request.model || runtime.config.model;
+      const model =
+        models.find((item) => item.id === requestedModel) ||
+        models.find((item) => item.id === "default") ||
+        models.find((item) => item.isDefault) ||
+        (models.length === 1 ? models[0] : undefined);
+      const levels = model?.reasoningEfforts || [];
+      if (!args)
+        return {
+          type: "needs-input",
+          input: "thinking-picker",
+          thinkingLevels: levels,
+          thinkingLevel:
+            request.thinkingLevel || model?.defaultReasoningEffort || "",
+        };
+      if (!levels.includes(args))
+        return {
+          type: "error",
+          message: "该模型不支持所选思考等级，请重新选择。",
+        };
+      return { type: "handled", statePatch: { thinkingLevel: args } };
+    }
     if (runtime.kind === "opencode") {
       const controls = await openCodeRuntimeModelControls(
         runtime.config,

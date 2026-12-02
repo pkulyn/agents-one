@@ -173,6 +173,7 @@ test("OpenCode lists selectable models from ACP config options", async () => {
       {
         id: "opencode-go/deepseek-v4.1-flash",
         displayName: "OpenCode Go/DeepSeek V4.1 Flash",
+        isDefault: true,
       },
       { id: "opencode-go/glm-5.3" },
     ]);

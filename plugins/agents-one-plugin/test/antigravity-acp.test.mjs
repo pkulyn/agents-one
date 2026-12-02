@@ -16,6 +16,7 @@ if (!process.env.SSH_CONNECTION) process.exit(5);
 const send = (v) => process.stdout.write(JSON.stringify(v) + "\n");
 const respond = (id, result) => send({ jsonrpc: "2.0", id, result });
 let pendingPromptId;
+let thought = "";
 createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line", (line) => {
   const m = JSON.parse(line);
   if (m.method === "initialize") {
@@ -27,8 +28,13 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line", (line)
       send({ jsonrpc: "2.0", id: m.id, error: { code: -32000, message: "sign in required" } });
       return;
     }
-    respond(m.id, { sessionId: "agy-fixture-session", configOptions: [{ id: "model", category: "model", options: [{ value: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" }, { value: "claude-sonnet-4-6" }] }] });
+    respond(m.id, { sessionId: "agy-fixture-session", configOptions: [{ id: "model", category: "model", options: [{ value: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" }, { value: "claude-sonnet-4-6" }] }, { id: "thought_level", category: "thought_level", options: [{ value: "low" }, { value: "high" }] }] });
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "agy-fixture-session", update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "思考完成" } } } });
+    return;
+  }
+  if (m.method === "session/set_config_option") {
+    if (m.params.configId === "thought_level") thought = m.params.value;
+    respond(m.id, {});
     return;
   }
   if (m.method === "session/cancel") {
@@ -42,7 +48,7 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line", (line)
     if (m.params.sessionId !== "agy-fixture-session") process.exit(6);
     pendingPromptId = m.id;
     if (args.includes("--hang")) return;
-    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "agy-fixture-session", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "你好" } } } });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "agy-fixture-session", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "你好" + (thought ? ":" + thought : "") } } } });
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "agy-fixture-session", update: { sessionUpdate: "tool_call", toolCallId: "t1", title: "ls", kind: "read", rawInput: { path: "." } } } });
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "agy-fixture-session", update: { sessionUpdate: "tool_call_update", toolCallId: "t1", title: "ls", status: "completed", kind: "read", content: [{ type: "text", text: "ok" }] } } });
     respond(m.id, { stopReason: "end_turn", usage: { inputTokens: 11, outputTokens: 7, totalTokens: 18 } });
@@ -76,9 +82,14 @@ function fixture(extraArgs = []) {
     geminiHome,
     adapter,
     events,
-    start(text, mode = "analysis", sessionId) {
+    start(text, mode = "analysis", sessionId, thinkingLevel) {
       return adapter.startRun(
-        { input: { text }, sessionId, execution: { permissionMode: mode } },
+        {
+          input: { text },
+          sessionId,
+          ...(thinkingLevel ? { thinkingLevel } : {}),
+          execution: { permissionMode: mode },
+        },
         { emit: (event) => events.push(event) },
       );
     },
@@ -158,9 +169,26 @@ test("Antigravity surfaces sign-in required errors from the ACP server", async (
 test("Antigravity lists selectable models from ACP config options", async () => {
   const { adapter } = fixture();
   assert.deepEqual(await adapter.listModels(), [
-    { id: "gemini-4-hydrogen", displayName: "Gemini 4 Hydrogen" },
-    { id: "claude-sonnet-4-6" },
+    {
+      id: "gemini-4-hydrogen",
+      displayName: "Gemini 4 Hydrogen",
+      reasoningEfforts: ["low", "high"],
+      isDefault: true,
+    },
+    { id: "claude-sonnet-4-6", reasoningEfforts: ["low", "high"] },
   ]);
+});
+
+test("Antigravity applies the selected thinking level before a turn", async () => {
+  const { adapter, start } = fixture();
+  const next = await start("你好", "analysis", undefined, "high");
+  const completed = await waitFor(
+    adapter,
+    next.vendorRunId,
+    (state) => state.status !== "running",
+  );
+  assert.equal(completed.status, "succeeded", completed.error);
+  assert.equal(completed.output, "你好:high");
 });
 
 test("Antigravity cancels a pending turn through session/cancel", async () => {

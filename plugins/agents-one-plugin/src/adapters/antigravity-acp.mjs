@@ -381,6 +381,8 @@ async function execute(run, input, context, options) {
       run.model = configuredModel(updated, model(requestedModel));
     }
     run.model = run.model || model(session.init?.model);
+    const thinkingLevel = input.thinkingLevel || input.input?.thinkingLevel;
+    if (thinkingLevel) await run.client.setThinking(thinkingLevel);
     const result = record(
       await run.client.prompt(
         office
@@ -534,10 +536,13 @@ export function createAntigravityAcpAdapter(options = {}) {
             typeof item === "object" &&
             (item.id === "model" || item.category === "model"),
         );
+        const thinking = client.thinkingOptions();
+        const levels = thinking?.values || [];
         return Array.isArray(modelOption?.options)
-          ? modelOption.options.slice(0, 100).flatMap((item) => {
+          ? modelOption.options.slice(0, 100).flatMap((item, index) => {
               if (!item || typeof item.value !== "string" || !item.value.trim())
                 return [];
+              const id = item.value.trim();
               const label =
                 typeof item.name === "string" && item.name.trim()
                   ? item.name.trim()
@@ -546,8 +551,13 @@ export function createAntigravityAcpAdapter(options = {}) {
                     : undefined;
               return [
                 {
-                  id: item.value.trim(),
+                  id,
                   ...(label ? { displayName: label } : {}),
+                  ...(levels.length ? { reasoningEfforts: levels } : {}),
+                  ...(index === 0 && thinking?.current
+                    ? { defaultReasoningEffort: thinking.current }
+                    : {}),
+                  ...(index === 0 ? { isDefault: true } : {}),
                 },
               ];
             })

@@ -624,6 +624,9 @@ async function executePi(run, input, context, options) {
           ? { provider: state.model.provider }
           : {}),
       };
+    const thinkingLevel = input.thinkingLevel || input.input?.thinkingLevel;
+    if (thinkingLevel)
+      await client.request("set_thinking_level", { level: thinkingLevel });
     if (run.cancelled) return;
     run.prompted = true;
     const acknowledgement = await client.request("prompt", {
@@ -818,6 +821,13 @@ export function createPiRpcAdapter(options = {}) {
           true,
         );
         await inspectPi(client);
+        const state = await client.request("get_state", {});
+        const currentModel =
+          state?.model &&
+          typeof state.model.provider === "string" &&
+          typeof state.model.id === "string"
+            ? `${state.model.provider}/${state.model.id}`
+            : undefined;
         const response = await client.request("get_available_models", {});
         const models = Array.isArray(response?.models) ? response.models : [];
         return models.slice(0, 100).flatMap((entry) => {
@@ -829,12 +839,32 @@ export function createPiRpcAdapter(options = {}) {
             !entry.id.trim()
           )
             return [];
+          const thinkingLevelMap =
+            entry.thinkingLevelMap &&
+            typeof entry.thinkingLevelMap === "object" &&
+            !Array.isArray(entry.thinkingLevelMap)
+              ? Object.entries(entry.thinkingLevelMap)
+                  .filter(
+                    ([level, mapped]) =>
+                      typeof level === "string" && mapped !== null,
+                  )
+                  .map(([level]) => level.trim())
+                  .filter(Boolean)
+              : entry.reasoning === true
+                ? ["off", "minimal", "low", "medium", "high"]
+                : [];
           return [
             {
               id: `${entry.provider.trim()}/${entry.id.trim()}`,
               provider: entry.provider.trim(),
               ...(typeof entry.name === "string" && entry.name.trim()
                 ? { displayName: entry.name.trim() }
+                : {}),
+              ...(thinkingLevelMap.length
+                ? { reasoningEfforts: thinkingLevelMap }
+                : {}),
+              ...(currentModel === `${entry.provider.trim()}/${entry.id.trim()}`
+                ? { isDefault: true }
                 : {}),
             },
           ];

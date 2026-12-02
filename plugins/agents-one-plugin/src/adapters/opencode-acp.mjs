@@ -492,6 +492,7 @@ export class AcpClient {
     this.nextId = 1;
     this.pending = new Map();
     this.sessionId = undefined;
+    this.configOptions = [];
     this.replayingHistory = false;
     this.closed = false;
     this.lines = createInterface({ input: child.stdout });
@@ -794,7 +795,53 @@ export class AcpClient {
     if (typeof sessionId !== "string" || !sessionId.trim())
       throw new Error("OpenCode ACP 未返回有效 sessionId。");
     this.sessionId = sessionId;
+    this.configOptions = Array.isArray(result.configOptions)
+      ? result.configOptions
+      : Array.isArray(init.configOptions)
+        ? init.configOptions
+        : [];
     return { sessionId, init, result };
+  }
+
+  /** ACP agents expose provider-declared thought levels as a config option. */
+  thinkingOptions() {
+    const option = this.configOptions.find(
+      (item) =>
+        item &&
+        typeof item === "object" &&
+        (item.category === "thought_level" ||
+          item.id === "variant" ||
+          item.id === "thinking"),
+    );
+    if (
+      !option ||
+      typeof option.id !== "string" ||
+      !Array.isArray(option.options)
+    )
+      return undefined;
+    return {
+      id: option.id,
+      values: option.options.flatMap((entry) =>
+        entry && typeof entry.value === "string" ? [entry.value] : [],
+      ),
+      current:
+        typeof option.currentValue === "string"
+          ? option.currentValue
+          : typeof option.value === "string"
+            ? option.value
+            : undefined,
+    };
+  }
+
+  async setThinking(level) {
+    const option = this.thinkingOptions();
+    if (!option?.values.includes(level))
+      throw new Error("ACP 未提供该思考等级。");
+    await this.request("session/set_config_option", {
+      sessionId: this.sessionId,
+      configId: option.id,
+      value: level,
+    });
   }
 
   prompt(value, timeoutMs) {
@@ -1073,6 +1120,8 @@ async function executeRun(run, input, context, options) {
     }
     run.model =
       run.model || modelFromInit(session.init) || model(session.result.model);
+    const thinkingLevel = input.thinkingLevel || input.input?.thinkingLevel;
+    if (thinkingLevel) await run.client.setThinking(thinkingLevel);
     const result = record(
       await run.client.prompt(
         input.input?.text || input.text || "",
@@ -1253,24 +1302,39 @@ export function createOpenCodeAcpAdapter(options = {}) {
             typeof item === "object" &&
             (item.id === "model" || item.category === "model"),
         );
-        return Array.isArray(modelOption?.options)
-          ? modelOption.options.slice(0, 100).flatMap((item) => {
+        const current =
+          modelFromInit(session.init) || model(session.result?.model);
+        const currentId = current
+          ? `${current.provider || ""}/${current.id}`
+          : undefined;
+        const thinking = client.thinkingOptions();
+        const levels = thinking?.values || [];
+        const models = Array.isArray(modelOption?.options)
+          ? modelOption.options.slice(0, 100).flatMap((item, index) => {
               if (!item || typeof item.value !== "string" || !item.value.trim())
                 return [];
+              const id = item.value.trim();
               const label =
                 typeof item.name === "string" && item.name.trim()
                   ? item.name.trim()
                   : typeof item.label === "string" && item.label.trim()
                     ? item.label.trim()
                     : undefined;
+              const selected = currentId ? id === currentId : index === 0;
               return [
                 {
-                  id: item.value.trim(),
+                  id,
                   ...(label ? { displayName: label } : {}),
+                  ...(levels.length ? { reasoningEfforts: levels } : {}),
+                  ...(selected && thinking?.current
+                    ? { defaultReasoningEffort: thinking.current }
+                    : {}),
+                  ...(selected ? { isDefault: true } : {}),
                 },
               ];
             })
           : [];
+        return models;
       } catch {
         return [];
       } finally {

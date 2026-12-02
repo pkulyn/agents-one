@@ -21,7 +21,7 @@ import {
 } from "./event-stream.mjs";
 
 export const AGENTS_ONE_PLUGIN_ID = "agents-one-plugin-sdk";
-export const AGENTS_ONE_PLUGIN_VERSION = "0.1.10";
+export const AGENTS_ONE_PLUGIN_VERSION = "0.1.11";
 const MAX_ARTIFACT_UPLOAD_REQUEST_BYTES = 16 * 1024 * 1024;
 const MAX_UPLOADED_INPUTS = 64;
 const MAX_INPUT_ARTIFACTS_PER_RUN = 16;
