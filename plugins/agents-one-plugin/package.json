@@ -1,6 +1,6 @@
 {
   "name": "@agents-one/plugin-sdk",
-  "version": "0.1.6",
+  "version": "0.1.11",
   "description": "Agents One Remote Gateway and local CLI adapter plugin SDK",
   "license": "MIT",
   "type": "module",

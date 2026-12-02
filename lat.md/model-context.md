@@ -18,6 +18,8 @@ The native Hermes context gauge resolves its window size as: config override (ac
 
 Local Runtime conversations add their own model owner ahead of that chain: Run-reported window → Pi catalogue or exact `models.json` override → native config/provider discovery → static heuristic. This is required for Pi custom providers such as `ark`, whose model-specific window exists in Pi's catalogue but is not available through the Hermes provider discovery table.
 
+Remote Runtime conversations use the same fallback chain after any provider-reported value: the Gateway's model/usage metadata, then the desktop model catalogue or provider discovery (the main-process lookup no longer rejects remote Runtime IDs), then the static heuristic. An adapter that reports context occupancy without a window still receives a gauge, but the window and/or input-token-only numerator are marked as estimated in the tooltip. Pi reports both values through `get_session_stats`, Claude derives them from `modelUsage`, and Codex forwards native turn usage when available.
+
 ## Occupancy estimate when the provider omits usage
 
 The gauge's numerator resolves as: exact payload counts (`context_used`, else prompt tokens) → a chars/4 transcript estimate → the previous turn's value. Without the estimate the gauge went blank on providers that return no usage at all (#789).

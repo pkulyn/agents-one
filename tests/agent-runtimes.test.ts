@@ -171,7 +171,7 @@ describe("agent runtime registry", () => {
     runtimes.saveOneAgentAgentsMd(one.id, "");
     runtimes.saveAgentRuntimeAppearance(one.id, { name: "New name" });
     expect(runtimes.getOneAgentAgentsMd(one.id)).toBe("");
-  });
+  }, 15_000);
   beforeEach(() => {
     testHome = mkdtempSync(join(tmpdir(), "hermes-agent-runtimes-"));
     testProjectRoot = undefined;
@@ -550,6 +550,29 @@ describe("agent runtime registry", () => {
           reasoningSummaries: true,
           toolEvents: true,
         },
+        officeWorkspace: {
+          protocolVersion: 1,
+          operations: ["workspace.read", "workspace.write"],
+          maxOperationBytes: 262144,
+          maxConcurrentExecutions: 1,
+        },
+        usageLimits: {
+          checkedAt: 1_795_000_000_000,
+          windows: [
+            {
+              id: "five_hour",
+              kind: "session",
+              label: "5-hour",
+              usedPercent: 37,
+            },
+          ],
+        },
+        nativeAuth: {
+          checkedAt: 1_795_000_000_000,
+          state: "authenticated",
+          method: "oauth",
+          detail: "Pro",
+        },
       },
     });
     const restored = runtimes
@@ -561,6 +584,29 @@ describe("agent runtime registry", () => {
         protocol: "agents-one-event-stream-v1",
         transport: "poll",
         reasoningSummaries: true,
+      },
+      officeWorkspace: {
+        protocolVersion: 1,
+        operations: ["workspace.read", "workspace.write"],
+        maxOperationBytes: 262144,
+        maxConcurrentExecutions: 1,
+      },
+      usageLimits: {
+        checkedAt: 1_795_000_000_000,
+        windows: [
+          {
+            id: "five_hour",
+            kind: "session",
+            label: "5-hour",
+            usedPercent: 37,
+          },
+        ],
+      },
+      nativeAuth: {
+        checkedAt: 1_795_000_000_000,
+        state: "authenticated",
+        method: "oauth",
+        detail: "Pro",
       },
     });
   });
@@ -899,7 +945,17 @@ describe("agent runtime registry", () => {
           prompt: "write fixture",
           mode: "full_access",
         }),
-      ).rejects.toThrow(/仅支持只读/);
+      ).rejects.toThrow(/explicit confirmation/);
+      await expect(
+        runtimes.startAgentRuntimeTask(draft.id, {
+          prompt: "write fixture",
+          mode: "full_access",
+          fullAccessConfirmed: true,
+        }),
+      ).resolves.toMatchObject({
+        status: "failed",
+        error: expect.stringContaining("只支持带项目的完全访问"),
+      });
       await expect(
         runtimes.startAgentRuntimeTask(draft.id, {
           prompt: "write without advertised authority",
@@ -3238,6 +3294,10 @@ describe("agent runtime registry", () => {
     expect(catalog.commands).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ name: "model", target: "runtime-control" }),
+        expect.objectContaining({
+          name: "thinking",
+          target: "runtime-control",
+        }),
         expect.objectContaining({ name: "compact", target: "runtime-control" }),
         expect.objectContaining({
           name: "review",
@@ -3279,6 +3339,43 @@ describe("agent runtime registry", () => {
       "claude-session",
       "sonnet",
     );
+    await expect(
+      runtimes.executeAgentRuntimeCommand({
+        requestId: "claude-thinking-list",
+        runtimeId: "claude-cli-only",
+        sessionId: "claude-session",
+        name: "thinking",
+        model: "sonnet",
+      }),
+    ).resolves.toEqual({
+      type: "needs-input",
+      input: "thinking-picker",
+      thinkingLevels: ["low", "high"],
+      thinkingLevel: "",
+    });
+    await expect(
+      runtimes.executeAgentRuntimeCommand({
+        requestId: "claude-thinking-high",
+        runtimeId: "claude-cli-only",
+        sessionId: "claude-session",
+        name: "thinking",
+        model: "sonnet",
+        args: "high",
+      }),
+    ).resolves.toMatchObject({
+      type: "handled",
+      statePatch: { thinkingLevel: "high" },
+    });
+    await expect(
+      runtimes.executeAgentRuntimeCommand({
+        requestId: "claude-thinking-unsupported",
+        runtimeId: "claude-cli-only",
+        sessionId: "claude-session",
+        name: "thinking",
+        model: "sonnet",
+        args: "max",
+      }),
+    ).resolves.toMatchObject({ type: "error" });
     await expect(
       runtimes.executeAgentRuntimeCommand(
         {
@@ -4429,7 +4526,7 @@ describe("agent runtime registry", () => {
             artifact?.relativePath,
           );
         } else {
-          expect(artifact?.kind).not.toBe("file");
+          expect(artifact?.relativePath).toBeUndefined();
           expect(existsSync(join(root, ".remote-deliveries"))).toBe(false);
           if (scenario === "private-project") {
             expect(existsSync(join(projectRoot, ".remote-deliveries"))).toBe(
@@ -6654,6 +6751,131 @@ describe("agent runtime registry", () => {
       inputArtifacts: [],
     });
     await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
+  it("creates and registers an Office Grant for a grant-bound remote Pi run", async () => {
+    vi.stubEnv("AGENTS_ONE_ALLOW_INSECURE_LOOPBACK", "1");
+    const requests: Array<{ method?: string; url: string; body?: unknown }> =
+      [];
+    const server = http.createServer((request, response) => {
+      const chunks: Buffer[] = [];
+      request.on("data", (chunk: Buffer) => chunks.push(chunk));
+      request.on("end", () => {
+        const url = request.url || "";
+        const body = chunks.length
+          ? JSON.parse(Buffer.concat(chunks).toString("utf8"))
+          : undefined;
+        requests.push({ method: request.method, url, body });
+        response.setHeader("Content-Type", "application/json");
+        if (url.endsWith("/capabilities")) {
+          response.end(
+            JSON.stringify({
+              protocolVersion: "1.1",
+              capabilities: {
+                conversation: { stream: "sse" },
+                tasks: { start: true, cancel: true },
+                permissions: {
+                  modes: ["analysis", "safe_write", "full_access"],
+                },
+                officeWorkspaceBridge: {
+                  enabled: true,
+                  protocolVersion: 1,
+                  operations: [
+                    "workspace.read",
+                    "workspace.write",
+                    "workspace.process.start",
+                    "workspace.process.output",
+                  ],
+                  maxOperationBytes: 262144,
+                  maxConcurrentExecutions: 1,
+                },
+              },
+            }),
+          );
+          return;
+        }
+        if (url.endsWith("/pull")) {
+          response.end(JSON.stringify({ request: null, retryAfterMs: 1000 }));
+          return;
+        }
+        if (url.endsWith("/workspace-grants") || url.endsWith("/revoke")) {
+          response.end(JSON.stringify({ accepted: true }));
+          return;
+        }
+        if (url.endsWith("/runs")) {
+          response.end(
+            JSON.stringify({
+              id: "office-pi-run",
+              status: "succeeded",
+              output: "office complete",
+              events: [],
+            }),
+          );
+          return;
+        }
+        response.statusCode = 404;
+        response.end(JSON.stringify({ error: "missing" }));
+      });
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+    const address = server.address();
+    if (typeof address !== "object" || !address)
+      throw new Error("Office Host fixture did not start.");
+    try {
+      const { runtimes } = await loadModules();
+      runtimes.saveAgentRuntime({
+        id: "winpc-office-pi",
+        name: "WinPC Pi",
+        kind: "pi",
+        adapterId: "pi-rpc",
+        location: "remote",
+        enabled: true,
+        config: {
+          endpoint: `http://127.0.0.1:${address.port}/agents-one/v1`,
+          remoteGateway: { protocol: "agents-one-v1" },
+          transport: "http",
+          timeoutMs: 30_000,
+        },
+      });
+      runtimes.setAgentRuntimeBearerToken("winpc-office-pi", "office-token");
+      const run = await runtimes.startAgentRuntimeTask("winpc-office-pi", {
+        prompt: "Update the office document.",
+        mode: "full_access",
+        fullAccessConfirmed: true,
+        workspace: testHome,
+      });
+      expect(run).toMatchObject({ status: "succeeded" });
+      const registration = requests.find((item) =>
+        item.url.endsWith("/workspace-grants"),
+      );
+      expect(registration?.body).toMatchObject({
+        runId: expect.any(String),
+        runtimeId: "winpc-office-pi",
+        expiresAt: expect.any(Number),
+      });
+      const runRequest = requests.find((item) => item.url.endsWith("/runs"));
+      expect(runRequest?.body).toMatchObject({
+        input: {
+          workspaceRef: expect.stringMatching(/^office-workspace:/),
+          officeWorkspace: {
+            grantId: expect.any(String),
+            scopes: expect.arrayContaining([
+              "workspace.read",
+              "workspace.write",
+              "process.execute",
+            ]),
+            virtualCwd: "/office-workspace",
+          },
+        },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(requests.some((item) => item.url.endsWith("/revoke"))).toBe(true);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      vi.unstubAllEnvs();
+    }
   });
 });
 

@@ -109,6 +109,23 @@ function fixture(hooksApplied = true, beforeClose) {
       iterator.initializationResult = async () => ({
         hooks_applied: hooksApplied,
       });
+      iterator.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET =
+        async () => ({
+          rate_limits_available: true,
+          rate_limits: {
+            five_hour: {
+              utilization: 37,
+              resets_at: "2026-11-30T10:00:00.000Z",
+            },
+            seven_day: { utilization: 64, resets_at: null },
+            extra_usage: {
+              is_enabled: true,
+              monthly_limit: 100,
+              used_credits: 25,
+              utilization: 25,
+            },
+          },
+        });
       iterator.close = async () => {
         await beforeClose?.();
         return iterator.return();
@@ -159,7 +176,9 @@ test("Claude keeps native session identity and read-only tool authority", async 
   assert.equal(first.sessionId, session);
   assert.equal(first.output, "read");
   assert.deepEqual(captured[0].tools, ["Read", "Glob", "Grep"]);
-  assert.deepEqual(captured[0].settingSources, []);
+  // The native Claude login lives in user settings; restricted modes still
+  // load that source while the tool allowlist bounds execution.
+  assert.deepEqual(captured[0].settingSources, ["user"]);
   assert.deepEqual(
     events.map((x) => x.type),
     ["assistant.delta", "assistant.completed"],
@@ -173,6 +192,25 @@ test("Claude keeps native session identity and read-only tool authority", async 
   );
   assert.equal(result.status, "succeeded", result.error);
   assert.equal(captured[1].resume, session);
+});
+
+test("Claude forwards the selected reasoning effort to the SDK", async () => {
+  const { adapter, captured } = fixture();
+  const started = await adapter.startRun(
+    {
+      input: { text: "read" },
+      thinkingLevel: "high",
+      execution: { permissionMode: "analysis" },
+    },
+    { emit: () => undefined },
+  );
+  const completed = await waitFor(
+    adapter,
+    started.vendorRunId,
+    (state) => state.status !== "running",
+  );
+  assert.equal(completed.status, "succeeded", completed.error);
+  assert.equal(captured[0].effort, "high");
 });
 
 test("Claude publishes confirmed workspace writes and can cancel an SDK run", async () => {
@@ -210,6 +248,7 @@ test("Claude publishes confirmed workspace writes and can cancel an SDK run", as
     inputTokens: 11,
     outputTokens: 7,
     totalTokens: 18,
+    contextUsedTokens: 11,
   });
 
   const waiting = await start("pending");
@@ -271,7 +310,19 @@ test("Claude acknowledges cancellation while SDK query cleanup is still pending"
 });
 
 test("Claude verifies hook registration during probe and stops before sending a prompt without it", async () => {
-  assert.equal((await fixture().adapter.probe()).healthy, true);
+  const probe = await fixture().adapter.probe();
+  assert.equal(probe.healthy, true);
+  assert.deepEqual(
+    probe.capabilities.usageLimits.windows.map((window) => [
+      window.id,
+      window.usedPercent,
+    ]),
+    [
+      ["five_hour", 37],
+      ["seven_day", 64],
+      ["monthly_spend", 25],
+    ],
+  );
   const { adapter, start, artifacts, events } = fixture(false);
   assert.equal((await adapter.probe()).healthy, false);
   const started = await start("write", "safe_write");
@@ -283,4 +334,210 @@ test("Claude verifies hook registration during probe and stops before sending a 
   assert.match(state.error, /did not confirm Host tool-policy registration/);
   assert.equal(artifacts.length, 0);
   assert.equal(events.length, 0);
+});
+
+test("Claude full_access routes Office tools through the Office workspace queue", async () => {
+  const root = mkdtempSync(join(tmpdir(), "agents-one-claude-office-"));
+  mkdirSync(join(root, "project"));
+  const workspace = join(root, "project");
+  const captured = [];
+  const events = [];
+  const artifacts = [];
+  const writes = [];
+  const results = new Map();
+  const workspaceBridge = {
+    enqueue(_grantId, request) {
+      writes.push(request);
+      const data =
+        request.operation === "workspace.read"
+          ? { content: "claude-office", sha256: "a".repeat(64) }
+          : request.operation === "workspace.write"
+            ? { path: request.path, sha256: "b".repeat(64) }
+            : {};
+      setTimeout(
+        () =>
+          results.set(request.requestId, {
+            protocolVersion: 1,
+            requestId: request.requestId,
+            status: "succeeded",
+            summary: "fixture",
+            data,
+          }),
+        0,
+      );
+    },
+    getResult(_grantId, requestId) {
+      return results.get(requestId);
+    },
+  };
+  const adapter = createClaudeAgentSdkAdapter({
+    workspaceRoot: workspace,
+    query({ prompt, options }) {
+      captured.push(options);
+      const iterator = (async function* () {
+        await prompt.next();
+        yield {
+          type: "system",
+          subtype: "init",
+          session_id: session,
+          model: "fixture-model",
+          cwd: workspace,
+        };
+        const write = options.mcpServers.office.instance._registeredTools.write;
+        await write.handler(
+          { path: "/office-workspace/out.txt", content: "claude-office" },
+          {},
+        );
+        yield {
+          type: "assistant",
+          session_id: session,
+          message: {
+            content: [
+              {
+                type: "tool_use",
+                id: "office-write",
+                name: "mcp__office__write",
+              },
+            ],
+          },
+        };
+        yield {
+          type: "user",
+          session_id: session,
+          message: {
+            content: [
+              {
+                type: "tool_result",
+                tool_use_id: "office-write",
+                content: "Successfully wrote to /office-workspace/out.txt",
+                is_error: false,
+              },
+            ],
+          },
+        };
+        yield {
+          type: "result",
+          subtype: "success",
+          session_id: session,
+          result: "office complete",
+          usage: { input_tokens: 1, output_tokens: 1 },
+        };
+      })();
+      iterator.initializationResult = async () => ({ hooks_applied: true });
+      iterator.close = async () => iterator.return();
+      return iterator;
+    },
+  });
+  const started = await adapter.startRun(
+    {
+      input: { text: "office" },
+      execution: { permissionMode: "full_access" },
+      officeWorkspace: {
+        grantId: "grant-office",
+        scopes: ["workspace.read", "workspace.write", "process.execute"],
+        virtualCwd: "/office-workspace",
+      },
+    },
+    {
+      emit: (event) => events.push(event),
+      publishArtifact: (artifact) => artifacts.push(artifact),
+      workspaceBridge,
+    },
+  );
+  const finished = await waitFor(
+    adapter,
+    started.vendorRunId,
+    (state) => state.status !== "running",
+  );
+  assert.equal(finished.status, "succeeded", finished.error);
+  assert.equal(captured[0].permissionMode, "bypassPermissions");
+  assert.equal(captured[0].allowDangerouslySkipPermissions, true);
+  assert.equal(captured[0].tools, undefined);
+  assert.equal(captured[0].allowedTools, undefined);
+  assert.ok(captured[0].mcpServers.office);
+  assert.ok(captured[0].settingSources.includes("user"));
+  assert.equal(
+    writes.find((item) => item.operation === "workspace.write").path,
+    "out.txt",
+  );
+  const tool = events.find((event) => event.type === "tool.completed");
+  assert.equal(tool.data.tool.office, true);
+  assert.equal(tool.data.tool.name, "mcp__office__write");
+  assert.deepEqual(
+    artifacts.map((artifact) => [artifact.name, artifact.bytes.toString()]),
+    [["out.txt", "claude-office"]],
+  );
+});
+
+test("Claude full_access runs natively without an Office workspace Grant", async () => {
+  const workspace = mkdtempSync(join(tmpdir(), "agents-one-claude-full-"));
+  const captured = [];
+  const adapter = createClaudeAgentSdkAdapter({
+    workspaceRoot: workspace,
+    query({ prompt, options }) {
+      captured.push(options);
+      const iterator = (async function* () {
+        await prompt.next();
+        yield {
+          type: "system",
+          subtype: "init",
+          session_id: session,
+          model: "fixture-model",
+          cwd: workspace,
+        };
+        yield {
+          type: "result",
+          subtype: "success",
+          session_id: session,
+          result: "native full complete",
+          usage: { input_tokens: 1, output_tokens: 1 },
+        };
+      })();
+      iterator.initializationResult = async () => ({ hooks_applied: true });
+      iterator.close = async () => iterator.return();
+      return iterator;
+    },
+  });
+  const started = await adapter.startRun(
+    {
+      input: { text: "native full" },
+      execution: { permissionMode: "full_access" },
+    },
+    { emit: () => undefined },
+  );
+  const state = await waitFor(
+    adapter,
+    started.vendorRunId,
+    (run) => run.status !== "running",
+  );
+  assert.equal(state.status, "succeeded", state.error);
+  assert.equal(captured[0].permissionMode, "bypassPermissions");
+  assert.equal(captured[0].allowDangerouslySkipPermissions, true);
+  assert.equal(captured[0].tools, undefined);
+  assert.deepEqual(captured[0].settingSources, ["user", "project", "local"]);
+});
+
+test("Claude lists native models when the SDK instance has no close method", async () => {
+  const workspace = mkdtempSync(join(tmpdir(), "agents-one-claude-models-"));
+  const adapter = createClaudeAgentSdkAdapter({
+    workspaceRoot: workspace,
+    query() {
+      return {
+        supportedModels: async () => [
+          {
+            value: "claude-sonnet-test",
+            displayName: "Claude Sonnet Test",
+            supportedEffortLevels: ["low", "high"],
+          },
+        ],
+      };
+    },
+  });
+  assert.deepEqual(await adapter.listModels(), [
+    {
+      id: "claude-sonnet-test",
+      displayName: "Claude Sonnet Test",
+      reasoningEfforts: ["low", "high"],
+    },
+  ]);
 });

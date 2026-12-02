@@ -231,7 +231,11 @@ export function ConversationFiles({
     messageId: delivery.messageId,
     content,
     artifacts: delivery.artifacts
-      .filter((artifact) => artifact.kind === "file" && artifact.id)
+      .filter(
+        (artifact) =>
+          (artifact.kind === "file" || artifact.kind === "final") &&
+          artifact.id,
+      )
       .map(({ id, kind, label, changeSummary, sha256, size }) => ({
         id,
         kind,
@@ -248,7 +252,7 @@ export function ConversationFiles({
       messageId: snapshot.messageId,
     };
     const entries: FileEntry[] = snapshot.artifacts
-      .filter((a) => a.kind === "file" && a.id)
+      .filter((a) => (a.kind === "file" || a.kind === "final") && a.id)
       .map((a) => ({
         ref: { ...base, artifactId: a.id },
         name: a.label,

@@ -1,6 +1,7 @@
 import { useEffect, useState, type HTMLAttributes } from "react";
-import { Bot, Check } from "../assets/icons";
+import { Check } from "../assets/icons";
 import { useI18n } from "./useI18n";
+import { AgentAvatar } from "./common/AgentAvatar";
 import type { AgentRuntimeDefinition } from "../../../shared/agent-runtimes";
 
 const ORDER_KEY = "agents-one.runtime-display-order.v1";
@@ -121,18 +122,19 @@ export function RuntimeAvatar({
   return (
     <span
       className={"profile-menu-runtime " + (runtime?.kind || "hermes")}
-      style={{
-        width: size,
-        height: size,
-        flexShrink: 0,
-        ...(runtime?.color ? { background: runtime.color, color: "#fff" } : {}),
-      }}
+      style={{ width: size, height: size, flexShrink: 0 }}
+      aria-hidden="true"
     >
-      {runtime?.avatar ? (
-        <img src={runtime.avatar} alt="" draggable={false} />
-      ) : (
-        <Bot size={size - 10} />
-      )}
+      <AgentAvatar
+        runtime={{
+          kind: runtime?.kind,
+          location: runtime?.location,
+          name: runtime?.name || "Agent",
+          color: runtime?.color,
+          avatar: runtime?.avatar,
+        }}
+        size={size}
+      />
     </span>
   );
 }

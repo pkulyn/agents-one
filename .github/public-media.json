@@ -41,6 +41,12 @@
   "resources/one-avatar.png": {
     "sha256": "8f6ab35583f1e3ef3bbd2e5ca5d6137fa6f84ee7d5085872db53a67a0c553e39"
   },
+  "src/renderer/src/assets/agents/claude.png": {
+    "sha256": "4004381309500f25e49a1ae639912ce307ea81da74cc383954a1ac8b9d343fe6"
+  },
+  "src/renderer/src/assets/agents/codex.png": {
+    "sha256": "2ce1c57dd3b312417106a487815ab1235bddce17e1fa9b32a2f048bd71ee25d3"
+  },
   "src/renderer/src/assets/icons/etherium.webp": {
     "sha256": "7127b216eb036c930db6a0a38d726660ea65494daeaf0544aebebc8c14726d61"
   },

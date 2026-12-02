@@ -73,8 +73,15 @@ export interface TaskCollaborationAssignment {
   /**
    * Declares how this role can reach the project workspace.  It is explicit
    * platform data rather than an assumption inferred from a path in a prompt.
+   * `office_bridge` means a remote Runtime edits the selected Office project
+   * through the Office Workspace Bridge instead of a local path or evidence
+   * bundle.
    */
-  workspaceAccess?: "local_direct" | "remote_mapping" | "evidence_bundle";
+  workspaceAccess?:
+    | "local_direct"
+    | "remote_mapping"
+    | "evidence_bundle"
+    | "office_bridge";
   /** A remote path, Git ref, mounted share or Bridge workspace reference. */
   workspaceRef?: string;
   /**

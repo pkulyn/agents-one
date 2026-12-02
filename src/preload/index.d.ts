@@ -29,12 +29,17 @@ import type { GpuPreferenceMode, GpuStatus } from "../shared/gpu";
 import type {
   AgentRuntimeDefinition,
   AgentRuntimeDiagnostics,
+  AgentRuntimeDeviceList,
   AgentRuntimeDraft,
   AgentRuntimeAppearance,
   AgentRuntimeProbe,
   AgentRuntimeRun,
   AgentRuntimeTaskInput,
 } from "../shared/agent-runtimes";
+import type {
+  OfficeWorkspaceFileSnapshot,
+  OfficeWorkspaceRollbackResult,
+} from "../shared/office-workspace";
 import type { ConnectPairingPreview } from "../shared/agents-one-connect";
 import type { WebAgentPolicyStatus } from "../shared/web-agent";
 import type {
@@ -42,6 +47,7 @@ import type {
   RuntimeCommandProgress,
   RuntimeCommandRequest,
   RuntimeCommandResult,
+  RuntimeModelOption,
 } from "../shared/runtime-commands";
 import type {
   ProjectFolderRecord,
@@ -354,6 +360,7 @@ interface AgentsOneAPI {
   previewAgentsOneConnectPairingCode: (
     pairingCode: string,
     runtimeId?: string,
+    connectEndpoint?: string,
   ) => Promise<ConnectPairingPreview>;
   completeAgentsOneConnectPairingPreview: (
     sessionId: string,
@@ -363,7 +370,14 @@ interface AgentsOneAPI {
     pairingCode: string,
     draft: AgentRuntimeDraft,
   ) => Promise<AgentRuntimeDefinition>;
+  listConnectDevices: () => Promise<AgentRuntimeDeviceList>;
+  revokeConnectDevice: (deviceId: string) => Promise<void>;
+  renameConnectDevice: (deviceId: string, displayName: string) => Promise<void>;
   listAgentRuntimes: () => Promise<AgentRuntimeDefinition[]>;
+  listAgentRuntimeModels: (
+    runtimeId: string,
+    sessionId?: string,
+  ) => Promise<RuntimeModelOption[]>;
   listAgentRuntimeAdapters: () => Promise<AgentRuntimeAdapterManifest[]>;
   detectLocalCliPaths: () => Promise<Record<string, string | null>>;
   getAgentRuntimeModelContextWindow: (
@@ -471,6 +485,15 @@ interface AgentsOneAPI {
     runtimeId: string,
     input: AgentRuntimeTaskInput,
   ) => Promise<AgentRuntimeRun>;
+  listOfficeWorkspaceSnapshots: (
+    workspace: string,
+    limit?: number,
+  ) => Promise<OfficeWorkspaceFileSnapshot[]>;
+  rollbackOfficeWorkspaceSnapshot: (
+    workspace: string,
+    snapshotId: string,
+    expectedSha256?: string,
+  ) => Promise<OfficeWorkspaceRollbackResult>;
   startTrayRuntimeTask: (
     runtimeId: string,
     input: Pick<

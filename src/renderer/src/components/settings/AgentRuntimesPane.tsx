@@ -34,7 +34,10 @@ import {
   manifestForRuntimeKind,
   type AgentRuntimeAdapterManifest,
 } from "../../../../shared/runtime-adapters";
-import { PROFILE_COLORS } from "../../../../shared/profileColors";
+import {
+  AGENT_IDENTITY_COLORS,
+  TRANSPARENT_IDENTITY_COLOR,
+} from "../../../../shared/profileColors";
 import type { WebAgentPolicyStatus } from "../../../../shared/web-agent";
 import { dispatchAgentsOneEvent } from "../../utils/brandMigration";
 import { fileToAvatarDataUrl } from "../../utils/imageResize";
@@ -102,7 +105,7 @@ function runtimeConnectionLabel(
   return t("settings.runtimeManager.connectionDirect");
 }
 
-function runtimeTemplate(
+export function runtimeTemplate(
   kind: AgentRuntimeKind,
   detected: Record<string, string | null> = {},
   selectedManifest?: AgentRuntimeAdapterManifest,
@@ -214,7 +217,9 @@ function emptyDraft(t?: Translate): AgentRuntimeDraft {
   return runtimeTemplate("hermes", {}, undefined, undefined, t);
 }
 
-function draftFromRuntime(runtime: AgentRuntimeDefinition): AgentRuntimeDraft {
+export function draftFromRuntime(
+  runtime: AgentRuntimeDefinition,
+): AgentRuntimeDraft {
   return {
     id: runtime.id,
     name: runtime.name,
@@ -284,6 +289,10 @@ interface AgentRuntimesPaneProps {
   initialRuntimeId?: string;
   /** Start directly in the new-agent draft instead of showing a selected item. */
   startNew?: boolean;
+  /** Start the new-agent draft on the remote pairing step. */
+  pairDevice?: boolean;
+  /** Hide the legacy Remote type tile; pairing lives in the device page. */
+  hideRemoteType?: boolean;
   /** Hides the duplicate Runtime list when the pane is embedded in an agent card. */
   embedded?: boolean;
   onChanged?: () => void;
@@ -303,6 +312,8 @@ interface ConnectPairingView {
 export default function AgentRuntimesPane({
   initialRuntimeId,
   startNew = false,
+  pairDevice = false,
+  hideRemoteType = false,
   embedded = false,
   onChanged,
   onCancel,
@@ -807,8 +818,10 @@ export default function AgentRuntimesPane({
     setConnectPairingState(null);
     setConnectorPairingCode("");
     setConnectorPairingPreview(null);
-    setNewAgentStep(1);
-    setNewAgentType("remote");
+    setNewAgentStep(pairDevice ? 3 : 1);
+    setNewAgentType(
+      pairDevice ? "remote" : hideRemoteType ? "local" : "remote",
+    );
   }
 
   function selectNewAgentType(type: NewAgentType): void {
@@ -1033,21 +1046,32 @@ export default function AgentRuntimesPane({
           (runtime) => runtime.runtimeId === connectorPairingPreview.runtimeId,
         )
       : undefined;
-    if (
-      isNew &&
-      [
+    if (isNew) {
+      const ids = [
         connectorPairingPreview.runtimeId,
         ...(connectorPairingPreview.runtimes || []).map(
           (runtime) => runtime.runtimeId,
         ),
-      ].some((id) =>
-        runtimes.some(
+      ];
+      // A failed pairing can leave a managed-connect Runtime behind. Re-pairing
+      // is an upsert, so allow those remote entries to be replaced; local or
+      // unrelated entries still block.
+      const conflict = ids.some((id) => {
+        const existing = runtimes.find(
           (runtime) => runtime.id.toLowerCase() === id.toLowerCase(),
-        ),
-      )
-    ) {
-      setFlash(t("settings.runtimeManager.duplicateRuntimeId"));
-      return;
+        );
+        return (
+          existing &&
+          !(
+            existing.location === "remote" &&
+            existing.connectionProfile === "managed-connect"
+          )
+        );
+      });
+      if (conflict) {
+        setFlash(t("settings.runtimeManager.duplicateRuntimeId"));
+        return;
+      }
     }
     const pairedKind = adapterManifests
       .flatMap((manifest) => manifest.kinds)
@@ -1814,23 +1838,29 @@ export default function AgentRuntimesPane({
                       </small>
                       {newAgentType === "local" && <i aria-hidden="true">✓</i>}
                     </button>
-                    <button
-                      type="button"
-                      className={newAgentType === "remote" ? "is-selected" : ""}
-                      aria-pressed={newAgentType === "remote"}
-                      onClick={() => selectNewAgentType("remote")}
-                    >
-                      <span className="agent-onboarding-type-icon agent-onboarding-type-icon--remote">
-                        <Cloud size={22} />
-                      </span>
-                      <strong>
-                        {t("settings.runtimeManager.remoteAgent")}
-                      </strong>
-                      <small>
-                        {t("settings.runtimeManager.remoteAgentDescription")}
-                      </small>
-                      {newAgentType === "remote" && <i aria-hidden="true">✓</i>}
-                    </button>
+                    {hideRemoteType ? null : (
+                      <button
+                        type="button"
+                        className={
+                          newAgentType === "remote" ? "is-selected" : ""
+                        }
+                        aria-pressed={newAgentType === "remote"}
+                        onClick={() => selectNewAgentType("remote")}
+                      >
+                        <span className="agent-onboarding-type-icon agent-onboarding-type-icon--remote">
+                          <Cloud size={22} />
+                        </span>
+                        <strong>
+                          {t("settings.runtimeManager.remoteAgent")}
+                        </strong>
+                        <small>
+                          {t("settings.runtimeManager.remoteAgentDescription")}
+                        </small>
+                        {newAgentType === "remote" && (
+                          <i aria-hidden="true">✓</i>
+                        )}
+                      </button>
+                    )}
                     <button
                       type="button"
                       className={newAgentType === "web" ? "is-selected" : ""}
@@ -1905,7 +1935,19 @@ export default function AgentRuntimesPane({
                   className="agent-runtime-appearance-colors"
                   aria-label={t("settings.runtimeManager.agentColor")}
                 >
-                  {PROFILE_COLORS.slice(0, 10).map((color) => (
+                  <button
+                    type="button"
+                    className={`agent-runtime-color is-transparent ${!draft.color || draft.color === TRANSPARENT_IDENTITY_COLOR ? "active" : ""}`}
+                    title={t("agents.configTransparentColor")}
+                    aria-label={t("agents.configTransparentColor")}
+                    onClick={() =>
+                      setDraft((current) => ({
+                        ...current,
+                        color: TRANSPARENT_IDENTITY_COLOR,
+                      }))
+                    }
+                  />
+                  {AGENT_IDENTITY_COLORS.map((color) => (
                     <button
                       key={color}
                       type="button"

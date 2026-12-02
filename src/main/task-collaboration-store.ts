@@ -134,7 +134,8 @@ function assignments(value: unknown): TaskCollaborationAssignment[] {
     const workspaceAccess =
       workspaceAccessRaw === "local_direct" ||
       workspaceAccessRaw === "remote_mapping" ||
-      workspaceAccessRaw === "evidence_bundle"
+      workspaceAccessRaw === "evidence_bundle" ||
+      workspaceAccessRaw === "office_bridge"
         ? workspaceAccessRaw
         : undefined;
     const workspaceRef = text(

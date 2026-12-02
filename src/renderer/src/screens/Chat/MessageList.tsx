@@ -40,10 +40,17 @@ interface MessageListProps {
   agentName?: string;
   agentAvatar?: string | null;
   agentColor?: string | null;
+  agentKind?: import("../../../../shared/agent-runtimes").AgentRuntimeKind;
+  agentLocation?: import("../../../../shared/agent-runtimes").AgentRuntimeLocation;
   onApprove: () => void;
   onDeny: () => void;
   /** Mark an inline clarify card resolved once the user answers/skips. */
   onClarifyResolved: (requestId: string, answer: string) => void;
+  /** RuntimeChat renders prompt-level question blocks with the same card. */
+  onClarifySubmit?: (
+    requestId: string,
+    answer: string,
+  ) => Promise<boolean> | boolean;
   /** Collaboration chats can focus a role by clicking its visible avatar. */
   onAgentAvatarClick?: (identity: ChatMessageAgentIdentity) => void;
   /** Create a new Runtime conversation from one completed assistant reply. */
@@ -94,6 +101,10 @@ function messageIdentity(
         ...(identity.agentName ? { agentName: identity.agentName } : {}),
         agentAvatar: identity.agentAvatar ?? null,
         ...(identity.agentColor ? { agentColor: identity.agentColor } : {}),
+        ...(identity.agentKind ? { agentKind: identity.agentKind } : {}),
+        ...(identity.agentLocation
+          ? { agentLocation: identity.agentLocation }
+          : {}),
         ...(identity.collaborationRole
           ? { collaborationRole: identity.collaborationRole }
           : {}),
@@ -123,9 +134,12 @@ export const MessageList = memo(function MessageList({
   agentName = "Agent",
   agentAvatar,
   agentColor,
+  agentKind,
+  agentLocation,
   onApprove,
   onDeny,
   onClarifyResolved,
+  onClarifySubmit,
   onAgentAvatarClick,
   onBranchFromMessage,
 }: MessageListProps): React.JSX.Element {
@@ -141,8 +155,24 @@ export const MessageList = memo(function MessageList({
     );
   }, [messages]);
 
-  const lastBubble = [...messages].reverse().find(isBubble);
-  const lastMessageIsAgent = !!lastBubble && lastBubble.role === "agent";
+  let lastMessageIsAgent = false;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (isBubble(messages[i])) {
+      lastMessageIsAgent = messages[i].role === "agent";
+      break;
+    }
+  }
+  // One scan, not a copied suffix per process group. Only a streaming list
+  // needs to distinguish earlier completed turns from the current trace.
+  let lastUserIndex = -1;
+  if (isLoading) {
+    for (let i = visibleMessages.length - 1; i >= 0; i--) {
+      if (visibleMessages[i].role === "user") {
+        lastUserIndex = i;
+        break;
+      }
+    }
+  }
   // Render plan: bubble/reasoning rows pass through one-to-one, but a
   // contiguous run of tool_call/tool_result rows folds into a single
   // ToolActivityGroup (collapsed by default) instead of one bubble per call.
@@ -171,6 +201,8 @@ export const MessageList = memo(function MessageList({
       ? currentIdentity.agentAvatar
       : agentAvatar;
     const rowAgentColor = currentIdentity?.agentColor || agentColor;
+    const rowAgentKind = currentIdentity?.agentKind || agentKind;
+    const rowAgentLocation = currentIdentity?.agentLocation || agentLocation;
     const handleAvatarClick =
       currentIdentity && onAgentAvatarClick
         ? () => onAgentAvatarClick(currentIdentity)
@@ -193,9 +225,7 @@ export const MessageList = memo(function MessageList({
         identityKey(messageIdentity(following)) === identityKey(currentIdentity)
           ? following
           : undefined;
-      const hasLaterUser = visibleMessages
-        .slice(end)
-        .some((message) => message.role === "user");
+      const hasLaterUser = lastUserIndex >= end;
       const completed =
         !isLoading ||
         hasLaterUser ||
@@ -212,6 +242,8 @@ export const MessageList = memo(function MessageList({
               agentName: rowAgentName,
               agentAvatar: rowAgentAvatar,
               agentColor: rowAgentColor,
+              agentKind: rowAgentKind,
+              agentLocation: rowAgentLocation,
             }}
             onAvatarClick={handleAvatarClick}
           />,
@@ -243,6 +275,8 @@ export const MessageList = memo(function MessageList({
           agentName={rowAgentName}
           agentAvatar={rowAgentAvatar}
           agentColor={rowAgentColor}
+          agentKind={rowAgentKind}
+          agentLocation={rowAgentLocation}
           onAgentAvatarClick={handleAvatarClick}
         />,
       );
@@ -267,6 +301,8 @@ export const MessageList = memo(function MessageList({
           agentName={rowAgentName}
           agentAvatar={rowAgentAvatar}
           agentColor={rowAgentColor}
+          agentKind={rowAgentKind}
+          agentLocation={rowAgentLocation}
           onAgentAvatarClick={handleAvatarClick}
         />,
       );
@@ -279,6 +315,7 @@ export const MessageList = memo(function MessageList({
           key={msg.id}
           msg={msg as ClarifyMessage}
           onResolved={onClarifyResolved}
+          {...(onClarifySubmit ? { onSubmitAnswer: onClarifySubmit } : {})}
         />,
       );
       continue;
@@ -297,6 +334,8 @@ export const MessageList = memo(function MessageList({
         agentName={rowAgentName}
         agentAvatar={rowAgentAvatar}
         agentColor={rowAgentColor}
+        agentKind={rowAgentKind}
+        agentLocation={rowAgentLocation}
         onAgentAvatarClick={handleAvatarClick}
         onBranchFromMessage={onBranchFromMessage}
       />,

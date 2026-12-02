@@ -198,6 +198,7 @@ export default {
     localDirect: "Local direct access",
     runtimeDevice: "Agent device",
     remoteMapping: "Remote mapping",
+    officeBridge: "Office workspace (direct read/write)",
     evidenceBundle: "Read-only evidence bundle",
     remoteMappingLabel: "{{role}} remote workspace mapping",
     remoteMappingPlaceholder: "Remote directory, git reference, or shared path",
@@ -232,8 +233,13 @@ export default {
     readSettingsFailed: "Couldn't read the collaboration task settings.",
   },
   protocol: {
+    officeBridge: "Office workspace (direct read/write)",
     remoteMapping: "Remote mapping ({{workspace}})",
     remoteMappingUnconfigured: "Remote mapping (not configured)",
+    officeBridgeNeedsProject:
+      "{{role}} selected the Office workspace, but the task is not linked to an Office project. Select a project before starting collaboration.",
+    officeBridgeUnsupported:
+      "{{role}}'s remote agent has not confirmed Office workspace support. Probe the connection on the Agents page or use a read-only evidence bundle.",
     evidenceBundleNeedsProject:
       "{{role}} uses the read-only evidence bundle, but this task has no linked local project folder. Choose a project before starting collaboration.",
     localNeedsDirect:

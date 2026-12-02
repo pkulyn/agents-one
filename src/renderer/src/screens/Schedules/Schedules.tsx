@@ -50,10 +50,14 @@ const RUNTIME_CATEGORY_KEY: Record<TaskScheduleRuntimeCategory, string> = {
 
 interface SchedulesProps {
   profile?: string;
+  active?: boolean;
 }
 
 // @lat: [[task-schedules#Renderer behavior]]
-function Schedules({ profile }: SchedulesProps): React.JSX.Element {
+function Schedules({
+  profile,
+  active = true,
+}: SchedulesProps): React.JSX.Element {
   const { t } = useI18n();
   const [schedules, setSchedules] = useState<TaskSchedule[]>([]);
   const [runtimes, setRuntimes] = useState<AgentRuntimeDefinition[]>([]);
@@ -122,10 +126,11 @@ function Schedules({ profile }: SchedulesProps): React.JSX.Element {
   }, [profile, t]);
 
   useEffect(() => {
-    loadJobs();
-  }, [loadJobs]);
+    if (active) void loadJobs();
+  }, [active, loadJobs]);
 
   useEffect(() => {
+    if (!active) return;
     const refresh = (): void => {
       void loadJobs();
     };
@@ -145,7 +150,7 @@ function Schedules({ profile }: SchedulesProps): React.JSX.Element {
       disposeStarted?.();
       dispose?.();
     };
-  }, [loadJobs, profile]);
+  }, [active, loadJobs, profile]);
 
   const resetForm = useCallback((): void => {
     setNewName("");

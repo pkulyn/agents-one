@@ -28,6 +28,20 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line", line =
     case "initialize":
       result(id, { userAgent: "codex/fixture" });
       break;
+    case "account/rateLimits/read":
+      result(id, {
+        rateLimits: {
+          primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: 1893456000 },
+          secondary: { usedPercent: 34, windowDurationMins: 10080 },
+        },
+      });
+      break;
+    case "account/read":
+      result(id, {
+        account: { type: "chatgpt", email: "fixture@example.invalid", planType: "pro" },
+        requiresOpenaiAuth: true,
+      });
+      break;
     case "thread/resume":
       if (params.threadId !== session) throw Error("session should be native");
       resumed = true;
@@ -39,6 +53,8 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line", line =
     case "turn/start": {
       if (params.threadId !== session) throw Error("turn belongs to a different session");
       assertSandboxPair(params);
+      if (params.input[0].text === "effort" && params.effort !== "high")
+        throw Error("selected reasoning effort was not sent to Codex");
       if (params.input[0].text === "pending") {
         result(id, { turn: { id: turn } });
         notify("item/agentMessage/delta", { threadId: session, turnId: turn, delta: "native turn running" });
@@ -67,7 +83,7 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line", line =
 });
 `;
 
-function createFixture() {
+function createFixture(overrides = {}) {
   const workspaceRoot = mkdtempSync(
     join(tmpdir(), "agents-one-codex-app-server-"),
   );
@@ -75,6 +91,7 @@ function createFixture() {
     executablePath: process.execPath,
     appServerArgs: ["-e", appServer],
     workspaceRoot,
+    ...overrides,
   });
   const events = [];
   const context = {
@@ -102,7 +119,22 @@ async function waitFor(adapter, id, predicate) {
 
 test("Codex probes and resumes with the native sandbox policy pair", async () => {
   const { adapter, start } = createFixture();
-  assert.equal((await adapter.probe()).healthy, true);
+  const probe = await adapter.probe();
+  assert.equal(probe.healthy, true);
+  assert.deepEqual(
+    probe.capabilities.usageLimits.windows.map((window) => [
+      window.kind,
+      window.usedPercent,
+      window.windowDurationMins,
+    ]),
+    [
+      ["session", 12, 300],
+      ["weekly", 34, 10080],
+    ],
+  );
+  assert.equal(probe.capabilities.nativeAuth.state, "authenticated");
+  assert.equal(probe.capabilities.nativeAuth.method, "oauth");
+  assert.equal(probe.capabilities.nativeAuth.detail, "pro");
   const next = await start("first");
   const first = await waitFor(
     adapter,
@@ -118,6 +150,17 @@ test("Codex probes and resumes with the native sandbox policy pair", async () =>
   );
   assert.equal(resumed.status, "succeeded");
   assert.equal(resumed.sessionId, first.sessionId);
+});
+
+test("Codex forwards the selected reasoning effort to turn/start", async () => {
+  const { adapter, start } = createFixture();
+  const next = await start("effort", { thinkingLevel: "high" });
+  const completed = await waitFor(
+    adapter,
+    next.vendorRunId,
+    (run) => run.status !== "running",
+  );
+  assert.equal(completed.status, "succeeded", completed.error);
 });
 
 test("Codex Host initializes, keeps streaming scoped, and resumes the same native session", async () => {
@@ -156,14 +199,11 @@ test("Codex Host initializes, keeps streaming scoped, and resumes the same nativ
 });
 
 test("Codex protocol pilot rejects unsupported permissions and confirms cancellation", async () => {
-  const { adapter, start } = createFixture();
+  const { adapter, start } = createFixture({ allowWorkspaceWrites: false });
   const denied = await start("write", {
     execution: { permissionMode: "safe_write" },
   });
-  assert.match(
-    (await adapter.getRun(denied.vendorRunId)).error,
-    /only read-only/,
-  );
+  assert.match((await adapter.getRun(denied.vendorRunId)).error, /read-only/);
   const wrongScope = await start("read", { workspace: ".." });
   assert.match(
     (await adapter.getRun(wrongScope.vendorRunId)).error,
@@ -216,11 +256,18 @@ test("Gateway exposes the selected Codex pilot capabilities", async (t) => {
   );
   assert.equal(response.status, 200);
   const { capabilities } = await response.json();
-  assert.deepEqual(capabilities.permissions.modes, ["analysis"]);
-  assert.equal(capabilities.permissions.interactive, false);
-  assert.equal(capabilities.permissions.deletionConfirmation, false);
-  assert.equal(capabilities.artifacts.download, false);
-  assert.equal(capabilities.artifacts.upload, false);
+  assert.deepEqual(capabilities.permissions.modes, [
+    "analysis",
+    "safe_write",
+    "full_access",
+  ]);
+  assert.equal(capabilities.permissions.interactive, true);
+  assert.equal(capabilities.permissions.deletionConfirmation, true);
+  assert.equal(capabilities.permissions.nativeFullAccess, true);
+  assert.equal(capabilities.artifacts.download, true);
+  // The Host materializes uploaded inputs even though the vendor adapter has
+  // no upload helper of its own.
+  assert.equal(capabilities.artifacts.upload, true);
   assert.equal(capabilities.tasks.cancel, true);
   assert.equal(capabilities.eventStream.toolEvents, true);
 });
@@ -282,6 +329,7 @@ test("Codex scoped writes use native one-time approval and return only confirmed
   assert.deepEqual(adapter.capabilities.permissions.modes, [
     "analysis",
     "safe_write",
+    "full_access",
   ]);
   const allowed = [];
   const artifacts = [];

@@ -1,4 +1,6 @@
 import { toolPermissionDecision } from "./tool-permission-policy.mjs";
+import { createWorkspaceBridge } from "./workspace-bridge.mjs";
+import { sanitizeEventText } from "./event-stream.mjs";
 import { createServer } from "node:http";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -7,9 +9,11 @@ import {
   mkdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { tmpdir } from "node:os";
 import {
   EVENT_STREAM_PROTOCOL,
   EventJournal,
@@ -17,8 +21,21 @@ import {
 } from "./event-stream.mjs";
 
 export const AGENTS_ONE_PLUGIN_ID = "agents-one-plugin-sdk";
-export const AGENTS_ONE_PLUGIN_VERSION = "0.1.6";
+export const AGENTS_ONE_PLUGIN_VERSION = "0.1.11";
 const MAX_ARTIFACT_UPLOAD_REQUEST_BYTES = 16 * 1024 * 1024;
+const MAX_UPLOADED_INPUTS = 64;
+const MAX_INPUT_ARTIFACTS_PER_RUN = 16;
+const UPLOADED_INPUT_TTL_MS = 60 * 60 * 1000;
+
+/** Filesystem-safe display name for a Host materialized input. */
+function safeInputName(value, fallback = "attachment") {
+  const name = basename(typeof value === "string" ? value : "")
+    .replace(/[\p{Cc}<>:"/\\|?*]/gu, "_")
+    .replace(/^\.+/, "")
+    .trim()
+    .slice(0, 160);
+  return name || fallback;
+}
 
 function json(response, status, payload) {
   response.writeHead(status, {
@@ -154,6 +171,9 @@ function recordStatus(record, status) {
     for (const request of record.permissionRequests?.values() || [])
       request.resolve(false);
     record.permissionRequests?.clear();
+    // Uploaded inputs are scoped to the Run; remove the execution-host copy
+    // as soon as the native turn is terminal.
+    record.cleanupInputs?.();
   }
   if (status === "succeeded" && !record.terminalEvent) {
     record.terminalEvent = true;
@@ -226,11 +246,89 @@ export function createRemoteGatewayPlugin({
     Math.min(Number(limits.maxConcurrentRuns) || 2, 100),
   );
   const publishedArtifacts = new Map();
+  const workspaceBridge = createWorkspaceBridge({
+    onChange: () => persistState(),
+  });
   const multiRuntime = runtimes.length > 1;
   const artifactDirectory =
     typeof statePath === "string" && statePath.trim()
       ? `${statePath.trim()}.artifacts`
       : undefined;
+  // Uploaded input bytes live in memory until a Run claims them, then are
+  // materialized under a per-Run directory on the execution host. They never
+  // become output artifacts and are deleted when the Run reaches a terminal
+  // state.
+  const uploadedInputs = new Map();
+  const inputRoot = join(
+    typeof statePath === "string" && statePath.trim()
+      ? dirname(statePath.trim())
+      : tmpdir(),
+    `agents-one-inputs-${process.pid}`,
+  );
+
+  function cleanupUploadedInputs() {
+    const cutoff = Date.now() - UPLOADED_INPUT_TTL_MS;
+    for (const [id, input] of uploadedInputs) {
+      if (input.createdAt < cutoff) uploadedInputs.delete(id);
+    }
+    while (uploadedInputs.size > MAX_UPLOADED_INPUTS) {
+      const oldest = uploadedInputs.keys().next().value;
+      if (!oldest) break;
+      uploadedInputs.delete(oldest);
+    }
+  }
+
+  function materializeInputArtifacts(record, artifactIds) {
+    if (!Array.isArray(artifactIds) || !artifactIds.length) return undefined;
+    const ids = [
+      ...new Set(artifactIds.filter((id) => typeof id === "string")),
+    ].slice(0, MAX_INPUT_ARTIFACTS_PER_RUN);
+    if (!ids.length) return undefined;
+    const directory = join(inputRoot, safeInputName(record.id, "run"));
+    const files = [];
+    const usedNames = new Set();
+    for (const id of ids) {
+      const uploaded = uploadedInputs.get(id);
+      if (!uploaded) continue;
+      const requested = safeInputName(uploaded.name);
+      const extension = requested.includes(".")
+        ? requested.slice(requested.lastIndexOf("."))
+        : "";
+      const stem = extension
+        ? requested.slice(0, -extension.length)
+        : requested;
+      let name = requested;
+      let index = 2;
+      while (usedNames.has(name.toLowerCase())) {
+        name = `${stem}-${index}${extension}`;
+        index += 1;
+      }
+      usedNames.add(name.toLowerCase());
+      mkdirSync(directory, { recursive: true, mode: 0o700 });
+      const path = join(directory, name);
+      writeFileSync(path, uploaded.bytes, { mode: 0o600 });
+      files.push({
+        id,
+        name,
+        path,
+        mime: uploaded.mime,
+        size: uploaded.bytes.length,
+        ...(uploaded.sha256 ? { sha256: uploaded.sha256 } : {}),
+      });
+    }
+    if (!files.length) return undefined;
+    return {
+      directory,
+      files,
+      cleanup: () => {
+        try {
+          rmSync(directory, { recursive: true, force: true });
+        } catch {
+          // Best effort; a later Host restart or operator cleanup removes it.
+        }
+      },
+    };
+  }
   const declaredCapabilities =
     adapter.capabilities && typeof adapter.capabilities === "object"
       ? adapter.capabilities
@@ -241,6 +339,7 @@ export function createRemoteGatewayPlugin({
     const state = {
       schemaVersion: 1,
       idempotency: [...idempotency.entries()],
+      workspace: workspaceBridge.snapshot(),
       artifacts: [...publishedArtifacts.values()].map((artifact) => {
         const metadata = { ...artifact };
         delete metadata.bytes;
@@ -284,6 +383,7 @@ export function createRemoteGatewayPlugin({
       const state = JSON.parse(readFileSync(target, "utf8"));
       if (!state || state.schemaVersion !== 1)
         throw new Error("unsupported state");
+      workspaceBridge.restore(state.workspace);
       for (const item of Array.isArray(state.idempotency)
         ? state.idempotency
         : []) {
@@ -545,6 +645,12 @@ export function createRemoteGatewayPlugin({
         const runtimeAdapter = selected?.adapter || adapter;
         const permission = reported.permissions || {};
         const interactive = permission.interactive !== false;
+        const nativeVersion =
+          typeof runtimeAdapter?.nativeVersion === "function"
+            ? await Promise.resolve(runtimeAdapter.nativeVersion()).catch(
+                () => undefined,
+              )
+            : undefined;
         return json(response, 200, {
           protocolVersion: "1.0",
           plugin: {
@@ -556,8 +662,14 @@ export function createRemoteGatewayPlugin({
             id: agent.id,
             kind: agent.kind,
             displayName: agent.displayName || agent.id,
-            ...(typeof agent.version === "string" && agent.version.trim()
-              ? { version: agent.version.trim().slice(0, 64) }
+            ...(typeof (nativeVersion || agent.version) === "string" &&
+            (nativeVersion || agent.version).trim()
+              ? {
+                  version: (nativeVersion || agent.version).trim().slice(0, 64),
+                  ...(nativeVersion
+                    ? { nativeVersion: nativeVersion.trim().slice(0, 64) }
+                    : {}),
+                }
               : {}),
           },
           ...(Array.isArray(runtimes) && runtimes.length
@@ -583,6 +695,11 @@ export function createRemoteGatewayPlugin({
               deletionConfirmation:
                 interactive && permission.deletionConfirmation !== false,
               policyVersion: 1,
+              // This Host can run full access natively on its own device; an
+              // Office Grant is optional. Older Hosts omit the flag.
+              nativeFullAccess:
+                permission.nativeFullAccess !== false &&
+                permission.modes?.includes("full_access") !== false,
               modes: permission.modes || [
                 "analysis",
                 "safe_write",
@@ -602,13 +719,39 @@ export function createRemoteGatewayPlugin({
               ...(reported.artifacts && typeof reported.artifacts === "object"
                 ? reported.artifacts
                 : {}),
-              upload: Boolean(runtimeAdapter.uploadArtifact),
+              // The Host materializes uploaded inputs for the next Run even
+              // when the vendor adapter has no upload helper of its own.
+              upload: true,
               download: reported.artifacts?.download !== false,
             },
             eventStream: eventStreamCapability(
               "poll",
               reported.eventStream || {},
             ),
+            ...(reported.officeWorkspace === true
+              ? {
+                  officeWorkspaceBridge: {
+                    enabled: true,
+                    protocolVersion: 1,
+                    operations: [
+                      "workspace.list",
+                      "workspace.read",
+                      "workspace.search",
+                      "workspace.write",
+                      "workspace.move",
+                      "workspace.delete",
+                      "workspace.git.read",
+                      "workspace.git.write",
+                      "workspace.process.start",
+                      "workspace.process.output",
+                      "workspace.process.cancel",
+                      "workspace.process.release",
+                    ],
+                    maxOperationBytes: 256 * 1024,
+                    maxConcurrentExecutions: 1,
+                  },
+                }
+              : {}),
           },
           limits: {
             maxConcurrentRuns: 2,
@@ -618,15 +761,110 @@ export function createRemoteGatewayPlugin({
           },
         });
       }
-      if (request.method === "POST" && url.pathname === "/artifacts") {
-        if (typeof adapter.uploadArtifact !== "function") {
+      if (request.method === "GET" && url.pathname === "/probe") {
+        const selected =
+          runtimes.find((runtime) => runtime.runtimeId === scopedRuntimeId) ||
+          (runtimes.length === 1 ? runtimes[0] : undefined);
+        const runtimeAdapter = selected?.adapter || adapter;
+        if (!selected || typeof runtimeAdapter.probe !== "function")
           return error(
             response,
-            409,
-            "artifact_upload_unsupported",
-            "Artifact upload is unsupported.",
+            404,
+            "probe_unsupported",
+            "This Runtime does not expose a live probe.",
+          );
+        try {
+          const result = await runtimeAdapter.probe();
+          return json(response, 200, {
+            protocolVersion: "1.0",
+            runtimeId: selected.runtimeId,
+            healthy: result?.healthy === true,
+            capabilities:
+              result?.capabilities && typeof result.capabilities === "object"
+                ? result.capabilities
+                : {},
+            checkedAt: Date.now(),
+            ...(typeof result?.message === "string" && result.message.trim()
+              ? { message: result.message.trim().slice(0, 500) }
+              : {}),
+            ...(typeof result?.runtimeVersion === "string" &&
+            result.runtimeVersion.trim()
+              ? { runtimeVersion: result.runtimeVersion.trim().slice(0, 64) }
+              : {}),
+          });
+        } catch (cause) {
+          return error(
+            response,
+            502,
+            "probe_failed",
+            sanitizeEventText(
+              cause instanceof Error ? cause.message : String(cause),
+            ),
           );
         }
+      }
+      if (request.method === "GET" && url.pathname === "/models") {
+        const selected =
+          runtimes.find((runtime) => runtime.runtimeId === scopedRuntimeId) ||
+          (runtimes.length === 1 ? runtimes[0] : undefined);
+        const runtimeAdapter = selected?.adapter || adapter;
+        if (typeof runtimeAdapter.listModels !== "function")
+          return error(
+            response,
+            404,
+            "models_unsupported",
+            "This Runtime does not expose a model catalogue.",
+          );
+        try {
+          const models = await runtimeAdapter.listModels();
+          return json(response, 200, {
+            models: (Array.isArray(models) ? models : [])
+              .slice(0, 100)
+              .flatMap((item) => {
+                if (!item || typeof item !== "object") return [];
+                const id =
+                  typeof item.id === "string"
+                    ? item.id.trim().slice(0, 256)
+                    : "";
+                if (!id) return [];
+                return [
+                  {
+                    id,
+                    ...(typeof item.provider === "string" &&
+                    item.provider.trim()
+                      ? { provider: item.provider.trim().slice(0, 64) }
+                      : {}),
+                    ...(typeof item.displayName === "string" &&
+                    item.displayName.trim()
+                      ? { displayName: item.displayName.trim().slice(0, 160) }
+                      : {}),
+                    ...(Array.isArray(item.reasoningEfforts)
+                      ? {
+                          reasoningEfforts: item.reasoningEfforts
+                            .filter((effort) => typeof effort === "string")
+                            .slice(0, 12),
+                        }
+                      : {}),
+                    ...(typeof item.imageInput === "boolean"
+                      ? { imageInput: item.imageInput }
+                      : {}),
+                    ...(item.isDefault === true ? { isDefault: true } : {}),
+                  },
+                ];
+              }),
+          });
+        } catch (cause) {
+          return error(
+            response,
+            502,
+            "models_unavailable",
+            cause instanceof Error
+              ? cause.message
+              : "The Runtime model catalogue is unavailable.",
+          );
+        }
+      }
+      if (request.method === "POST" && url.pathname === "/artifacts") {
         const input = await readJsonBody(
           request,
           MAX_ARTIFACT_UPLOAD_REQUEST_BYTES,
@@ -660,36 +898,61 @@ export function createRemoteGatewayPlugin({
             "Artifact exceeds the upload limit.",
           );
         }
-        const uploaded = await adapter.uploadArtifact(
-          {
-            name: input.name.trim(),
-            mime: input.mime.trim(),
-            size: bytes.length,
-            sha256: typeof input.sha256 === "string" ? input.sha256 : undefined,
-            contentBase64,
-            bytes,
-          },
-          {
-            request,
-            runtimeId: scopedRuntimeId,
-            record: scopedRuntimeId
-              ? { runtimeId: scopedRuntimeId }
-              : undefined,
-          },
-        );
-        if (
-          !uploaded ||
-          typeof uploaded !== "object" ||
-          typeof uploaded.id !== "string"
-        ) {
-          return error(
-            response,
-            502,
-            "invalid_artifact_response",
-            "The adapter did not return an artifact id.",
-          );
+        cleanupUploadedInputs();
+        const localId = `artifact_${randomUUID()}`;
+        const name = safeInputName(input.name);
+        const mime = input.mime.trim();
+        const sha256 =
+          typeof input.sha256 === "string"
+            ? input.sha256.trim().toLowerCase()
+            : undefined;
+        const stored = {
+          id: localId,
+          name,
+          mime,
+          sha256,
+          bytes,
+          createdAt: Date.now(),
+        };
+        // The Host can always materialize an uploaded input for the next Run.
+        // An adapter may additionally keep its own upload artifact, but the
+        // native CLIs in this SDK do not need to implement it.
+        uploadedInputs.set(localId, stored);
+        if (typeof adapter.uploadArtifact === "function") {
+          try {
+            const uploaded = await adapter.uploadArtifact(
+              {
+                name,
+                mime,
+                size: bytes.length,
+                sha256,
+                contentBase64,
+                bytes,
+              },
+              {
+                request,
+                runtimeId: scopedRuntimeId,
+                record: scopedRuntimeId
+                  ? { runtimeId: scopedRuntimeId }
+                  : undefined,
+              },
+            );
+            if (uploaded && typeof uploaded.id === "string") {
+              uploadedInputs.set(uploaded.id, { ...stored, id: uploaded.id });
+              return json(response, 201, uploaded);
+            }
+          } catch {
+            // Fall back to the Host-owned copy so attachment dispatch still
+            // works when an adapter's upload helper is unavailable.
+          }
         }
-        return json(response, 201, uploaded);
+        return json(response, 201, {
+          id: localId,
+          name,
+          mime,
+          size: bytes.length,
+          ...(sha256 ? { sha256 } : {}),
+        });
       }
       const artifactMatch = url.pathname.match(/^\/artifacts\/([^/]+)$/);
       if (request.method === "GET" && artifactMatch) {
@@ -751,6 +1014,110 @@ export function createRemoteGatewayPlugin({
           payload.contentBase64 = payload.content_base64;
         }
         return json(response, 200, payload);
+      }
+      if (request.method === "POST" && url.pathname === "/workspace-grants") {
+        const input = await readJsonBody(request);
+        const requestedRuntimeId =
+          (multiRuntime ? scopedRuntimeId : undefined) ||
+          (typeof input.runtimeId === "string" ? input.runtimeId.trim() : "") ||
+          (runtimes.length === 1 ? runtimes[0].runtimeId : agent.id);
+        if (
+          multiRuntime &&
+          scopedRuntimeId &&
+          input.runtimeId !== undefined &&
+          input.runtimeId !== scopedRuntimeId
+        ) {
+          return error(
+            response,
+            403,
+            "runtime_route_mismatch",
+            "Workspace Grant does not match the Runtime route.",
+          );
+        }
+        const registered = workspaceBridge.registerGrant({
+          ...input,
+          runtimeId: requestedRuntimeId,
+        });
+        return json(response, 201, registered);
+      }
+      const workspaceResultItemRoute = url.pathname.match(
+        /^\/workspace-grants\/([^/]+)\/results\/([^/]+)$/,
+      );
+      if (workspaceResultItemRoute && request.method === "GET") {
+        const grantId = decodeURIComponent(workspaceResultItemRoute[1]);
+        try {
+          const state = workspaceBridge.getState(grantId);
+          if (
+            multiRuntime &&
+            (!scopedRuntimeId || state.runtimeId !== scopedRuntimeId)
+          )
+            return error(response, 404, "grant_not_found", "Grant not found.");
+          const value = workspaceBridge.getResult(
+            grantId,
+            decodeURIComponent(workspaceResultItemRoute[2]),
+          );
+          return value
+            ? json(response, 200, value)
+            : error(response, 404, "result_not_found", "Result not found.");
+        } catch (cause) {
+          return error(
+            response,
+            404,
+            "grant_not_found",
+            cause instanceof Error ? cause.message : "Grant not found.",
+          );
+        }
+      }
+      const workspaceGrantRoute = url.pathname.match(
+        /^\/workspace-grants\/([^/]+)\/(pull|results|revoke)$/,
+      );
+      if (workspaceGrantRoute) {
+        const grantId = decodeURIComponent(workspaceGrantRoute[1]);
+        const action = workspaceGrantRoute[2];
+        let grantState;
+        try {
+          grantState = workspaceBridge.getState(grantId);
+          if (
+            multiRuntime &&
+            (!scopedRuntimeId || grantState.runtimeId !== scopedRuntimeId)
+          )
+            return error(response, 404, "grant_not_found", "Grant not found.");
+        } catch (cause) {
+          return error(
+            response,
+            404,
+            "grant_not_found",
+            cause instanceof Error ? cause.message : "Grant not found.",
+          );
+        }
+        if (action === "pull" && request.method === "POST") {
+          const pulled = workspaceBridge.pull(grantId);
+          return json(response, pulled.request ? 200 : 202, {
+            ...pulled,
+            grantId,
+            runtimeId: grantState.runtimeId,
+          });
+        }
+        if (action === "results" && request.method === "POST") {
+          const input = await readJsonBody(request);
+          const completed = workspaceBridge.complete(
+            grantId,
+            input.result && typeof input.result === "object"
+              ? input.result
+              : input,
+          );
+          return json(response, 200, completed);
+        }
+        if (action === "revoke" && request.method === "POST") {
+          const revoked = workspaceBridge.revokeGrant(grantId);
+          return json(response, 200, { ...revoked, grantId });
+        }
+        return error(
+          response,
+          405,
+          "method_not_allowed",
+          "Workspace route method is not allowed.",
+        );
       }
       if (request.method === "POST" && url.pathname === "/runs") {
         const input = await readJsonBody(request);
@@ -937,6 +1304,31 @@ export function createRemoteGatewayPlugin({
               ? { sessionId: previous.sessionId }
               : {}),
           };
+          const materialized = materializeInputArtifacts(
+            record,
+            input.input?.artifactIds,
+          );
+          if (materialized) {
+            record.cleanupInputs = materialized.cleanup;
+            const listing = materialized.files
+              .map(
+                (file) => `- ${file.path} (${file.mime}, ${file.size} bytes)`,
+              )
+              .join("\n");
+            adapterInput.input = {
+              ...(adapterInput.input || {}),
+              text: `${adapterInput.input?.text || ""}\n\n[Agents One 附件]\n用户为本轮上传了以下文件，已保存在执行主机：\n${listing}\n请按需读取这些文件，并如实说明你实际读取的内容。`,
+              inputArtifacts: materialized.files.map(
+                ({ id: artifactId, name, mime, size, sha256 }) => ({
+                  id: artifactId,
+                  name,
+                  mime,
+                  size,
+                  ...(sha256 ? { sha256 } : {}),
+                }),
+              ),
+            };
+          }
           started = await adapter.startRun(adapterInput, {
             runId: id,
             emit,
@@ -1130,6 +1522,7 @@ export function createRemoteGatewayPlugin({
   return {
     protocol: EVENT_STREAM_PROTOCOL,
     server,
+    workspaceBridge,
     listen: (port, host = "127.0.0.1") =>
       new Promise((resolve) => server.listen(port, host, resolve)),
     close: () => {

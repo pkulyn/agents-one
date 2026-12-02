@@ -85,6 +85,165 @@ export interface AgentRuntimeLastProbe {
   message?: string;
   gatewayProtocolVersion?: string;
   hostVersion?: string;
+  /** Native provider/CLI version, never the Agents One adapter version. */
+  nativeVersion?: string;
+}
+
+export type AgentRuntimeUsageWindowKind =
+  | "session"
+  | "weekly"
+  | "monthly"
+  | "other";
+
+/** One provider-reported quota window (for example Claude's 5-hour plan window). */
+export interface AgentRuntimeUsageWindow {
+  id: string;
+  kind: AgentRuntimeUsageWindowKind;
+  label: string;
+  usedPercent: number;
+  resetsAt?: string;
+  windowDurationMins?: number;
+}
+
+export interface AgentRuntimeUsageLimits {
+  checkedAt: number;
+  windows: AgentRuntimeUsageWindow[];
+  unavailable?: {
+    reason: "unsupported" | "probeFailed";
+    message?: string;
+  };
+}
+
+/** Provider-native login state, kept separate from the Connect gateway token. */
+export interface AgentRuntimeNativeAuth {
+  checkedAt: number;
+  state: "authenticated" | "unauthenticated" | "unknown";
+  method?: "oauth" | "api_key" | "environment" | "session" | "none" | "unknown";
+  detail?: string;
+}
+
+export function normalizeAgentRuntimeNativeAuth(
+  value: unknown,
+): AgentRuntimeNativeAuth | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    return undefined;
+  const source = value as Record<string, unknown>;
+  const checkedAt =
+    typeof source.checkedAt === "number" && Number.isFinite(source.checkedAt)
+      ? source.checkedAt
+      : undefined;
+  const state =
+    source.state === "authenticated" ||
+    source.state === "unauthenticated" ||
+    source.state === "unknown"
+      ? source.state
+      : undefined;
+  if (checkedAt === undefined || !state) return undefined;
+  const method =
+    source.method === "oauth" ||
+    source.method === "api_key" ||
+    source.method === "environment" ||
+    source.method === "session" ||
+    source.method === "none" ||
+    source.method === "unknown"
+      ? source.method
+      : undefined;
+  const detail =
+    typeof source.detail === "string" && source.detail.trim()
+      ? source.detail.trim().slice(0, 200)
+      : undefined;
+  return {
+    checkedAt,
+    state,
+    ...(method ? { method } : {}),
+    ...(detail ? { detail } : {}),
+  };
+}
+
+export function normalizeAgentRuntimeUsageLimits(
+  value: unknown,
+): AgentRuntimeUsageLimits | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    return undefined;
+  const source = value as Record<string, unknown>;
+  const checkedAt =
+    typeof source.checkedAt === "number" && Number.isFinite(source.checkedAt)
+      ? source.checkedAt
+      : undefined;
+  if (checkedAt === undefined) return undefined;
+  const windows: AgentRuntimeUsageWindow[] = [];
+  const seen = new Set<string>();
+  for (const item of Array.isArray(source.windows)
+    ? source.windows.slice(0, 16)
+    : []) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const entry = item as Record<string, unknown>;
+    const id =
+      typeof entry.id === "string" && entry.id.trim()
+        ? entry.id.trim().slice(0, 64)
+        : "";
+    const label =
+      typeof entry.label === "string" && entry.label.trim()
+        ? entry.label.trim().slice(0, 80)
+        : "";
+    const kind =
+      entry.kind === "session" ||
+      entry.kind === "weekly" ||
+      entry.kind === "monthly" ||
+      entry.kind === "other"
+        ? entry.kind
+        : undefined;
+    const usedPercent =
+      typeof entry.usedPercent === "number" &&
+      Number.isFinite(entry.usedPercent) &&
+      entry.usedPercent >= 0 &&
+      entry.usedPercent <= 100
+        ? entry.usedPercent
+        : undefined;
+    if (!id || !label || !kind || usedPercent === undefined || seen.has(id))
+      continue;
+    seen.add(id);
+    const resetsAt =
+      typeof entry.resetsAt === "string" && entry.resetsAt.trim()
+        ? entry.resetsAt.trim().slice(0, 64)
+        : undefined;
+    const windowDurationMins =
+      typeof entry.windowDurationMins === "number" &&
+      Number.isSafeInteger(entry.windowDurationMins) &&
+      entry.windowDurationMins > 0
+        ? entry.windowDurationMins
+        : undefined;
+    windows.push({
+      id,
+      kind,
+      label,
+      usedPercent,
+      ...(resetsAt ? { resetsAt } : {}),
+      ...(windowDurationMins ? { windowDurationMins } : {}),
+    });
+  }
+  const unavailableSource =
+    source.unavailable && typeof source.unavailable === "object"
+      ? (source.unavailable as Record<string, unknown>)
+      : undefined;
+  const unavailable: AgentRuntimeUsageLimits["unavailable"] =
+    unavailableSource &&
+    (unavailableSource.reason === "unsupported" ||
+      unavailableSource.reason === "probeFailed")
+      ? {
+          reason: unavailableSource.reason,
+          ...(typeof unavailableSource.message === "string" &&
+          unavailableSource.message.trim()
+            ? { message: unavailableSource.message.trim().slice(0, 300) }
+            : {}),
+        }
+      : undefined;
+  if (!windows.length && !unavailable) return undefined;
+  return {
+    checkedAt,
+    windows,
+    ...(unavailable ? { unavailable } : {}),
+  };
 }
 
 export interface AgentRuntimeCapabilities {
@@ -106,8 +265,24 @@ export interface AgentRuntimeCapabilities {
   /** Whether the runtime accepts user attachments through the Artifact API. */
   artifactUpload?: boolean;
   workspaceAccess: boolean;
+  /** Office-pulled workspace bridge announced by the Remote Gateway. */
+  officeWorkspace?: {
+    protocolVersion: 1;
+    operations: string[];
+    maxOperationBytes: number;
+    maxConcurrentExecutions: number;
+  };
+  /** Provider-reported quota windows. Cache/telemetry only, never authority. */
+  usageLimits?: AgentRuntimeUsageLimits;
+  /** Provider-native authentication state, independent of Connect/Gateway auth. */
+  nativeAuth?: AgentRuntimeNativeAuth;
   /** Permission modes explicitly offered by the remote Gateway. */
   permissionModes?: Array<"analysis" | "safe_write" | "full_access">;
+  /**
+   * The Host can run full access natively on its own device without an Office
+   * Workspace Grant. Older Hosts omit this and keep the Grant requirement.
+   */
+  nativeFullAccess?: boolean;
   /** Gateway control-plane support, discovered from the live handshake. */
   commands?: boolean;
   modelSelection?: boolean;
@@ -290,6 +465,8 @@ export interface AgentRuntimeProbe {
   message?: string;
   gatewayProtocolVersion?: string;
   hostVersion?: string;
+  /** Native provider/CLI version, never the Agents One adapter version. */
+  nativeVersion?: string;
 }
 
 /**
@@ -351,6 +528,24 @@ export interface AgentRuntimeDiagnostics {
   };
 }
 
+export interface AgentRuntimeDeviceSummary {
+  deviceId: string;
+  state: "online" | "offline" | "revoked" | "unknown";
+  runtimeIds: string[];
+  displayName?: string;
+  endpointHost?: string;
+  lastSeenAt?: number;
+  protocolVersion?: string;
+  connectorVersion?: string;
+  deviceFingerprint?: string;
+  statusError?: string;
+}
+
+export interface AgentRuntimeDeviceList {
+  devices: AgentRuntimeDeviceSummary[];
+  checkedAt: number;
+}
+
 export interface RuntimeInputArtifact {
   id: string;
   name: string;
@@ -389,6 +584,8 @@ export interface AgentRuntimeTaskInput {
   mode?: "analysis" | "safe_write" | "implementation" | "full_access";
   /** Required by the main process for every direct full-access run. */
   fullAccessConfirmed?: boolean;
+  /** Office process scope only: ask the Office user before each command. */
+  officeCommandApproval?: boolean;
   /** Optional task-specific workspace. It is validated in the main process. */
   workspace?: string;
   /** Preferred opaque project capability. Main process resolves it to a path. */

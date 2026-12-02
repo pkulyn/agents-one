@@ -37,6 +37,14 @@ export interface StartedClaudeAgentSdkProcess {
 }
 
 const DEFAULT_CONTROL_TIMEOUT_MS = 120_000;
+const reasoningEfforts = new Set(["low", "medium", "high", "xhigh", "max"]);
+
+/** Keep provider-specific effort values out of the SDK control channel. */
+function reasoningEffort(value: unknown): string | undefined {
+  return typeof value === "string" && reasoningEfforts.has(value)
+    ? value
+    : undefined;
+}
 
 function controlTimeout(config: ClaudeAgentSdkConfig): number {
   const configured = config.timeoutMs;
@@ -122,6 +130,7 @@ interface PersistentClaudeAgentSdkSession extends ClaudeAgentSdkSession {
   sessionId?: string;
   running: boolean;
   closed: boolean;
+  currentEffort?: string;
   close: () => Promise<void>;
   runTurn: (
     text: string,
@@ -399,7 +408,10 @@ async function liveControl<T>(
  */
 export async function startClaudeAgentSdkProcess(
   config: ClaudeAgentSdkConfig,
-  input: Pick<AgentRuntimeTaskInput, "prompt" | "sessionId" | "model">,
+  input: Pick<
+    AgentRuntimeTaskInput,
+    "prompt" | "sessionId" | "model" | "thinkingLevel"
+  >,
   onMessage: (message: SDKMessage) => void,
   canStart: () => boolean = () => true,
 ): Promise<StartedClaudeAgentSdkProcess> {
@@ -423,6 +435,15 @@ export async function startClaudeAgentSdkProcess(
     );
     if (activeSession.policy)
       activeSession.policy.options.model = policy.options.model;
+  }
+  const effort = reasoningEffort(input.thinkingLevel);
+  if (effort && activeSession.currentEffort !== effort) {
+    await liveControl(activeSession, config, policy, () =>
+      activeSession.query.applyFlagSettings({
+        effortLevel: effort as "low" | "medium" | "high" | "xhigh" | "max",
+      }),
+    );
+    activeSession.currentEffort = effort;
   }
   policy.assertCurrent();
   const completion = activeSession

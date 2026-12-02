@@ -64,6 +64,26 @@ describe("task collaboration store", () => {
     ).toBeUndefined();
   });
 
+  it("round-trips the Office workspace access mode for remote roles", async () => {
+    const store = await loadStore();
+    store.saveTaskCollaboration({
+      taskId: "office-bridge",
+      title: "Office",
+      assignments: [
+        {
+          id: "implement",
+          role: "Implementation",
+          runtimeId: "winpc-pi",
+          workspaceAccess: "office_bridge",
+        },
+      ],
+    });
+    expect(
+      store.getTaskCollaboration("office-bridge")?.assignments[0]
+        .workspaceAccess,
+    ).toBe("office_bridge");
+  });
+
   it("records text review references only for actual succeeded handoffs", async () => {
     const store = await loadStore();
     store.saveTaskCollaboration({

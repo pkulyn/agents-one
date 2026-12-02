@@ -76,6 +76,11 @@ import {
   normalizeOnePlugins,
 } from "../shared/one-agent-extensions";
 import { respondToAgentsOneRemotePermission } from "./agents-one-remote-gateway";
+import { runtimeEnvironmentContext } from "./runtime-environment-context";
+import {
+  detectNativeCliVersion,
+  localNativeVersionCommand,
+} from "./native-cli-version";
 import {
   createRuntimePermissionBridge,
   promptRuntimeDeletion,
@@ -108,6 +113,8 @@ import {
   type AgentRuntimeConnectionProfile,
   type AgentRuntimeDiagnostics,
   type AgentRuntimeDefinition,
+  type AgentRuntimeDeviceList,
+  type AgentRuntimeDeviceSummary,
   type AgentRuntimeDraft,
   type AgentRuntimeLocation,
   type AgentRuntimeArtifact,
@@ -118,6 +125,8 @@ import {
   type AgentRuntimeRun,
   type AgentRuntimeTaskInput,
   type RuntimeInputArtifact,
+  normalizeAgentRuntimeUsageLimits,
+  normalizeAgentRuntimeNativeAuth,
 } from "../shared/agent-runtimes";
 import {
   manifestForAdapterId,
@@ -197,11 +206,25 @@ import {
   probeRemoteWorkspaceGateway,
 } from "./remote-workspace-gateway";
 import { promptRemoteWorkspaceDelete } from "./workspace-delete-prompt";
+import { ConnectOfficeWorkspacePullTransport } from "./office-workspace/connect-transport";
+import { OfficeWorkspaceExecutor } from "./office-workspace/executor";
+import { OfficeWorkspaceFileService } from "./office-workspace/file-service";
+import { officeWorkspaceSnapshots } from "./office-workspace/snapshot-service";
+import { OfficeWorkspaceGrantService } from "./office-workspace/grant-service";
+import { OfficeWorkspaceProcessService } from "./office-workspace/process-service";
+import { OfficeWorkspacePullScheduler } from "./office-workspace/pull-scheduler";
+import { promptOfficeCommandApproval } from "./office-workspace/command-approval";
+import {
+  officeWorkspaceScopesForPermission,
+  OFFICE_WORKSPACE_PROTOCOL_VERSION,
+  type OfficeWorkspaceGrant,
+} from "../shared/office-workspace";
 import {
   cancelAgentsOneRemoteGatewayRun,
   explainAgentsOneRemoteGatewayError,
   executeAgentsOneRemoteGatewayCommand,
   getAgentsOneRemoteGatewayCommandCatalog,
+  listAgentsOneRemoteGatewayModels,
   getAgentsOneRemoteGatewayArtifact,
   getAgentsOneRemoteGatewayRun,
   isAgentsOneRemoteGatewayRunNotFound,
@@ -265,7 +288,16 @@ import {
   openCodeRuntimeModelControls,
 } from "./runtime-adapters/builtin/opencode-acp";
 import type { RuntimeAdapter } from "./runtime-adapters/types";
-import { getAgentsOneConnectDeviceStatus } from "./agents-one-connect";
+import {
+  getAgentsOneConnectDeviceStatus,
+  listAgentsOneConnectDevices,
+  revokeAgentsOneConnectDevice,
+} from "./agents-one-connect";
+import {
+  listConnectDeviceRegistry,
+  markConnectDeviceRevoked,
+  renameConnectDevice,
+} from "./connect-device-registry";
 
 const RUNTIME_CONFIG_KEY = "agentRuntimes";
 // Older releases rewrite agentRuntimes after filtering unsupported transports.
@@ -383,6 +415,12 @@ interface RuntimeRunRecord {
     timer?: NodeJS.Timeout;
     failures: number;
   };
+  officeWorkspace?: {
+    grant: OfficeWorkspaceGrant;
+    scheduler: OfficeWorkspacePullScheduler;
+    transport: ConnectOfficeWorkspacePullTransport;
+    processes: OfficeWorkspaceProcessService;
+  };
 }
 
 export interface AgentRuntimeRunFinishedEvent {
@@ -399,6 +437,7 @@ export interface AgentRuntimeRunFinishedEvent {
 }
 
 const runtimeRuns = new Map<string, RuntimeRunRecord>();
+const officeWorkspaceGrants = new OfficeWorkspaceGrantService();
 const oneCompactingSessions = new Set<string>();
 const runtimeRunFinishedListeners = new Set<
   (event: AgentRuntimeRunFinishedEvent) => void
@@ -2239,8 +2278,10 @@ function runtimeAppearanceFrom(value: unknown): AgentRuntimeAppearance {
   const color = optionalString(value.color, 16);
   const avatar =
     value.avatar === null ? null : optionalString(value.avatar, Infinity);
-  if (color && !/^#[0-9a-f]{6}$/i.test(color)) {
-    throw new Error("Runtime display color must be a hex value.");
+  if (color && color !== "transparent" && !/^#[0-9a-f]{6}$/i.test(color)) {
+    throw new Error(
+      "Runtime display color must be transparent or a hex value.",
+    );
   }
   if (avatar && !/^data:image\/(png|jpe?g|webp|gif);base64,/i.test(avatar)) {
     throw new Error("Runtime avatar must be an image data URL.");
@@ -2365,6 +2406,60 @@ function runtimeCapabilitySnapshotFrom(
       eventStreamSnapshot[key] = candidate;
     }
     snapshot.eventStream = eventStreamSnapshot;
+    found = true;
+  }
+  const officeWorkspace = value.officeWorkspace;
+  if (officeWorkspace !== undefined) {
+    if (!isRecord(officeWorkspace))
+      throw new Error("Runtime Office workspace capability is invalid.");
+    const operations = Array.isArray(officeWorkspace.operations)
+      ? [
+          ...new Set(
+            officeWorkspace.operations
+              .map((operation) => optionalString(operation, 64))
+              .filter((operation): operation is string => Boolean(operation)),
+          ),
+        ]
+      : [];
+    const maxOperationBytes =
+      typeof officeWorkspace.maxOperationBytes === "number"
+        ? officeWorkspace.maxOperationBytes
+        : undefined;
+    const maxConcurrentExecutions =
+      typeof officeWorkspace.maxConcurrentExecutions === "number"
+        ? officeWorkspace.maxConcurrentExecutions
+        : undefined;
+    if (
+      officeWorkspace.protocolVersion !== OFFICE_WORKSPACE_PROTOCOL_VERSION ||
+      operations.length === 0 ||
+      maxOperationBytes === undefined ||
+      !Number.isSafeInteger(maxOperationBytes) ||
+      maxOperationBytes <= 0 ||
+      maxConcurrentExecutions === undefined ||
+      !Number.isSafeInteger(maxConcurrentExecutions) ||
+      maxConcurrentExecutions <= 0
+    )
+      throw new Error("Runtime Office workspace capability is invalid.");
+    snapshot.officeWorkspace = {
+      protocolVersion: OFFICE_WORKSPACE_PROTOCOL_VERSION,
+      operations,
+      maxOperationBytes,
+      maxConcurrentExecutions,
+    };
+    found = true;
+  }
+  if (value.usageLimits !== undefined) {
+    const usageLimits = normalizeAgentRuntimeUsageLimits(value.usageLimits);
+    if (!usageLimits)
+      throw new Error("Runtime usage limits snapshot is invalid.");
+    snapshot.usageLimits = usageLimits;
+    found = true;
+  }
+  if (value.nativeAuth !== undefined) {
+    const nativeAuth = normalizeAgentRuntimeNativeAuth(value.nativeAuth);
+    if (!nativeAuth)
+      throw new Error("Runtime native authentication snapshot is invalid.");
+    snapshot.nativeAuth = nativeAuth;
     found = true;
   }
   const plugin = value.plugin;
@@ -2514,7 +2609,10 @@ function runtimeAdapterMetadataFrom(
   };
 }
 
-function normalizeUserRuntime(value: unknown): AgentRuntimeDefinition | null {
+function normalizeUserRuntime(
+  value: unknown,
+  strict = false,
+): AgentRuntimeDefinition | null {
   if (!isRecord(value)) return null;
   const id = optionalString(value.id, 64);
   const name = optionalString(value.name, 80);
@@ -2612,7 +2710,8 @@ function normalizeUserRuntime(value: unknown): AgentRuntimeDefinition | null {
       return null;
     }
     return runtime;
-  } catch {
+  } catch (error) {
+    if (strict) throw error;
     return null;
   }
 }
@@ -3355,7 +3454,7 @@ function defaultPiRuntime(): AgentRuntimeDefinition {
     location: "local",
     enabled: true,
     managed: "user",
-    color: "#7C3AED",
+    color: "transparent",
     config: {
       executablePath: defaultWindowsCommand("pi.cmd"),
       transport: "cli",
@@ -3563,6 +3662,151 @@ export async function getAgentRuntimeDiagnostics(
   };
 }
 
+/** Merge the persisted Connect device registry with live per-device status. */
+export async function listAgentRuntimeDevices(): Promise<AgentRuntimeDeviceList> {
+  const registry = listConnectDeviceRegistry();
+  const runtimes = listAgentRuntimes().filter(
+    (runtime) =>
+      runtime.location === "remote" &&
+      deriveAgentRuntimeConnectionProfile(runtime) === "managed-connect" &&
+      Boolean(runtime.config.connect?.deviceId),
+  );
+  const groups = new Map<
+    string,
+    {
+      deviceId: string;
+      endpoint?: string;
+      displayName?: string;
+      runtimeIds: Set<string>;
+      revokedAt?: number;
+    }
+  >();
+  for (const entry of registry) {
+    groups.set(entry.deviceId, {
+      deviceId: entry.deviceId,
+      endpoint: entry.endpoint,
+      displayName: entry.displayName,
+      runtimeIds: new Set(entry.runtimeIds),
+      revokedAt: entry.revokedAt,
+    });
+  }
+  for (const runtime of runtimes) {
+    const deviceId = runtime.config.connect?.deviceId;
+    if (!deviceId) continue;
+    const group = groups.get(deviceId) || {
+      deviceId,
+      endpoint: runtime.config.connect?.endpoint,
+      runtimeIds: new Set<string>(),
+    };
+    group.runtimeIds.add(runtime.id);
+    group.endpoint ||= runtime.config.connect?.endpoint;
+    groups.set(deviceId, group);
+  }
+
+  const devices = await Promise.all(
+    [...groups.values()].slice(0, 64).map(async (group) => {
+      let state: AgentRuntimeDeviceSummary["state"] =
+        group.revokedAt !== undefined ? "revoked" : "unknown";
+      let displayName = group.displayName;
+      let lastSeenAt: number | undefined;
+      let protocolVersion: string | undefined;
+      let connectorVersion: string | undefined;
+      let deviceFingerprint: string | undefined;
+      let statusError: string | undefined;
+      const runtime = runtimes.find(
+        (candidate) =>
+          candidate.config.connect?.deviceId === group.deviceId &&
+          Boolean(runtimeAuth(candidate)?.bearerToken),
+      );
+      const auth = runtime ? runtimeAuth(runtime) : undefined;
+      const endpoint = runtime?.config.connect?.endpoint || group.endpoint;
+      const endpointHost = runtimeEndpointHost(endpoint);
+      if (runtime && endpoint && auth?.bearerToken) {
+        try {
+          const list = await listAgentsOneConnectDevices(
+            endpoint,
+            auth.bearerToken,
+          );
+          const live = list.devices.find(
+            (device) => device.deviceId === group.deviceId,
+          );
+          if (live) {
+            state = live.state;
+            // A local rename is the user's explicit label; keep it over the
+            // Connector's pairing-time name.
+            displayName = displayName || live.displayName;
+            lastSeenAt = live.lastSeenAt;
+            protocolVersion = live.protocolVersion;
+            connectorVersion = live.connectorVersion;
+            deviceFingerprint = live.deviceFingerprint;
+          } else if (group.revokedAt === undefined) {
+            state = "unknown";
+            statusError = "Connect did not return this device.";
+          }
+        } catch (error) {
+          statusError = redactSensitiveText(
+            error instanceof Error ? error.message : String(error),
+          );
+        }
+      } else {
+        statusError = runtime
+          ? "Connect Runtime Token 尚未配置。"
+          : "没有可用的 Runtime 凭据来查询此设备。";
+      }
+      return {
+        deviceId: group.deviceId,
+        state,
+        runtimeIds: [...group.runtimeIds],
+        ...(displayName ? { displayName } : {}),
+        ...(endpointHost ? { endpointHost } : {}),
+        ...(lastSeenAt !== undefined ? { lastSeenAt } : {}),
+        ...(protocolVersion ? { protocolVersion } : {}),
+        ...(connectorVersion ? { connectorVersion } : {}),
+        ...(deviceFingerprint ? { deviceFingerprint } : {}),
+        ...(statusError ? { statusError } : {}),
+      };
+    }),
+  );
+  return { devices, checkedAt: Date.now() };
+}
+
+/** Rename only the local device label; tokens and pairing stay untouched. */
+export function renameAgentRuntimeDevice(
+  deviceId: string,
+  displayName: string,
+): void {
+  renameConnectDevice(deviceId, displayName);
+}
+
+/** Revoke a paired device and mark every local mapping as needing re-auth. */
+export async function revokeAgentRuntimeDevice(
+  deviceId: string,
+): Promise<void> {
+  const runtime = listAgentRuntimes().find(
+    (candidate) =>
+      candidate.location === "remote" &&
+      candidate.config.connect?.deviceId === deviceId &&
+      Boolean(runtimeAuth(candidate)?.bearerToken),
+  );
+  const auth = runtime ? runtimeAuth(runtime) : undefined;
+  if (!runtime || !auth?.bearerToken)
+    throw new Error("没有可用的 Connect Runtime 凭据来撤销此设备。");
+  const endpoint = runtime.config.connect?.endpoint || runtime.config.endpoint;
+  if (!endpoint) throw new Error("Connect 设备缺少可用的服务地址。");
+  await revokeAgentsOneConnectDevice(endpoint, deviceId, auth.bearerToken);
+  markConnectDeviceRevoked(deviceId);
+  const runtimes = userRuntimes();
+  let changed = false;
+  for (const item of runtimes) {
+    if (item.config.connect?.deviceId !== deviceId) continue;
+    if (!item.needsReauthorization) {
+      item.needsReauthorization = true;
+      changed = true;
+    }
+  }
+  if (changed) writeUserRuntimes(runtimes);
+}
+
 function runtimeCommandCacheKey(runtimeId: string, sessionId?: string): string {
   return `${runtimeId}:${sessionId?.trim() || "none"}`;
 }
@@ -3694,8 +3938,9 @@ function baseRuntimeControlCommands(
     });
   }
   if (
-    ["pi", "one", "codex"].includes(runtime.kind) ||
-    (runtime.kind === "opencode" && runtime.location === "local")
+    ["pi", "one", "codex", "claude-code", "opencode", "antigravity"].includes(
+      runtime.kind,
+    )
   ) {
     commands.push({
       name: "thinking",
@@ -3904,6 +4149,41 @@ async function runtimeModels(
   sessionId?: string,
   selectedModel?: string,
 ): Promise<RuntimeModelOption[]> {
+  if (runtime.location === "remote" && isAgentsOneGatewayRuntime(runtime)) {
+    const auth = runtimeAuth(runtime);
+    if (runtime.config.endpoint && auth?.bearerToken) {
+      try {
+        const models = await listAgentsOneRemoteGatewayModels(
+          {
+            endpoint: runtime.config.endpoint,
+            runtimeId: runtime.config.connect?.runtimeId || runtime.id,
+            timeoutMs:
+              runtime.config.timeoutMs === undefined
+                ? undefined
+                : Math.min(
+                    runtime.config.timeoutMs,
+                    MAX_REMOTE_WORKSPACE_TIMEOUT_MS,
+                  ),
+            ...(runtime.config.connect
+              ? {
+                  connect: {
+                    endpoint: runtime.config.connect.endpoint,
+                    runtimeId: runtime.config.connect.runtimeId,
+                  },
+                }
+              : {}),
+          },
+          auth,
+        );
+        if (models.length) return models;
+      } catch {
+        /* fall back to the configured model when the Host has no catalogue */
+      }
+    }
+  }
+  // A remote Runtime must never borrow the local adapter's model catalogue:
+  // those models run on this computer, not on the paired device.
+  if (runtime.location === "remote") return configuredModelOption(runtime);
   if (runtime.kind === "one") return oneConversationModels(runtime);
   if (runtime.kind === "opencode" && runtime.location === "local")
     return (
@@ -3929,6 +4209,16 @@ async function runtimeModels(
     );
   }
   return configuredModelOption(runtime);
+}
+
+/** Return the bounded model catalogue for the agent management detail view. */
+export async function listAgentRuntimeModels(
+  runtimeId: string,
+  sessionId?: string,
+): Promise<RuntimeModelOption[]> {
+  const runtime = listAgentRuntimes().find((item) => item.id === runtimeId);
+  if (!runtime) throw new Error("Runtime was not found.");
+  return runtimeModels(runtime, sessionId, runtime.config.model);
 }
 
 /** Return the command catalogue that belongs to one Runtime conversation. */
@@ -4210,7 +4500,21 @@ async function executeAgentRuntimeCommandOnce(
       : { type: "error", message: "停止任务失败，请稍后重试。" };
   }
 
-  if (isAgentsOneGatewayRuntime(runtime) && runtime.config.endpoint) {
+  // Codex, Claude and the remote ACP/Pi providers keep effort selection on the
+  // desktop and carry it on the next run; their Hosts do not expose the
+  // optional Gateway command routes.
+  const desktopThinking =
+    name === "thinking" &&
+    ["codex", "claude-code", "pi", "opencode", "antigravity"].includes(
+      runtime.kind,
+    );
+
+  if (
+    isAgentsOneGatewayRuntime(runtime) &&
+    runtime.config.endpoint &&
+    name !== "model" &&
+    !desktopThinking
+  ) {
     const auth = runtimeAuth(runtime);
     if (!auth?.bearerToken) {
       return { type: "error", message: "Gateway Token 未配置或需要重新授权。" };
@@ -4330,10 +4634,12 @@ async function executeAgentRuntimeCommandOnce(
       }
     }
     const applyPiModelImmediately =
+      runtime.location === "local" &&
       runtime.kind === "pi" &&
       Boolean(request.sessionId?.trim()) &&
       activeRun?.status !== "running";
     const applyClaudeModelImmediately =
+      runtime.location === "local" &&
       runtime.kind === "claude-code" &&
       Boolean(request.sessionId?.trim()) &&
       activeRun?.status !== "running";
@@ -4391,6 +4697,35 @@ async function executeAgentRuntimeCommandOnce(
   }
 
   if (name === "thinking") {
+    // Remote ACP/Pi providers expose their level catalogue through /models;
+    // the Host applies the selected level on the next native turn.
+    if (
+      isAgentsOneGatewayRuntime(runtime) &&
+      ["pi", "opencode", "antigravity"].includes(runtime.kind)
+    ) {
+      const models = await runtimeModels(runtime, request.sessionId);
+      const requestedModel = request.model || runtime.config.model;
+      const model =
+        models.find((item) => item.id === requestedModel) ||
+        models.find((item) => item.id === "default") ||
+        models.find((item) => item.isDefault) ||
+        (models.length === 1 ? models[0] : undefined);
+      const levels = model?.reasoningEfforts || [];
+      if (!args)
+        return {
+          type: "needs-input",
+          input: "thinking-picker",
+          thinkingLevels: levels,
+          thinkingLevel:
+            request.thinkingLevel || model?.defaultReasoningEffort || "",
+        };
+      if (!levels.includes(args))
+        return {
+          type: "error",
+          message: "该模型不支持所选思考等级，请重新选择。",
+        };
+      return { type: "handled", statePatch: { thinkingLevel: args } };
+    }
     if (runtime.kind === "opencode") {
       const controls = await openCodeRuntimeModelControls(
         runtime.config,
@@ -4406,13 +4741,25 @@ async function executeAgentRuntimeCommandOnce(
             thinkingLevels: controls.levels,
           };
     }
-    if (runtime.kind === "one" || runtime.kind === "codex") {
+    if (
+      runtime.kind === "one" ||
+      runtime.kind === "codex" ||
+      runtime.kind === "claude-code"
+    ) {
+      const models =
+        runtime.kind === "one"
+          ? []
+          : await runtimeModels(runtime, request.sessionId);
+      const requestedModel = request.model || runtime.config.model;
+      const model =
+        models.find((item) => item.id === requestedModel) ||
+        models.find((item) => item.id === "default") ||
+        models.find((item) => item.isDefault) ||
+        (models.length === 1 ? models[0] : undefined);
       const levels =
         runtime.kind === "one"
           ? [...ONE_THINKING_LEVELS]
-          : (await runtimeModels(runtime, request.sessionId)).find(
-              (model) => model.id === (request.model || runtime.config.model),
-            )?.reasoningEfforts || [];
+          : model?.reasoningEfforts || [];
       if (!args)
         return {
           type: "needs-input",
@@ -4420,6 +4767,7 @@ async function executeAgentRuntimeCommandOnce(
           thinkingLevels: levels,
           thinkingLevel:
             request.thinkingLevel ||
+            model?.defaultReasoningEffort ||
             (runtime.kind === "one" ? DEFAULT_ONE_THINKING_LEVEL : ""),
         };
       if (!levels.includes(args))
@@ -5047,12 +5395,15 @@ export function saveAgentRuntime(
   }
   const inferredConnectionProfile: AgentRuntimeConnectionProfile =
     draft.connectionProfile || legacyConnectionProfile;
-  const runtime = normalizeUserRuntime({
-    ...draft,
-    connectionProfile: inferredConnectionProfile,
-    config,
-    managed: "user",
-  });
+  const runtime = normalizeUserRuntime(
+    {
+      ...draft,
+      connectionProfile: inferredConnectionProfile,
+      config,
+      managed: "user",
+    },
+    true,
+  );
   if (!runtime) throw new Error("Runtime definition is invalid.");
 
   const runtimes = userRuntimes();
@@ -5148,6 +5499,21 @@ export async function resumeWebAgentRuntimeRun(
   return webAgentController().resume(runId);
 }
 
+async function localProbeNativeVersion(
+  runtime: AgentRuntimeDefinition,
+  message?: string,
+): Promise<string | undefined> {
+  const command = localNativeVersionCommand(runtime);
+  const detected = command
+    ? await detectNativeCliVersion(command).catch(() => undefined)
+    : undefined;
+  // Some local adapters already put their native version in the probe
+  // message (Pi reports e.g. "1.7.0"). Use it when direct detection is
+  // unavailable, so the UI never falls back to the adapter version.
+  const fromMessage = message?.match(/\b\d+\.\d+(?:\.\d+)?\b/)?.[0];
+  return detected || fromMessage;
+}
+
 async function probeRuntimeDefinition(
   runtime: AgentRuntimeDefinition,
   transientAuth?: { bearerToken?: string },
@@ -5188,6 +5554,7 @@ async function probeRuntimeDefinition(
         ? { gatewayProtocolVersion: result.gatewayProtocolVersion }
         : {}),
       ...(result.hostVersion ? { hostVersion: result.hostVersion } : {}),
+      ...(result.nativeVersion ? { nativeVersion: result.nativeVersion } : {}),
       ...(result.message ? { message: result.message } : {}),
     };
   }
@@ -5197,11 +5564,21 @@ async function probeRuntimeDefinition(
     return unsupportedRuntimeProbe(runtime, checkedAt);
   }
   if (adapter.probe) {
-    return adapter.probe({
+    const probe = await adapter.probe({
       runtime,
       transientAuth,
       auth: transientAuth || runtimeAuth(runtime),
     });
+    const command = localNativeVersionCommand(runtime);
+    const detected = command
+      ? await detectNativeCliVersion(command).catch(() => undefined)
+      : undefined;
+    // Some local adapters already put their native version in the probe
+    // message (Pi reports e.g. "1.7.0"). Use it when direct detection is
+    // unavailable, so the UI never falls back to the adapter version.
+    const fromMessage = probe.message?.match(/\b\d+\.\d+(?:\.\d+)?\b/)?.[0];
+    const nativeVersion = detected || fromMessage;
+    return nativeVersion ? { ...probe, nativeVersion } : probe;
   }
 
   if (runtime.kind === "one" && isLocalSdkTransport(runtime)) {
@@ -5351,6 +5728,10 @@ async function probeRuntimeDefinition(
       workspace: runtime.config.workspace,
       timeoutMs: runtime.config.timeoutMs,
     });
+    const nativeVersion = await localProbeNativeVersion(
+      runtime,
+      result.message,
+    );
     return {
       runtimeId: runtime.id,
       state: result.healthy ? "healthy" : "unreachable",
@@ -5373,6 +5754,7 @@ async function probeRuntimeDefinition(
           }
         : NO_AGENT_RUNTIME_CAPABILITIES,
       checkedAt,
+      ...(nativeVersion ? { nativeVersion } : {}),
       ...(result.message ? { message: result.message } : {}),
     };
   }
@@ -5383,6 +5765,10 @@ async function probeRuntimeDefinition(
       workspace: runtime.config.workspace,
       timeoutMs: runtime.config.timeoutMs,
     });
+    const nativeVersion = await localProbeNativeVersion(
+      runtime,
+      result.message,
+    );
     return {
       runtimeId: runtime.id,
       state: result.healthy ? "healthy" : "unreachable",
@@ -5405,6 +5791,7 @@ async function probeRuntimeDefinition(
           }
         : NO_AGENT_RUNTIME_CAPABILITIES,
       checkedAt,
+      ...(nativeVersion ? { nativeVersion } : {}),
       ...(result.message ? { message: result.message } : {}),
     };
   }
@@ -5415,6 +5802,10 @@ async function probeRuntimeDefinition(
       workspace: runtime.config.workspace,
       timeoutMs: runtime.config.timeoutMs,
     });
+    const nativeVersion = await localProbeNativeVersion(
+      runtime,
+      result.message,
+    );
     return {
       runtimeId: runtime.id,
       state: result.healthy ? "healthy" : "unreachable",
@@ -5437,6 +5828,7 @@ async function probeRuntimeDefinition(
           }
         : NO_AGENT_RUNTIME_CAPABILITIES,
       checkedAt,
+      ...(nativeVersion ? { nativeVersion } : {}),
       ...(result.message ? { message: result.message } : {}),
     };
   }
@@ -5919,6 +6311,26 @@ function finishRuntimeRun(
   if (record.inactivityTimeout) clearTimeout(record.inactivityTimeout);
   record.permissionBridge?.dispose();
   record.monitorInactivity = false;
+  if (record.officeWorkspace) {
+    const office = record.officeWorkspace;
+    office.scheduler.stop(office.grant.grantId);
+    void (async () => {
+      await office.processes.dispose();
+      await officeWorkspaceGrants.revoke(
+        office.grant.grantId,
+        `Task ${status}.`,
+      );
+      await office.transport.revoke(office.grant.grantId);
+    })().catch((error) => {
+      appendRuntimeEvent(
+        record,
+        "progress",
+        `任务已结束，但办公端 Workspace Grant 撤销未确认：${redactSensitiveText(
+          error instanceof Error ? error.message : String(error),
+        )}`,
+      );
+    });
+  }
   if (record.workspaceGateway) {
     const gateway = record.workspaceGateway;
     gateway.stopped = true;
@@ -6049,6 +6461,7 @@ function validatedTaskInput(
   conversation?: boolean;
   mode: "analysis" | "safe_write" | "implementation" | "full_access";
   fullAccessConfirmed?: boolean;
+  officeCommandApproval?: boolean;
   workspace?: string;
   workspaceId?: string;
   workspaceRef?: string;
@@ -6078,6 +6491,7 @@ function validatedTaskInput(
   if (mode === "full_access" && !fullAccessConfirmed) {
     throw new Error("Full-access tasks require an explicit confirmation.");
   }
+  const officeCommandApproval = input.officeCommandApproval === true;
   const workspaceId = optionalString(input.workspaceId, 128);
   const legacyWorkspace = optionalString(input.workspace, 4096);
   const workspace = workspaceId
@@ -6118,6 +6532,7 @@ function validatedTaskInput(
     conversation,
     mode,
     fullAccessConfirmed,
+    officeCommandApproval,
     workspace,
     workspaceId,
     workspaceRef,
@@ -6236,13 +6651,10 @@ export async function startAgentRuntimeTask(
   }
   const pilotIssue = remoteCliPilotIssue(runtime);
   if (pilotIssue) throw new Error(pilotIssue);
-  if (
-    isRemoteCliPilot(runtime) &&
-    input.mode &&
-    input.mode !== "analysis" &&
-    input.mode !== "safe_write"
-  )
-    throw new Error("远程 CLI 试点仅支持只读和已声明的自动模式。");
+  // Full access applies to the Runtime's own execution host and does not
+  // require a desktop project. The explicit fullAccessConfirmed flag and the
+  // adapter's advertised capability remain the authority boundary; adapters
+  // that do not offer native full access reject the mode before execution.
   if (isRemoteOpenCodeRuntime(runtime) && !isRemoteOpenCodeAcpV1Enabled()) {
     throw new Error("远程 OpenCode ACP v1 当前处于灰度关闭状态。");
   }
@@ -6271,6 +6683,7 @@ export async function startAgentRuntimeTask(
         automaticRuntimeTaskMode(
           runtime,
           Boolean(input.workspace || input.workspaceId || input.workspaceRef),
+          runtime.capabilitySnapshot?.permissionModes,
         ),
     },
     isGatewayTransport(runtime)
@@ -6454,7 +6867,20 @@ export async function startAgentRuntimeTask(
   let dispatchPrompt =
     runtime.kind === "one"
       ? task.prompt + documentContext
-      : withRuntimePermissionContext(task.prompt + documentContext, task.mode);
+      : [
+          runtimeEnvironmentContext(runtime, {
+            mode: task.mode,
+            hasWorkspace: Boolean(
+              task.workspace || task.workspaceId || task.workspaceRef,
+            ),
+          }),
+          withRuntimePermissionContext(
+            task.prompt + documentContext,
+            task.mode,
+          ),
+        ]
+          .filter(Boolean)
+          .join("\n\n");
   let dispatchWorkspaceRef = task.workspaceRef;
   const unifiedGatewayRuntime = isAgentsOneGatewayRuntime(runtime);
   if (
@@ -6464,13 +6890,9 @@ export async function startAgentRuntimeTask(
   ) {
     try {
       const auth = runtimeAuth(runtime);
-      const config = {
+      const gatewayConfig: AgentsOneRemoteGatewayConfig = {
         endpoint: runtime.config.endpoint || "",
-        bearerToken: auth?.bearerToken,
-        // The runtime timeout bounds the remote model task and may be several
-        // minutes. Workspace Grant HTTP calls have a separate, shorter client
-        // ceiling because pull is a bounded long-poll; do not pass the model
-        // timeout through unchanged or the workspace client rejects it.
+        runtimeId: runtime.config.connect?.runtimeId || runtime.id,
         timeoutMs:
           runtime.config.timeoutMs === undefined
             ? undefined
@@ -6478,85 +6900,204 @@ export async function startAgentRuntimeTask(
                 runtime.config.timeoutMs,
                 MAX_REMOTE_WORKSPACE_TIMEOUT_MS,
               ),
-        contract: "agents-one-v1" as const,
+        ...(runtime.config.connect
+          ? {
+              connect: {
+                endpoint: runtime.config.connect.endpoint,
+                runtimeId: runtime.config.connect.runtimeId,
+              },
+            }
+          : {}),
       };
-      if (!config.endpoint || !config.bearerToken) {
-        throw new Error("统一 Gateway 地址或 Token 尚未配置。");
-      }
-      const capabilities = await probeRemoteWorkspaceGateway(config);
-      const permission =
-        task.mode === "full_access"
-          ? "write"
-          : task.mode === "safe_write"
-            ? "safe_write"
-            : "read";
-      const requiredOperations =
-        permission === "read"
-          ? (["list", "read"] as const)
-          : permission === "safe_write"
-            ? (["list", "read", "write"] as const)
-            : (["list", "read", "write", "move", "delete"] as const);
-      const missingOperations = requiredOperations.filter(
-        (operation) => !capabilities.operations.includes(operation),
-      );
-      if (missingOperations.length) {
-        throw new Error(
-          `远程工作区 Gateway 缺少操作能力：${missingOperations.join(", ")}。`,
-        );
-      }
-      const grant = createRemoteWorkspaceGrant({
-        taskId: id,
-        runtimeId: runtime.id,
-        rootPath: task.workspace,
-        permission: permission === "read" ? "read" : "write",
-        operations: [
-          ...requiredOperations,
-          ...(permission === "safe_write"
-            ? capabilities.operations.filter(
-                (operation) => operation === "move" || operation === "delete",
-              )
-            : []),
-        ],
-        // A workspace Grant may never outlive this desktop task, the desktop
-        // safety ceiling, or the Relay's advertised maximum lifetime.
-        expiresAt: workspaceGrantExpiresAt(
-          task.timeoutMs,
-          capabilities.maxGrantSeconds,
-        ),
-        maxOperationBytes: Math.min(
-          capabilities.maxOperationBytes || 256 * 1024,
+      const gatewayProbe =
+        runtime.kind === "pi" ||
+        runtime.kind === "claude-code" ||
+        runtime.kind === "opencode" ||
+        runtime.kind === "codex" ||
+        runtime.kind === "antigravity" ||
+        runtime.adapterId === "pi-rpc" ||
+        runtime.adapterId === "claude-agent-sdk" ||
+        runtime.adapterId === "opencode-acp" ||
+        runtime.adapterId === "codex-app-server" ||
+        runtime.adapterId === "antigravity-acp"
+          ? await probeAgentsOneRemoteGateway(gatewayConfig, auth)
+          : null;
+      const officeCapability = gatewayProbe?.capabilities.officeWorkspace;
+      if (gatewayProbe?.healthy && officeCapability) {
+        if (!gatewayConfig.endpoint || !auth?.bearerToken)
+          throw new Error("统一 Gateway 地址或 Token 尚未配置。");
+        const permissionMode =
+          task.mode === "analysis"
+            ? "analysis"
+            : task.mode === "safe_write"
+              ? "safe_write"
+              : "full_access";
+        const scopes = officeWorkspaceScopesForPermission(permissionMode);
+        const maxOperationBytes = Math.min(
+          officeCapability.maxOperationBytes,
           256 * 1024,
-        ),
-      });
-      const gateway = new OutboundRemoteWorkspaceGateway(config, grant, {
-        confirmDelete: async (request) => {
-          if (record.run.status !== "running" || record.cancelRequested)
-            return false;
-          if (task.mode === "full_access") return true;
-          appendRuntimeEvent(
-            record,
-            "progress",
-            `${runtime.name} 请求删除项目文件 ${request.path}，等待本机确认。`,
+        );
+        const grant = officeWorkspaceGrants.create({
+          providerDeviceId: "office-local",
+          consumerDeviceId:
+            runtime.config.connect?.deviceId || "remote-runtime-device",
+          runtimeId: runtime.config.connect?.runtimeId || runtime.id,
+          taskId: id,
+          runId: id,
+          workspaceId: task.workspaceId || task.workspace,
+          permissionMode,
+          requestedScopes: scopes,
+          expiresAt: workspaceGrantExpiresAt(task.timeoutMs, undefined),
+          maxOperationBytes,
+          maxConcurrentExecutions: Math.min(
+            officeCapability.maxConcurrentExecutions,
+            1,
+          ),
+          approvalPolicy: task.officeCommandApproval ? "command" : "run",
+        });
+        const files = new OfficeWorkspaceFileService({
+          rootPath: task.workspace,
+          maxOperationBytes,
+          snapshots: officeWorkspaceSnapshots(),
+        });
+        const processes = new OfficeWorkspaceProcessService({
+          rootPath: task.workspace,
+          providerDeviceId: "office-local",
+          ...(task.officeCommandApproval
+            ? {
+                approveCommand: (_grant, request, cwdAlias) =>
+                  promptOfficeCommandApproval(
+                    runtime.name || runtime.id,
+                    request.command,
+                    cwdAlias,
+                  ),
+              }
+            : {}),
+        });
+        const executor = new OfficeWorkspaceExecutor({ files, processes });
+        const transport = new ConnectOfficeWorkspacePullTransport(
+          gatewayConfig,
+          auth,
+        );
+        await transport.register(grant);
+        const scheduler = new OfficeWorkspacePullScheduler({
+          onError: (_grant, error) => {
+            appendRuntimeEvent(
+              record,
+              "progress",
+              `办公端工作区连接暂时失败：${redactSensitiveText(error.message)}`,
+            );
+          },
+        });
+        void scheduler
+          .start(grant, executor, transport)
+          .catch((error) =>
+            appendRuntimeEvent(
+              record,
+              "progress",
+              `办公端工作区调度停止：${redactSensitiveText(
+                error instanceof Error ? error.message : String(error),
+              )}`,
+            ),
           );
-          const allowed = await promptRemoteWorkspaceDelete(
-            runtime.name,
-            request.path,
+        record.officeWorkspace = { grant, scheduler, transport, processes };
+        dispatchWorkspaceRef = `office-workspace:${grant.grantId}`;
+        dispatchPrompt = `${dispatchPrompt}\n\n[Agents One 办公工作区]\n本轮文件与终端工具通过 Workspace Bridge 在用户办公电脑的当前项目执行。Grant ${grant.grantId}。虚拟根目录 /office-workspace 就是办公项目根目录的别名，/office-workspace/name 与 name 指向同一个项目文件；写入 /office-workspace/name 落到项目根目录是正确行为。终端命令在办公电脑执行，pwd 可能显示真实的办公项目路径，这不是挂载失败。不要把 WinPC 本机文件系统或原生绝对路径当作用户项目。`;
+      } else {
+        const config = {
+          endpoint: runtime.config.endpoint || "",
+          bearerToken: auth?.bearerToken,
+          // The runtime timeout bounds the remote model task and may be several
+          // minutes. Workspace Grant HTTP calls have a separate, shorter client
+          // ceiling because pull is a bounded long-poll; do not pass the model
+          // timeout through unchanged or the workspace client rejects it.
+          timeoutMs:
+            runtime.config.timeoutMs === undefined
+              ? undefined
+              : Math.min(
+                  runtime.config.timeoutMs,
+                  MAX_REMOTE_WORKSPACE_TIMEOUT_MS,
+                ),
+          contract: "agents-one-v1" as const,
+        };
+        if (!config.endpoint || !config.bearerToken) {
+          throw new Error("统一 Gateway 地址或 Token 尚未配置。");
+        }
+        const capabilities = await probeRemoteWorkspaceGateway(config);
+        const permission =
+          task.mode === "full_access"
+            ? "write"
+            : task.mode === "safe_write"
+              ? "safe_write"
+              : "read";
+        const requiredOperations =
+          permission === "read"
+            ? (["list", "read"] as const)
+            : permission === "safe_write"
+              ? (["list", "read", "write"] as const)
+              : (["list", "read", "write", "move", "delete"] as const);
+        const missingOperations = requiredOperations.filter(
+          (operation) => !capabilities.operations.includes(operation),
+        );
+        if (missingOperations.length) {
+          throw new Error(
+            `远程工作区 Gateway 缺少操作能力：${missingOperations.join(", ")}。`,
           );
-          return (
-            allowed &&
-            record.run.status === "running" &&
-            !record.cancelRequested
-          );
-        },
-      });
-      await gateway.register();
-      record.workspaceGateway = { gateway, stopped: false, failures: 0 };
-      startWorkspaceGatewayPolling(record);
-      dispatchWorkspaceRef = `desktop-gateway:${grant.id}`;
-      dispatchPrompt = `${dispatchPrompt}\n\n${remoteWorkspaceInstruction(
-        grant.id,
-        permission,
-      )}`;
+        }
+        const grant = createRemoteWorkspaceGrant({
+          taskId: id,
+          runtimeId: runtime.id,
+          rootPath: task.workspace,
+          permission: permission === "read" ? "read" : "write",
+          operations: [
+            ...requiredOperations,
+            ...(permission === "safe_write"
+              ? capabilities.operations.filter(
+                  (operation) => operation === "move" || operation === "delete",
+                )
+              : []),
+          ],
+          // A workspace Grant may never outlive this desktop task, the desktop
+          // safety ceiling, or the Relay's advertised maximum lifetime.
+          expiresAt: workspaceGrantExpiresAt(
+            task.timeoutMs,
+            capabilities.maxGrantSeconds,
+          ),
+          maxOperationBytes: Math.min(
+            capabilities.maxOperationBytes || 256 * 1024,
+            256 * 1024,
+          ),
+        });
+        const gateway = new OutboundRemoteWorkspaceGateway(config, grant, {
+          confirmDelete: async (request) => {
+            if (record.run.status !== "running" || record.cancelRequested)
+              return false;
+            if (task.mode === "full_access") return true;
+            appendRuntimeEvent(
+              record,
+              "progress",
+              `${runtime.name} 请求删除项目文件 ${request.path}，等待本机确认。`,
+            );
+            const allowed = await promptRemoteWorkspaceDelete(
+              runtime.name,
+              request.path,
+            );
+            return (
+              allowed &&
+              record.run.status === "running" &&
+              !record.cancelRequested
+            );
+          },
+        });
+        await gateway.register();
+        record.workspaceGateway = { gateway, stopped: false, failures: 0 };
+        startWorkspaceGatewayPolling(record);
+        dispatchWorkspaceRef = `desktop-gateway:${grant.id}`;
+        dispatchPrompt = `${dispatchPrompt}\n\n${remoteWorkspaceInstruction(
+          grant.id,
+          permission,
+        )}`;
+      }
     } catch (error) {
       return finishRuntimeRun(record, "failed", {
         error: error instanceof Error ? error.message : String(error),
@@ -7242,13 +7783,26 @@ export async function startAgentRuntimeTask(
       connect: runtime.config.connect,
     };
     try {
-      if (isRemoteCliPilot(runtime) && task.mode === "safe_write") {
+      if (
+        isRemoteCliPilot(runtime) &&
+        (task.mode === "safe_write" || task.mode === "full_access")
+      ) {
         const probe = await probeAgentsOneRemoteGateway(config, auth);
         if (
           !probe.healthy ||
-          !probe.capabilities.permissionModes?.includes("safe_write")
+          !probe.capabilities.permissionModes?.includes(task.mode) ||
+          (task.mode === "full_access" &&
+            probe.capabilities.nativeFullAccess !== true &&
+            !record.officeWorkspace)
         )
-          throw new Error("远程 Runtime 当前没有声明自动写入权限。");
+          throw new Error(
+            task.mode === "full_access"
+              ? probe.capabilities.nativeFullAccess === true ||
+                record.officeWorkspace
+                ? "远端 Runtime 当前没有声明完全访问权限，请更新远端 Host 后重试。"
+                : "当前远端 Host 只支持带项目的完全访问；请更新 Host 或先关联项目。"
+              : "远程 Runtime 当前没有声明自动写入权限。",
+          );
       }
       let artifactIds: string[] | undefined;
       if (task.attachments?.length) {
@@ -7296,8 +7850,18 @@ export async function startAgentRuntimeTask(
             (task.conversation ? `conversation_${randomUUID()}` : undefined),
           text: dispatchPrompt,
           model: task.model,
+          thinkingLevel: task.thinkingLevel,
           artifactIds,
           workspaceRef: dispatchWorkspaceRef,
+          ...(record.officeWorkspace
+            ? {
+                officeWorkspace: {
+                  grantId: record.officeWorkspace.grant.grantId,
+                  scopes: record.officeWorkspace.grant.scopes,
+                  virtualCwd: "/office-workspace",
+                },
+              }
+            : {}),
           timeoutSeconds: Math.ceil(task.timeoutMs / 1_000),
           permission: gatewayPermission,
           permissionMode: task.mode,

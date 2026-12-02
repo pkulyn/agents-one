@@ -1,14 +1,17 @@
 import { memo } from "react";
-import { Bot, Spinner, X, Plus } from "../../assets/icons";
+import { Spinner, X, Plus } from "../../assets/icons";
 import { useI18n } from "../../components/useI18n";
-import ProfileAvatar from "../../components/common/ProfileAvatar";
+import { AgentAvatar } from "../../components/common/AgentAvatar";
 import { defaultColorForName } from "../../../../shared/profileColors";
+import type { AgentRuntimeKind } from "../../../../shared/agent-runtimes";
 import type { ChatRun } from "./chatRuns";
 
 export interface ProfileAppearance {
   name?: string | null;
   color?: string | null;
   avatar?: string | null;
+  kind?: AgentRuntimeKind;
+  location?: "local" | "remote";
 }
 
 /**
@@ -72,22 +75,16 @@ export const ActiveSessionsBar = memo(function ActiveSessionsBar({
               title={`${agentLabel} — ${label}`}
             >
               <span className="active-session-chip-identity">
-                {run.runtimeId && !appearance?.avatar ? (
-                  <span
-                    className={`active-session-chip-runtime ${run.runtimeKind || ""}`}
-                    style={{ background: color }}
-                    aria-label={agentLabel}
-                  >
-                    <Bot size={13} />
-                  </span>
-                ) : (
-                  <ProfileAvatar
-                    name={agentLabel}
-                    color={appearance?.color}
-                    avatar={appearance?.avatar}
-                    size={18}
-                  />
-                )}
+                <AgentAvatar
+                  runtime={{
+                    kind: appearance?.kind ?? run.runtimeKind,
+                    location: appearance?.location,
+                    name: agentLabel,
+                    color: appearance?.color || color,
+                    avatar: appearance?.avatar,
+                  }}
+                  size={18}
+                />
                 {run.loading ? (
                   <span
                     className="active-session-chip-activity"

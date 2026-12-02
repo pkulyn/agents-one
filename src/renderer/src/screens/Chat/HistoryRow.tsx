@@ -11,6 +11,10 @@ import type {
   ToolCallMessage,
   ToolResultMessage,
 } from "./types";
+import type {
+  AgentRuntimeKind,
+  AgentRuntimeLocation,
+} from "../../../../shared/agent-runtimes";
 
 /* ── Reasoning ────────────────────────────────────────────────────────── */
 
@@ -21,6 +25,8 @@ export const ReasoningRow = memo(function ReasoningRow({
   agentName = "Agent",
   agentAvatar,
   agentColor,
+  agentKind,
+  agentLocation,
   onAgentAvatarClick,
 }: {
   msg: ReasoningMessage;
@@ -33,6 +39,8 @@ export const ReasoningRow = memo(function ReasoningRow({
   agentName?: string;
   agentAvatar?: string | null;
   agentColor?: string | null;
+  agentKind?: AgentRuntimeKind;
+  agentLocation?: AgentRuntimeLocation;
   onAgentAvatarClick?: () => void;
 }): React.JSX.Element {
   const { t } = useI18n();
@@ -49,6 +57,8 @@ export const ReasoningRow = memo(function ReasoningRow({
           name={agentName}
           avatar={agentAvatar}
           color={agentColor}
+          kind={agentKind}
+          location={agentLocation}
           onClick={onAgentAvatarClick}
         />
       ) : (
@@ -229,6 +239,9 @@ const ToolActivityItem = memo(function ToolActivityItem({
         <span className="chat-tool-item-name">
           {humanizeToolName(msg.name)}
         </span>
+        {msg.office ? (
+          <span className="chat-tool-item-source">Office</span>
+        ) : null}
         <span className="chat-tool-item-detail">{itemDetail(msg)}</span>
       </button>
       <div
@@ -264,6 +277,8 @@ export const ToolActivityGroup = memo(function ToolActivityGroup({
   agentName = "Agent",
   agentAvatar,
   agentColor,
+  agentKind,
+  agentLocation,
   onAgentAvatarClick,
 }: {
   items: ToolItem[];
@@ -274,6 +289,8 @@ export const ToolActivityGroup = memo(function ToolActivityGroup({
   agentName?: string;
   agentAvatar?: string | null;
   agentColor?: string | null;
+  agentKind?: AgentRuntimeKind;
+  agentLocation?: AgentRuntimeLocation;
   onAgentAvatarClick?: () => void;
 }): React.JSX.Element {
   const [open, setOpen] = useState(false);
@@ -281,6 +298,7 @@ export const ToolActivityGroup = memo(function ToolActivityGroup({
   const detail = itemDetail(last);
   const title = toolActivityGroupTitle(items);
   const soloTool = singleToolName(items);
+  const office = items.some((item) => item.office);
   const orderedItems = orderToolActivityItems(items);
 
   return (
@@ -295,6 +313,8 @@ export const ToolActivityGroup = memo(function ToolActivityGroup({
           name={agentName}
           avatar={agentAvatar}
           color={agentColor}
+          kind={agentKind}
+          location={agentLocation}
           onClick={onAgentAvatarClick}
         />
       ) : (
@@ -331,6 +351,9 @@ export const ToolActivityGroup = memo(function ToolActivityGroup({
               <Wrench size={13} className="chat-tool-group-icon" />
             )}
             <span className="chat-tool-group-name">{title}</span>
+            {office ? (
+              <span className="chat-tool-item-source">Office</span>
+            ) : null}
             {detail && <span className="chat-tool-group-detail">{detail}</span>}
             <ChevronRight
               size={14}

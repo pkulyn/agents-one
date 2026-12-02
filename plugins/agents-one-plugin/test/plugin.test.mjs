@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import {
   Agent as HttpAgent,
   createServer as createHttpServer,
@@ -7,7 +7,7 @@ import {
 } from "node:http";
 import { Readable } from "node:stream";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
 import test from "node:test";
 import { EventJournal, eventStreamCapability } from "../src/event-stream.mjs";
 import {
@@ -247,7 +247,7 @@ test("remote gateway plugin exposes a v1 run with event snapshots", async () => 
   );
   assert.deepEqual(capabilityBody.plugin, {
     id: "agents-one-plugin-sdk",
-    version: "0.1.6",
+    version: "0.1.11",
     kind: "remote-gateway",
   });
   assert.deepEqual(capabilityBody.capabilities.eventStream, {
@@ -1287,14 +1287,16 @@ test("OpenCode ACP Remote Adapter keeps answer, thought, tool, model and artifac
     "const fs=require('node:fs');",
     "const rl=require('node:readline').createInterface({input:process.stdin});",
     "const send=(v)=>process.stdout.write(JSON.stringify(v)+'\\n');",
+    "let thought='';",
     "rl.on('line',(line)=>{const m=JSON.parse(line);",
     "if(m.method==='initialize')send({id:m.id,result:{protocolVersion:1,agentInfo:{name:'OpenCode',version:'remote-test'},agentCapabilities:{sessionCapabilities:{resume:true}},configOptions:[{id:'model',category:'model',currentValue:{provider:'deepseek',id:'deepseek-v4-flash'}}]}});",
-    "else if(m.method==='session/new'||m.method==='session/resume')send({id:m.id,result:{sessionId:'remote-session'}});",
+    "else if(m.method==='session/new'||m.method==='session/resume')send({id:m.id,result:{sessionId:'remote-session',configOptions:[{id:'model',category:'model',options:[{value:'deepseek/deepseek-v4-flash'}]},{id:'thought_level',category:'thought_level',options:[{value:'low'},{value:'high'}]}]}});",
+    "else if(m.method==='session/set_config_option'){if(m.params.configId==='thought_level')thought=m.params.value;send({id:m.id,result:{}});}",
     "else if(m.method==='session/prompt'){fs.writeFileSync(process.cwd()+'/remote-output.txt','remote artifact');",
     "send({method:'session/update',params:{sessionId:'remote-session',update:{sessionUpdate:'agent_thought_chunk',content:{type:'text',text:'内部摘要'}}}});",
     "send({method:'session/update',params:{sessionId:'remote-session',update:{sessionUpdate:'tool_call',toolCallId:'call-1',title:'read',kind:'read',rawInput:{path:'README.md'}}}});",
     "send({method:'session/update',params:{sessionId:'remote-session',update:{sessionUpdate:'tool_call_update',toolCallId:'call-1',title:'read',status:'completed',content:[{type:'text',text:'ok'}]}}});",
-    "send({method:'session/update',params:{sessionId:'remote-session',update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'远程答复'}}}});",
+    "send({method:'session/update',params:{sessionId:'remote-session',update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'远程答复'+(thought?':'+thought:'')}}}});",
     "send({id:m.id,result:{stopReason:'end_turn',usage:{inputTokens:3,outputTokens:2}}});}});",
   ].join("");
   const adapter = createOpenCodeAcpAdapter({
@@ -1306,6 +1308,8 @@ test("OpenCode ACP Remote Adapter keeps answer, thought, tool, model and artifac
   assert.equal(probe.healthy, true);
   assert.equal(probe.protocolVersion, 1);
   assert.equal(probe.manifest.runtimeVersion, "remote-test");
+  const models = await adapter.listModels();
+  assert.deepEqual(models[0]?.reasoningEfforts, ["low", "high"]);
   const host = createRemoteCliHost({
     token: "host-token",
     runtimes: [
@@ -1329,7 +1333,7 @@ test("OpenCode ACP Remote Adapter keeps answer, thought, tool, model and artifac
     body: JSON.stringify({
       runtimeId: "opencode-remote",
       mode: "safe_write",
-      input: { text: "hello" },
+      input: { text: "hello", thinkingLevel: "high" },
     }),
   });
   const created = await response.json();
@@ -1345,7 +1349,7 @@ test("OpenCode ACP Remote Adapter keeps answer, thought, tool, model and artifac
     ).json();
   }
   assert.equal(run.status, "succeeded");
-  assert.equal(run.output, "远程答复");
+  assert.equal(run.output, "远程答复:high");
   assert.equal(run.sessionId, "remote-session");
   assert.deepEqual(run.model, {
     provider: "deepseek",
@@ -1363,7 +1367,8 @@ test("OpenCode ACP Remote Adapter keeps answer, thought, tool, model and artifac
   assert.equal(
     run.events.some(
       (event) =>
-        event.type === "assistant.completed" && event.data.text === "远程答复",
+        event.type === "assistant.completed" &&
+        event.data.text === "远程答复:high",
     ),
     true,
   );
@@ -1401,4 +1406,74 @@ test("OpenCode ACP Remote Adapter keeps answer, thought, tool, model and artifac
   assert.equal(continuedRun.status, "succeeded");
   assert.equal(continuedRun.sessionId, "remote-session");
   await host.close();
+});
+
+test("remote gateway materializes uploaded inputs for a Runtime without an upload helper", async () => {
+  let received;
+  const plugin = createRemoteGatewayPlugin({
+    agent: { id: "fixture", kind: "custom" },
+    token: "test-token",
+    adapter: {
+      async startRun(input) {
+        received = input;
+        return { status: "running", vendorRunId: "vendor_input" };
+      },
+      async getRun() {
+        return { status: "succeeded", output: "ok" };
+      },
+    },
+  });
+  await plugin.listen(0);
+  const port = plugin.server.address().port;
+  const headers = {
+    authorization: "Bearer test-token",
+    "content-type": "application/json",
+  };
+  const capabilityResponse = await fetch(
+    `http://127.0.0.1:${port}/capabilities`,
+    { headers: { authorization: "Bearer test-token" } },
+  );
+  const capabilities = await capabilityResponse.json();
+  assert.equal(capabilities.capabilities.artifacts.upload, true);
+
+  const upload = await fetch(`http://127.0.0.1:${port}/artifacts`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      name: "../brief.txt",
+      mime: "text/plain",
+      contentBase64: Buffer.from("hello input").toString("base64"),
+    }),
+  });
+  assert.equal(upload.status, 201);
+  const artifact = await upload.json();
+  assert.equal(artifact.name, "brief.txt");
+
+  const created = await fetch(`http://127.0.0.1:${port}/runs`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      input: { text: "read the input", artifactIds: [artifact.id] },
+    }),
+  });
+  assert.equal(created.status, 202);
+  const run = await created.json();
+  assert.match(received.input.text, /\[Agents One 附件\]/);
+  const materialized = /- ([^\n]+) \(text\/plain, 11 bytes\)/.exec(
+    received.input.text,
+  );
+  assert.ok(materialized, received.input.text);
+  const inputPath = materialized[1];
+  assert.equal(readFileSync(inputPath, "utf8"), "hello input");
+  assert.deepEqual(
+    received.input.inputArtifacts.map((item) => item.name),
+    ["brief.txt"],
+  );
+
+  const refreshed = await fetch(`http://127.0.0.1:${port}/runs/${run.id}`, {
+    headers,
+  });
+  assert.equal((await refreshed.json()).status, "succeeded");
+  assert.equal(existsSync(dirname(inputPath)), false);
+  await plugin.close();
 });

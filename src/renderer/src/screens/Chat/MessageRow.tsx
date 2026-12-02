@@ -6,10 +6,14 @@ import { AgentMarkdown } from "../../components/AgentMarkdown";
 import { ConversationFiles } from "../../components/ConversationFiles";
 import { AttachmentChip } from "../../components/AttachmentChip";
 import { MediaSegmentView } from "../../components/MediaImage";
-import ProfileAvatar from "../../components/common/ProfileAvatar";
+import { AgentAvatar } from "../../components/common/AgentAvatar";
 import { useI18n } from "../../components/useI18n";
 import { parseMediaTokens, cleanLeakedToolTags } from "./mediaUtils";
 import type { ChatBubbleMessage, ChatMessage } from "./types";
+import type {
+  AgentRuntimeKind,
+  AgentRuntimeLocation,
+} from "../../../../shared/agent-runtimes";
 
 export const APPROVAL_RE =
   /⚠️.*dangerous|requires? (your )?approval|\/approve.*\/deny|do you want (me )?to (proceed|continue|run|execute)/i;
@@ -111,6 +115,8 @@ export const HermesAvatar = memo(function HermesAvatar({
   name = "Agent",
   color,
   avatar,
+  kind,
+  location,
   onClick,
 }: {
   size?: number;
@@ -119,6 +125,8 @@ export const HermesAvatar = memo(function HermesAvatar({
   name?: string;
   color?: string | null;
   avatar?: string | null;
+  kind?: AgentRuntimeKind;
+  location?: AgentRuntimeLocation;
   onClick?: () => void;
 }): React.JSX.Element {
   const { t } = useI18n();
@@ -126,7 +134,10 @@ export const HermesAvatar = memo(function HermesAvatar({
     onClick ? " chat-avatar-agent--interactive" : ""
   }`;
   const content = (
-    <ProfileAvatar name={name} color={color} avatar={avatar} size={size} />
+    <AgentAvatar
+      runtime={{ kind, location, name, color, avatar }}
+      size={size}
+    />
   );
   return onClick ? (
     <button
@@ -194,6 +205,8 @@ interface MessageRowProps {
   agentName?: string;
   agentAvatar?: string | null;
   agentColor?: string | null;
+  agentKind?: AgentRuntimeKind;
+  agentLocation?: AgentRuntimeLocation;
   onAgentAvatarClick?: () => void;
   /** Runtime conversations can fork a new read-only conversation from a reply. */
   onBranchFromMessage?: (messageId: string) => void;
@@ -209,6 +222,8 @@ export const MessageRow = memo(function MessageRow({
   agentName = "Agent",
   agentAvatar,
   agentColor,
+  agentKind,
+  agentLocation,
   onAgentAvatarClick,
   onBranchFromMessage,
 }: MessageRowProps): React.JSX.Element {
@@ -269,6 +284,8 @@ export const MessageRow = memo(function MessageRow({
             name={agentName}
             avatar={agentAvatar}
             color={agentColor}
+            kind={agentKind}
+            location={agentLocation}
             onClick={onAgentAvatarClick}
           />
         ) : (
@@ -435,6 +452,8 @@ export const MessageRow = memo(function MessageRow({
           name={agentName}
           avatar={agentAvatar}
           color={agentColor}
+          kind={agentKind}
+          location={agentLocation}
           onClick={onAgentAvatarClick}
         />
       )}

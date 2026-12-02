@@ -1,12 +1,12 @@
 export default {
   taskMode: {
-    label: "Task mode",
-    single: "Single-agent task",
-    collaboration: "Collaborative task",
+    label: "Task type",
+    single: "Task type: Single agent",
+    collaboration: "Task type: Multi-agent collaboration",
     participants: "{{count}} agents",
     editTeam: "Edit team",
     busy: "A task is running. Switch modes after it ends.",
-    switchSingle: "Switch to a single-agent task",
+    switchSingle: "Switch to a single agent",
     preserveHistory:
       "Only future execution changes. Existing messages and collaboration history are retained.",
     replyAgent: "Agent for future replies",
@@ -143,6 +143,9 @@ export default {
     current: "Current user message: {{prompt}}",
     entry: "{{role}}: {{content}}",
   },
+  question: {
+    useBestJudgment: "Use your best judgment and continue.",
+  },
   events: {
     wordInputError:
       "Unable to read the Word document. Check that it is valid, unencrypted, and in .docx format.",
@@ -184,7 +187,7 @@ export default {
     current: "{{model}} (current conversation)",
     empty: "This Runtime did not return any switchable models.",
     confirm: "Switch model",
-    unavailable: "Model unavailable",
+    unavailable: "Selected by the runtime",
     loading: "Loading available models",
     switching: "Switching model: {{model}}",
     label: "Model: {{model}}",
@@ -198,7 +201,7 @@ export default {
     nativeDefault: "Managed by this Runtime or model",
     picker: "Choose a reasoning level for this conversation",
     title: "Reasoning",
-    scope: "Only levels supported by the current Pi model are shown",
+    scope: "Only levels supported by the current model are shown",
     list: "Reasoning level list",
     option: "{{label}} ({{level}})",
     empty: "The current Pi model did not declare switchable reasoning levels.",
@@ -219,6 +222,10 @@ export default {
       "Reasoning level: Auto; OpenCode ACP did not provide switchable options",
     openCodeTitle:
       "OpenCode ACP did not declare switchable reasoning levels. The current model controls reasoning automatically.",
+    automaticLabel:
+      "Reasoning level: Auto; this Runtime did not provide switchable options",
+    automaticTitle:
+      "This Runtime did not declare switchable reasoning levels. The model or Runtime controls reasoning automatically.",
     levels: {
       off: "Off",
       minimal: "Minimal",
@@ -250,6 +257,60 @@ export default {
     open: "Open {{provider}} window",
     continue: "I've finished; continue",
   },
+  executionTarget: {
+    label: "Execution path",
+    manage: "View execution locations",
+    menuTitle: "Execution locations for this task",
+    agent: "Agent",
+    executionDevice: "Agent runs on",
+    localExecution: "This computer",
+    builtinExecution: "Agents One built-in runtime",
+    remoteRuntimeHost: "Remote Runtime device",
+    managedConnect: "Agents One Connect remote device",
+    selfHostedGateway: "Self-hosted Gateway remote device",
+    workspaceDevice: "Project workspace",
+    localWorkspace: "This computer · {{workspace}}",
+    localWorkspaceGrant:
+      "Shared with the remote agent through a Workspace Grant",
+    noWorkspace: "No project selected",
+    workspaceUnavailable:
+      "This Runtime did not declare workspace access capability",
+    health: "Connection status",
+    healthHealthy: "Available",
+    healthDegraded: "Limited",
+    healthUnreachable: "Unreachable",
+    healthUnsupported: "Unsupported",
+    healthUnknown: "Not checked yet",
+    nativeAuth: "Provider sign-in",
+    nativeAuthAuthenticated: "Signed in",
+    nativeAuthUnauthenticated: "Not signed in",
+    nativeAuthUnknown: "Not reported",
+    connectToken: "Connect credential",
+    connectTokenConfigured: "Configured",
+    connectTokenMissing: "Missing",
+    connectTokenNeedsReauth: "Needs re-authorization",
+    usage: "Usage limits",
+    usageResets: "Resets {{time}}",
+    usageUnavailable: "The provider has not reported quota windows",
+    fileHistoryOpen: "Office file history",
+    fileHistoryTitle: "Office file history",
+    fileHistoryHint:
+      "Pre-change copies captured on this computer before a remote agent wrote or deleted a project file.",
+    fileHistoryClose: "Close file history",
+    fileHistoryLoading: "Loading file history...",
+    fileHistoryEmpty: "No Office file changes have been captured yet.",
+    fileHistoryDeleted: "deleted",
+    fileHistoryRestore: "Restore",
+    fileHistoryRestoring: "Restoring...",
+    fileHistoryRestored: "Restored {{path}}.",
+    fileHistoryConfirm:
+      "Restore {{path}}? The current file is snapshotted first so this can be undone.",
+    fileHistoryOperation: {
+      write: "modified",
+      delete: "deleted",
+      rollback: "restored",
+    },
+  },
   permissions: {
     manage: "Manage permissions for this task",
     auto: "Auto",
@@ -264,6 +325,23 @@ export default {
     unavailable: "This Runtime did not declare usable write permissions",
     remoteFullHint:
       "Read, create and edit on the remote host; deletion needs no further confirmation",
+    remoteNativeFullHint:
+      "Native full capabilities on the remote execution host; no linked project is required and deletion needs no second confirmation",
+    hostReadOnlyHint:
+      "This remote Host only declares read-only access. Update the Host or enable writes before using Auto or Full access.",
+    hostFullUnavailable:
+      "This remote Host did not declare full-access capability",
+    hostFullNeedsProject:
+      "This remote Host only supports full access with a linked project. Select a project or update the Host.",
+    officeProcessHint:
+      "Files, terminal, Git, tests and builds run on the Office computer; commands may access its network and local credentials",
+    officeGrantScope:
+      "This run grants {{device}} read/write and command execution on {{workspace}}; it is revoked when the conversation ends.",
+    officeGrantDevice: "the remote execution device",
+    officeGrantWorkspace: "the current project",
+    officeCommandApproval: "Confirm every command",
+    officeCommandApprovalHint:
+      "Approve each terminal command on the Office computer before it runs.",
     fullHint:
       "Read, create and edit; document deletion needs no further confirmation",
   },

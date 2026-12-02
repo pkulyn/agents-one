@@ -453,15 +453,24 @@ function assertNoSymlink(rootPath: string, targetPath: string): void {
   }
 }
 
+/** Resolve a tool path inside an already-approved local project root. */
+export function resolveRemoteWorkspacePath(
+  rootPath: string,
+  inputPath: unknown,
+  label: string,
+): { relativePath: string; absolutePath: string } {
+  const relativePath = validateRelativePath(inputPath, label);
+  const absolutePath = pathInsideRoot(rootPath, relativePath);
+  assertNoSymlink(rootPath, absolutePath);
+  return { relativePath, absolutePath };
+}
+
 function ensureWithinGrant(
   grant: RemoteWorkspaceGrant,
   inputPath: unknown,
   label: string,
 ): { relativePath: string; absolutePath: string } {
-  const relativePath = validateRelativePath(inputPath, label);
-  const absolutePath = pathInsideRoot(grant.rootPath, relativePath);
-  assertNoSymlink(grant.rootPath, absolutePath);
-  return { relativePath, absolutePath };
+  return resolveRemoteWorkspacePath(grant.rootPath, inputPath, label);
 }
 
 function ensureWritable(grant: RemoteWorkspaceGrant): void {

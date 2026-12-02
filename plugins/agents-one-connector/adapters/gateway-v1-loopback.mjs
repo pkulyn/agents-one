@@ -12,7 +12,7 @@ const allowedPath = (path) =>
   path.length <= 2048 &&
   path.startsWith("/") &&
   !path.includes("..") &&
-  /^\/(capabilities|commands\/(?:catalog|execute)|runs(?:\/[A-Za-z0-9._:-]+(?:\/events|\/cancel|\/permissions\/[A-Za-z0-9_-]+)?)?|artifacts(?:\/[A-Za-z0-9._:-]+)?|workspace-grants(?:\/[A-Za-z0-9._:-]+(?:\/requests|\/results|\/revoke)?)?)$/.test(
+  /^\/(capabilities|probe|models|commands\/(?:catalog|execute)|runs(?:\/[A-Za-z0-9._:-]+(?:\/events|\/cancel|\/permissions\/[A-Za-z0-9_-]+)?)?|artifacts(?:\/[A-Za-z0-9._:-]+)?|workspace-grants(?:\/[A-Za-z0-9._:-]+(?:\/pull|\/requests|\/results(?:\/[A-Za-z0-9._:-]+)?|\/revoke)?)?)$/.test(
     path,
   );
 

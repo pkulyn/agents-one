@@ -34,6 +34,12 @@ A correct `scrollHeight` matters because [[src/renderer/src/screens/Chat/hooks/u
 
 The flex `gap` that previously spaced rows is replaced by per-row spacing: `.chat-message` carries `padding-bottom: 16px` (which also provides the timestamp's room), and non-message children that lack it (`.chat-clarify`) carry an equivalent `margin-bottom`. Block flow also moves alignment from `align-self` to `margin-left: auto` for user rows, and the empty state fills height with `min-height: 100%` instead of `flex: 1`. Its `agents-one-welcome.svg` mark contains only the dawn-gradient ring on a transparent canvas, so the empty state has no light tile when any app theme is active.
 
+## Runtime transcript rows do not replay entrance animations
+
+Runtime task panes stay mounted when hidden, so restoring a pane must not restart entrance animations across its whole transcript.
+
+`src/renderer/src/assets/main.css` disables row entrance animation only inside the Runtime message scroller. Typing indicators and live progress keep their own animations, and the legacy Chat screen retains its row animation.
+
 ## Textarea auto-resize avoids per-keystroke reflow
 
 The composer textarea auto-grows to its content. Reading `scrollHeight` to size it forces a layout flush, so it runs once per committed value in a `useLayoutEffect` keyed on the input string, not on every keystroke.
@@ -51,3 +57,21 @@ The fixed heights are an invariant shared with the `.slash-menu-item` and `.slas
 Arrow-key selection does not query or measure command DOM nodes. [[src/renderer/src/screens/Chat/ChatInput.tsx]] computes the selected row's offset and adjusts the list scroll position only when that row leaves the viewport, including wraparound from the first command to the last.
 
 The searchable name and description are normalized once when the command catalog changes rather than once per command on every keystroke. The virtual canvas uses layout and paint containment, and the modal overlay avoids backdrop blur so opening the palette does not trigger a full-window blur pass.
+
+## Static Runtime history survives tab activation without rendering again
+
+Selecting a task must not render unchanged historical bubbles just because its active flag changed.
+
+[[src/renderer/src/screens/RuntimeChat/RuntimeChat.tsx]] uses a stable empty runtime catalog and memoized branch, avatar and question callbacks so [[src/renderer/src/screens/Chat/MessageList.tsx#MessageList]] can skip unrelated renders. Branch callbacks still follow the current profile and persistence writer; question replies use the latest committed send handler, including permission and queue state. [[src/renderer/src/screens/RuntimeChat/RuntimeChat.test.tsx]] counts historical timestamp renders across hide/show, alongside the existing independent-branch persistence checks.
+
+## Live updates do not reconvert completed history
+
+A live Runtime observation must only adapt its changing tail, not reconvert the completed conversation on each poll.
+
+[[src/renderer/src/screens/RuntimeChat/RuntimeChat.tsx]] memoizes historical adaptation by conversation identity, message array, content adapter and translator. Changes of language, runtime metadata or persisted messages still invalidate it. [[src/renderer/src/screens/Chat/MessageList.tsx#MessageList]] finds the last user boundary once rather than copying a suffix for each trace group. The RuntimeChat polling regression counts history conversions while the observed output changes; adapter and grouping tests retain message ordering, file scope and collaboration identity behavior.
+
+## Hidden schedule pages stop display polling
+
+A visited but hidden schedule page must not refresh its display while another workspace is active.
+
+[[src/renderer/src/screens/Layout/Layout.tsx]] passes the active view into [[src/renderer/src/screens/Schedules/Schedules.tsx]]. The page suspends its ten-second display timer and display-event subscriptions while hidden, then reloads on activation without resetting its form. Main-owned scheduling and task execution are unchanged. [[src/renderer/src/screens/Schedules/Schedules.test.tsx]] verifies initial-hidden, active polling, suspension and reactivation.

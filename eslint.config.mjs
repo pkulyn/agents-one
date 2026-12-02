@@ -101,7 +101,7 @@ export default defineConfig(
         gsap: "readonly",
         ScrollTrigger: "readonly",
         chrome: "readonly",
-        __entrySamples: "readonly",
+        __entrySamples: "writable",
       },
     },
   },

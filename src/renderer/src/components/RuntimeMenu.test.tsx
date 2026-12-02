@@ -34,9 +34,11 @@ function drag(from: Element, to: Element): void {
   fireEvent.drop(to, { dataTransfer });
 }
 const names = (): (string | undefined)[] =>
-  screen
-    .getAllByRole("menuitemradio")
-    .map((button) => button.textContent?.split(/Pi|Hermes|webAgent/)[0]);
+  screen.getAllByRole("menuitemradio").map((button) => {
+    const clone = button.cloneNode(true) as HTMLElement;
+    clone.querySelector(".profile-menu-runtime")?.remove();
+    return clone.textContent?.split(/Pi|Hermes|webAgent/)[0];
+  });
 describe("shared runtime display order", () => {
   beforeEach(() => localStorage.clear());
   // @lat: [[sidebar-navigation#Shared agent presentation]]

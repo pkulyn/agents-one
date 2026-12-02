@@ -22,18 +22,20 @@ describe("Explicit task mode control", () => {
   it("opens team configuration without sending a model request", () => {
     const configure = vi.fn();
     render(<TaskModeControl {...base} onConfigure={configure} />);
-    fireEvent.click(screen.getByLabelText("任务模式"));
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "协作任务" }));
+    fireEvent.click(screen.getByLabelText("任务类型"));
+    fireEvent.click(
+      screen.getByRole("menuitemradio", { name: /多智能体协作/ }),
+    );
     expect(configure).toHaveBeenCalledTimes(1);
   });
   it("keeps mode changes disabled while execution is active", () => {
     render(<TaskModeControl {...base} busy onConfigure={vi.fn()} />);
-    fireEvent.click(screen.getByLabelText("任务模式"));
+    fireEvent.click(screen.getByLabelText("任务类型"));
     expect(
-      screen.getByRole("menuitemradio", { name: "协作任务" }),
+      screen.getByRole("menuitemradio", { name: /多智能体协作/ }),
     ).toBeDisabled();
     expect(
-      screen.getByRole("menuitemradio", { name: "普通任务" }),
+      screen.getByRole("menuitemradio", { name: /单智能体/ }),
     ).toBeDisabled();
     expect(screen.getByText("当前任务执行中，结束后可切换。")).toBeVisible();
   });
@@ -47,13 +49,13 @@ describe("Explicit task mode control", () => {
         onConfigure={vi.fn()}
       />,
     );
-    fireEvent.click(screen.getByLabelText("任务模式"));
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "普通任务" }));
+    fireEvent.click(screen.getByLabelText("任务类型"));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: /单智能体/ }));
     expect(screen.getByLabelText("后续答复智能体")).toHaveValue("pi");
     fireEvent.change(screen.getByLabelText("后续答复智能体"), {
       target: { value: "opencode" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "切换为普通任务" }));
+    fireEvent.click(screen.getByRole("button", { name: "切换为单智能体" }));
     await waitFor(() => expect(single).toHaveBeenCalledWith("opencode"));
     await waitFor(() =>
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
@@ -67,13 +69,15 @@ describe("Explicit task mode control", () => {
         onSingle={vi.fn().mockRejectedValue(new Error("disk error"))}
       />,
     );
-    fireEvent.click(screen.getByLabelText("任务模式"));
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "普通任务" }));
-    fireEvent.click(screen.getByRole("button", { name: "切换为普通任务" }));
+    fireEvent.click(screen.getByLabelText("任务类型"));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: /单智能体/ }));
+    fireEvent.click(screen.getByRole("button", { name: "切换为单智能体" }));
     await waitFor(() =>
       expect(screen.getByRole("alert")).toHaveTextContent("切换失败"),
     );
     expect(screen.getByRole("dialog")).toBeVisible();
-    expect(screen.getByLabelText("任务模式")).toHaveTextContent("协作任务");
+    expect(screen.getByLabelText("任务类型")).toHaveTextContent(
+      "任务类型：多智能体协作",
+    );
   });
 });

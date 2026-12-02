@@ -1,4 +1,8 @@
 import { runtimeModelFailureKind } from "../../../../shared/runtime-model-errors";
+import {
+  parseRuntimeQuestion,
+  stripRuntimeDeliveryBlocks,
+} from "../../../../shared/runtime-question";
 import type {
   AgentRuntimeArtifact,
   AgentRuntimeEvent,
@@ -8,6 +12,7 @@ import type {
   Attachment,
   ChatBubbleMessage,
   ChatMessage,
+  ClarifyMessage,
   ReasoningMessage,
   ToolCallMessage,
   ToolResultMessage,
@@ -143,6 +148,7 @@ interface RuntimeToolEvidence {
   callId?: string;
   input?: string;
   output?: string;
+  office?: boolean;
 }
 
 function runtimeToolEvidence(event: AgentRuntimeEvent): RuntimeToolEvidence {
@@ -152,6 +158,7 @@ function runtimeToolEvidence(event: AgentRuntimeEvent): RuntimeToolEvidence {
       tool?.name || toolNameFromRuntimeSummary(event.summary),
     ),
     ...(tool?.callId ? { callId: tool.callId } : {}),
+    ...(tool?.office ? { office: true } : {}),
     ...(tool?.inputSummary
       ? { input: tool.inputSummary }
       : event.type === "tool_call"
@@ -182,12 +189,14 @@ const HIDDEN_PLATFORM_PROGRESS = new Set([
 ]);
 
 function isPlatformLifecycleProgress(event: AgentRuntimeEvent): boolean {
+  const summary = normalizedSummary(event.summary);
   return (
-    HIDDEN_PLATFORM_PROGRESS.has(normalizedSummary(event.summary)) ||
+    HIDDEN_PLATFORM_PROGRESS.has(summary) ||
     /^(?:one_model_call|one_compaction_|one_.*retry|one_session_)/.test(
       event.code || "",
     ) ||
-    /^One 模型调用 \d+\/\d+/.test(normalizedSummary(event.summary))
+    /^One 模型调用 \d+\/\d+/.test(summary) ||
+    /^(?:Gateway 状态查询暂时失败|办公端工作区连接暂时失败)/.test(summary)
   );
 }
 
@@ -324,21 +333,27 @@ function runtimeEventMessages(
     if (event.type === "progress") {
       if (isPlatformLifecycleProgress(event)) continue;
       const previous = messages.at(-1);
-      if (
-        previous?.kind === "reasoning" &&
-        isReasoningSnapshotOf(previous.text, eventDetail(event, options))
-      ) {
-        previous.text =
-          eventDetail(event, options).length > previous.text.length
-            ? eventDetail(event, options)
-            : previous.text;
-        continue;
+      const detail = eventDetail(event, options);
+      if (previous?.kind === "reasoning") {
+        if (isReasoningSnapshotOf(previous.text, detail)) {
+          previous.text =
+            detail.length > previous.text.length ? detail : previous.text;
+          continue;
+        }
+        // Pi streams reasoning as token-sized deltas rather than cumulative
+        // snapshots. Keep one reasoning block until a tool event interrupts it;
+        // otherwise the transcript shows dozens of one-word "思考" rows.
+        if (detail && detail !== previous.text) {
+          previous.text = `${previous.text.trimEnd()} ${detail}`.trim();
+          continue;
+        }
+        if (!detail) continue;
       }
       const message: ReasoningMessage = {
         id,
         kind: "reasoning",
         role: "agent",
-        text: eventDetail(event, options),
+        text: detail,
       };
       messages.push(withIdentity(message, options.agentIdentity));
       continue;
@@ -353,6 +368,7 @@ function runtimeEventMessages(
       if (existing?.kind === "tool_call" && existingIndex !== undefined) {
         existing.name = evidence.name;
         if (evidence.input) existing.args = evidence.input;
+        if (evidence.office) existing.office = true;
         existing.status = options.live ? "running" : "completed";
         callIndexes.set(evidence.name, existingIndex);
         continue;
@@ -365,6 +381,7 @@ function runtimeEventMessages(
         name: evidence.name,
         args: evidence.input || toolArgumentsFromSummary(event.summary),
         status: options.live ? "running" : "completed",
+        ...(evidence.office ? { office: true } : {}),
       };
       callIndexes.set(evidence.name, messages.length);
       callIndexesById.set(callId, messages.length);
@@ -392,6 +409,9 @@ function runtimeEventMessages(
         callId,
         name: call && call.kind === "tool_call" ? call.name : evidence.name,
         content: evidence.output || eventDetail(event, options),
+        ...(evidence.office || (call?.kind === "tool_call" && call.office)
+          ? { office: true }
+          : {}),
       };
       messages.push(withIdentity(result, options.agentIdentity));
       continue;
@@ -627,4 +647,72 @@ export function runtimeEventsToChatMessages(
     );
   }
   return messages;
+}
+
+/**
+ * Turn a provider-authored question block into the same inline card used by
+ * the built-in clarify path. The block is stripped from the visible answer;
+ * only the latest unanswered agent reply keeps an interactive card. Once the
+ * user's answer exists as a later user message, the card is no longer shown.
+ */
+export function attachRuntimeQuestions(messages: ChatMessage[]): ChatMessage[] {
+  let lastAgentIndex = -1;
+  let lastUserIndex = -1;
+  for (let index = 0; index < messages.length; index += 1) {
+    if (messages[index].role === "user") lastUserIndex = index;
+    if (
+      messages[index].role === "agent" &&
+      ((messages[index] as { kind?: string }).kind === undefined ||
+        (messages[index] as { kind?: string }).kind === "assistant")
+    )
+      lastAgentIndex = index;
+  }
+  if (lastAgentIndex < 0) return messages;
+  const result: ChatMessage[] = [];
+  for (let index = 0; index < messages.length; index += 1) {
+    const message = messages[index];
+    if (
+      message.role !== "agent" ||
+      !("content" in message) ||
+      typeof message.content !== "string"
+    ) {
+      result.push(message);
+      continue;
+    }
+    const cleaned = stripRuntimeDeliveryBlocks(message.content);
+    const parsed = parseRuntimeQuestion(cleaned);
+    const displayContent = parsed.question ? parsed.displayContent : cleaned;
+    if (displayContent !== message.content) {
+      result.push({ ...message, content: displayContent } as ChatMessage);
+    } else {
+      result.push(message);
+    }
+    if (!parsed.question) continue;
+    const identity = message as ChatMessageAgentIdentity;
+    // Strip the marker from every historical reply, but only the latest
+    // unanswered agent reply keeps an interactive card.
+    if (index !== lastAgentIndex || index < lastUserIndex) continue;
+    const clarify: ClarifyMessage = {
+      id: `${message.id}:question`,
+      kind: "clarify",
+      role: "agent",
+      requestId: `runtime-question:${message.id}`,
+      question: parsed.question.question,
+      choices: parsed.question.choices,
+      resolved: false,
+      ...(identity.agentRuntimeId
+        ? { agentRuntimeId: identity.agentRuntimeId }
+        : {}),
+      ...(identity.agentName ? { agentName: identity.agentName } : {}),
+      ...(identity.agentAvatar !== undefined
+        ? { agentAvatar: identity.agentAvatar }
+        : {}),
+      ...(identity.agentColor ? { agentColor: identity.agentColor } : {}),
+      ...(identity.collaborationRole
+        ? { collaborationRole: identity.collaborationRole }
+        : {}),
+    };
+    result.push(clarify);
+  }
+  return result;
 }

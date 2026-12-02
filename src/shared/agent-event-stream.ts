@@ -40,6 +40,8 @@ export interface AgentEventStreamTool {
   kind?: AgentEventStreamToolKind;
   inputSummary?: string;
   outputSummary?: string;
+  /** Tool ran through the Office Workspace Bridge, not the Runtime host. */
+  office?: boolean;
 }
 
 export interface AgentEventStreamModel {
@@ -320,6 +322,7 @@ function toolFrom(value: unknown): AgentEventStreamTool | undefined {
     ...(text(source.outputSummary)
       ? { outputSummary: text(source.outputSummary) }
       : {}),
+    ...(source.office === true ? { office: true } : {}),
   };
 }
 

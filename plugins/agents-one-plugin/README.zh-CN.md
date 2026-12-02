@@ -22,13 +22,13 @@ node --test ./test/*.test.mjs
 
 ## 安装与升级
 
-当前源码版本为 0.1.6，包仍为 private，未发布到公共 npm 注册表。可从同一源码版本打包为 tarball，再安装到自己维护的 Gateway 工程：
+当前源码版本为 0.1.11，包仍为 private，未发布到公共 npm 注册表。可从同一源码版本打包为 tarball，再安装到自己维护的 Gateway 工程：
 
 ```powershell
 cd <repo>\plugins\agents-one-plugin
 npm.cmd pack
 # 将生成的 tgz 复制到你的 Gateway 工程目录，再在该目录执行：
-npm.cmd install .\agents-one-plugin-sdk-0.1.6.tgz
+npm.cmd install .\agents-one-plugin-sdk-0.1.11.tgz
 ```
 
 `agents-one-plugin.manifest.json` 声明该包支持的协议与安全约束。升级插件后应重新执行 `agents-one-plugin-verify`、插件自身回归和目标智能体的真实对话/工具/工作区验收；只有破坏性协议变更才升级到 v2。

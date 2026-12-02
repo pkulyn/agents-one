@@ -28,6 +28,7 @@ describe("Agent Event Stream v1", () => {
               kind: "skill",
               name: "project-review",
               outputSummary: "已读取项目规则。",
+              office: true,
             },
           },
         },
@@ -46,6 +47,7 @@ describe("Agent Event Stream v1", () => {
         kind: "skill",
         name: "project-review",
         outputSummary: "已读取项目规则。",
+        office: true,
       },
     });
   });

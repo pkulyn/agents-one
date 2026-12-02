@@ -115,6 +115,7 @@ function sanitizeTool(tool) {
       : {}),
     ...(duration !== undefined ? { duration } : {}),
     ...(durationMs !== undefined ? { durationMs } : {}),
+    ...(tool.office === true ? { office: true } : {}),
   };
 }
 

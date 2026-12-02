@@ -2,6 +2,7 @@ import {
   readOneThinkingPreference,
   saveOneThinkingPreference,
 } from "./oneThinkingPreference";
+import { applyRuntimeModelPreferences } from "../Agents/runtimeModelPreferences";
 import {
   collaborationSharesContext,
   findCollaborationRolePreset,
@@ -23,6 +24,7 @@ import { isRemoteCliPilot } from "../../../../shared/runtime-adapters";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -51,6 +53,7 @@ import { ChatEmptyState } from "../Chat/ChatEmptyState";
 import { ConversationWorkspace } from "../Chat/ConversationWorkspace";
 import { MessageList } from "../Chat/MessageList";
 import {
+  attachRuntimeQuestions,
   runtimeConversationToChatMessages,
   runtimeEventsToChatMessages,
 } from "./runtimeChatMessageAdapter";
@@ -79,7 +82,7 @@ import type {
   RuntimeConversationMessage,
 } from "../../../../shared/runtime-conversations";
 import { isModelContextEntry } from "../../../../shared/runtime-conversations";
-import type { ChatMessage } from "../Chat/types";
+import type { ChatMessage, ChatMessageAgentIdentity } from "../Chat/types";
 import type {
   TaskCollaborationAssignment,
   TaskCollaborationAcceptance,
@@ -150,6 +153,7 @@ interface RuntimeChatProps {
   onRequestCollaboration?: (
     proposal?: TaskCollaborationProposal,
     options?: { configureOnly?: boolean },
+    project?: { workspaceId?: string; name?: string; legacyPath?: string },
   ) => void;
   onChangeToSingle?: (runtimeId: string) => Promise<void>;
   /** Persists a validated proposal and returns the launch owned by this task. */
@@ -444,6 +448,8 @@ function effectiveWorkspaceAccess(
 ): EffectiveWorkspaceAccess {
   if (assignment.workspaceAccess) return assignment.workspaceAccess;
   if (runtime?.location !== "remote") return "local_direct";
+  if (projectFolder && runtime.capabilitySnapshot?.officeWorkspace)
+    return "office_bridge";
   return projectFolder ? "evidence_bundle" : "runtime_native";
 }
 
@@ -465,6 +471,8 @@ function workspaceAccessLabel(
         : translate("collaboration.protocol.remoteMappingUnconfigured");
     case "evidence_bundle":
       return translate("collaboration.dialog.evidenceBundle");
+    case "office_bridge":
+      return translate("collaboration.protocol.officeBridge");
     case "runtime_native":
       return translate("collaboration.dialog.runtimeDevice");
     default:
@@ -491,6 +499,34 @@ export function collaborationWorkspacePreflight(
       assigned,
       projectFolder,
     );
+    if (
+      assigned.location === "remote" &&
+      workspaceAccess === "office_bridge" &&
+      !projectFolder
+    ) {
+      return [
+        {
+          assignment,
+          reason: translate("collaboration.protocol.officeBridgeNeedsProject", {
+            role: assignment.role,
+          }),
+        },
+      ];
+    }
+    if (
+      assigned.location === "remote" &&
+      workspaceAccess === "office_bridge" &&
+      !assigned.capabilitySnapshot?.officeWorkspace
+    ) {
+      return [
+        {
+          assignment,
+          reason: translate("collaboration.protocol.officeBridgeUnsupported", {
+            role: assignment.role,
+          }),
+        },
+      ];
+    }
     if (
       assigned.location === "remote" &&
       workspaceAccess === "evidence_bundle" &&
@@ -556,15 +592,6 @@ export function collaborationWorkspacePreflight(
     }
     return [];
   });
-}
-
-function remoteRuntimeEnvironmentProtocol(): string {
-  return [
-    "Agents One 执行环境边界：",
-    "- 你的原生工具、终端和绝对路径属于智能体所在设备；它们不是运行 Agents One 桌面客户端的用户电脑，也不是用户在客户端选择的项目文件夹。",
-    "- 只有本轮明确附带 Workspace Grant 时，你才能通过 workspace_gateway 访问用户在 Agents One 中关联的本地项目；不得把原生文件系统访问说成 Workspace Grant，也不得反过来要求用户为远程主机上的任务关联本地项目。",
-    "- 如果任务目标就是智能体所在设备或其可访问的服务器，请直接使用原生能力并如实标注来源机器。只有任务明确依赖用户电脑中的项目文件且本轮没有 Grant 时，才说明需要用户关联项目。",
-  ].join("\n");
 }
 
 function roleAccessMode(
@@ -1067,8 +1094,14 @@ export function collaborationRolePrompt(
       ? `${
           recipientWorkspaceAccess === "runtime_native"
             ? "本角色在智能体所在设备的原生环境中执行；不要要求用户关联 Agents One 本地项目，也不要把原生路径声称为用户电脑路径。"
-            : "本角色可按当前任务权限在关联项目目录内交付文件或代码。"
-        }完成时必须发布以下完整格式，路径和 SHA-256 必须来自实际写入后的工具输出：\n[交付物]\n路径：<实际绝对路径>\nSHA-256：<64 位哈希>\n来源机器：<执行机器或远程环境>\n变更摘要：<实际改动>\n没有完整交付物信息时，平台不会启动后续验收。`
+            : recipientWorkspaceAccess === "office_bridge"
+              ? "本角色通过 Office 工作区桥在办公电脑的项目内直接读写和运行命令；/office-workspace 是办公项目根目录的别名，相对路径与 /office-workspace 下的路径指向同一文件。不要把 WinPC 本机路径当作项目位置。"
+              : "本角色可按当前任务权限在关联项目目录内交付文件或代码。"
+        }完成时必须发布以下完整格式，路径和 SHA-256 必须来自实际写入后的工具输出：\n[交付物]\n路径：${
+          recipientWorkspaceAccess === "office_bridge"
+            ? "<办公项目相对路径>"
+            : "<实际绝对路径>"
+        }\nSHA-256：<64 位哈希>\n来源机器：<执行机器或远程环境>\n变更摘要：<实际改动>\n没有完整交付物信息时，平台不会启动后续验收。`
       : "本角色负责规划、研究、测试或复核，执行权限继承本轮任务设置；需要检索、计算或修正交付物时，请在获准权限内实际调用工具并如实记录操作。不要因角色名称自行降为只读；只读任务仍禁止写入，删除仍须遵守任务确认规则。",
     "\n完整协作分工：\n" +
       assignments
@@ -1086,6 +1119,9 @@ export function collaborationRolePrompt(
       : "",
     recipientWorkspaceAccess === "evidence_bundle"
       ? "\n关联项目：已选择本地项目；本角色仅以平台转交的只读证据包为准。不得声称直接读取或验证本机项目路径；如需独立文件系统验收，必须要求用户改派本地角色或配置远程映射。"
+      : "",
+    recipientWorkspaceAccess === "office_bridge"
+      ? "\n关联项目：办公电脑上的项目已通过 Office 工作区桥授权给本角色。文件读写、终端、测试和构建均在办公电脑执行；工具回执才是执行证据，不要用智能体所在设备的路径替代办公项目。"
       : "",
     `本角色上下文说明：${recipient.context || "任务说明与相关交接材料"}。上下文转交不改变本轮文件访问权限。`,
     completed ? `\n已完成角色的真实交接材料：\n${completed}` : "",
@@ -1203,6 +1239,8 @@ function RuntimeCollaborationProposalCards({
   );
 }
 
+const EMPTY_RUNTIME_CATALOG: Record<string, AgentRuntimeDefinition> = {};
+
 export default function RuntimeChat({
   runId,
   runtime,
@@ -1216,7 +1254,7 @@ export default function RuntimeChat({
   initialWorkspaceId,
   initialAccessMode = "auto",
   collaboration,
-  runtimeCatalog: providedRuntimeCatalog = {},
+  runtimeCatalog: providedRuntimeCatalog = EMPTY_RUNTIME_CATALOG,
   onLoadingChange,
   onSessionIdChange,
   onConversationIdChange,
@@ -1343,19 +1381,46 @@ export default function RuntimeChat({
   }, [workspace, workspaceId]);
   const [webPreviewVisible, setWebPreviewVisible] = useState(false);
   const [worktreeVisible, setWorktreeVisible] = useState(false);
+  const [dragActive, setDragActive] = useState(false);
+  const dragCounter = useRef(0);
   const remotePilot = isRemoteCliPilot(runtime);
-  const [remoteWriteRuntimeId, setRemoteWriteRuntimeId] = useState<string>();
-  const pilotWrites = remotePilot && remoteWriteRuntimeId === runtime.id;
+  const [remoteProbeModes, setRemoteProbeModes] = useState<
+    string[] | undefined
+  >(runtime.capabilitySnapshot?.permissionModes);
+  const [remoteNativeFullAccess, setRemoteNativeFullAccess] = useState(
+    runtime.capabilitySnapshot?.nativeFullAccess === true,
+  );
+  const remoteSafeWrite =
+    runtime.location !== "remote" ||
+    (remoteProbeModes ? remoteProbeModes.includes("safe_write") : !remotePilot);
+  const [officeWorkspaceProcessAvailable, setOfficeWorkspaceProcessAvailable] =
+    useState(false);
+  const hasSelectedProject = Boolean(workspace || workspaceId);
+  const remoteFullAccess =
+    runtime.location !== "remote" ||
+    (remoteProbeModes === undefined
+      ? !remotePilot
+      : remoteProbeModes.includes("full_access") &&
+        (!remotePilot ||
+          remoteNativeFullAccess ||
+          (officeWorkspaceProcessAvailable && hasSelectedProject)));
+  const fullAccessUnavailableHint = !remoteFullAccess
+    ? remoteProbeModes?.includes("full_access") &&
+      remotePilot &&
+      !remoteNativeFullAccess &&
+      !(officeWorkspaceProcessAvailable && hasSelectedProject)
+      ? t("runtimeChat.permissions.hostFullNeedsProject")
+      : t("runtimeChat.permissions.hostFullUnavailable")
+    : undefined;
+  const [officeCommandApproval, setOfficeCommandApproval] = useState(false);
   const [savedAccessMode, setAccessMode] = useState<
     "auto" | "analysis" | "full_access"
   >(initialAccessMode);
-  const accessMode = remotePilot
-    ? !pilotWrites
-      ? "analysis"
-      : savedAccessMode === "full_access"
-        ? "auto"
-        : savedAccessMode
-    : savedAccessMode;
+  // A stale saved "完全访问" selection must not survive a Host downgrade.
+  const accessMode =
+    savedAccessMode === "full_access" && !remoteFullAccess
+      ? "auto"
+      : savedAccessMode;
   const [permissionMenuOpen, setPermissionMenuOpen] = useState(false);
   const [taskRun, setTaskRun] = useState<AgentRuntimeRun | null>(null);
   const [retryingArtifactIds, setRetryingArtifactIds] = useState<
@@ -1442,6 +1507,48 @@ export default function RuntimeChat({
   const followingLatestRef = useRef(true);
   const [followingLatest, setFollowingLatest] = useState(true);
   const chatInputRef = useRef<ChatInputHandle>(null);
+  const eventHasFiles = useCallback((e: React.DragEvent): boolean => {
+    const types = e.dataTransfer?.types;
+    if (!types) return false;
+    for (let i = 0; i < types.length; i++) {
+      if (types[i] === "Files") return true;
+    }
+    return false;
+  }, []);
+  const handleDragEnter = useCallback(
+    (e: React.DragEvent) => {
+      if (!eventHasFiles(e)) return;
+      e.preventDefault();
+      dragCounter.current += 1;
+      if (dragCounter.current === 1) setDragActive(true);
+    },
+    [eventHasFiles],
+  );
+  const handleDragOver = useCallback(
+    (e: React.DragEvent) => {
+      if (!eventHasFiles(e)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    },
+    [eventHasFiles],
+  );
+  const handleDragLeave = useCallback((e: React.DragEvent) => {
+    e.preventDefault();
+    dragCounter.current = Math.max(0, dragCounter.current - 1);
+    if (dragCounter.current === 0) setDragActive(false);
+  }, []);
+  const handleDrop = useCallback(
+    (e: React.DragEvent) => {
+      if (!eventHasFiles(e)) return;
+      e.preventDefault();
+      dragCounter.current = 0;
+      setDragActive(false);
+      const files = Array.from(e.dataTransfer.files);
+      if (files.length === 0) return;
+      void chatInputRef.current?.addFiles(files);
+    },
+    [eventHasFiles],
+  );
   const appearanceRuntime = runtimeCatalog[runtime.id] ?? runtime;
   const activeTraceRuntime =
     loading && activeCollaborationRuntimeId
@@ -1574,17 +1681,14 @@ export default function RuntimeChat({
         runtimeThinkingLevels.length,
       )) ||
     runtimeCommands.some((command) => command.name === "thinking");
-  // OpenCode ACP 1.x streams reasoning text but currently does not expose a
-  // session-level thinking/reasoning option. Keep that fact visible in the
-  // toolbar instead of silently omitting the control or inventing levels that
-  // the provider would ignore.
-  const openCodeAutomaticThinking =
-    runtime.kind === "opencode" && !thinkingCommandAvailable;
+  // A Runtime that exposes no verified thinking command still shows its
+  // effective default, so every agent's toolbar has the same status shape.
+  const automaticThinkingStatus = !thinkingCommandAvailable;
   const thinkingControlDisabled =
     loading ||
     thinkingCatalogLoading ||
     thinkingSwitching ||
-    openCodeAutomaticThinking;
+    automaticThinkingStatus;
   const compactCommandAvailable = runtimeCommands.some(
     (command) =>
       command.name === "compact" &&
@@ -1676,13 +1780,34 @@ export default function RuntimeChat({
     [runtime.id, runtimeCatalog],
   );
 
-  const nativeMessages = useMemo(() => {
-    const history = runtimeConversationToChatMessages(messages, {
-      conversationId: conversationIdRef.current || undefined,
-
+  const historyConversationId = conversationIdRef.current || undefined;
+  const history = useMemo(() => {
+    const mappedHistory = runtimeConversationToChatMessages(messages, {
+      conversationId: historyConversationId,
       getAgentContent,
       translate: t,
     });
+    // Persisted identity is a fallback, not the source of truth: the current
+    // Runtime appearance must win so renaming or changing an avatar updates
+    // every historical turn immediately. A deleted Runtime keeps its snapshot.
+    return mappedHistory.map((message) => {
+      const identity = message as ChatMessageAgentIdentity;
+      const live = identity.agentRuntimeId
+        ? runtimeCatalog[identity.agentRuntimeId]
+        : undefined;
+      if (!live) return message;
+      return {
+        ...message,
+        agentName: live.name,
+        agentAvatar: live.avatar ?? null,
+        agentColor: live.color ?? null,
+        agentKind: live.kind,
+        agentLocation: live.location,
+      } as ChatMessage;
+    });
+  }, [historyConversationId, messages, getAgentContent, t, runtimeCatalog]);
+
+  const baseNativeMessages = useMemo(() => {
     const parallelRuns = Object.values(activeCollaborationRuns);
     if (loading && parallelRuns.length) {
       const liveMessages = parallelRuns.flatMap((active) => {
@@ -1693,6 +1818,8 @@ export default function RuntimeChat({
           agentName: liveRuntime.name,
           agentAvatar: liveRuntime.avatar ?? null,
           agentColor: liveRuntime.color ?? null,
+          agentKind: liveRuntime.kind,
+          agentLocation: liveRuntime.location,
           collaborationRole: active.role,
           collaborationAssignmentId: active.assignmentId,
         };
@@ -1740,6 +1867,8 @@ export default function RuntimeChat({
             agentName: agent.name,
             agentAvatar: agent.avatar ?? null,
             agentColor: agent.color ?? null,
+            agentKind: agent.kind,
+            agentLocation: agent.location,
             collaborationRole: item.role,
             collaborationAssignmentId: item.assignmentId,
           };
@@ -1759,6 +1888,8 @@ export default function RuntimeChat({
           ? agentAvatar
           : (activeTraceRuntime.avatar ?? null),
       agentColor: activeTraceRuntime.color ?? null,
+      agentKind: activeTraceRuntime.kind,
+      agentLocation: activeTraceRuntime.location,
       ...(liveRole ? { collaborationRole: liveRole } : {}),
       ...(liveAssignmentId
         ? { collaborationAssignmentId: liveAssignmentId }
@@ -1790,15 +1921,18 @@ export default function RuntimeChat({
     appearanceRuntime,
     collaborationExecution,
     currentRunId,
-    getAgentContent,
+    history,
     activeTraceRuntime,
     loading,
-    messages,
     runtime.id,
     runtimeCatalog,
     taskRun,
     t,
   ]);
+  const nativeMessages = useMemo(
+    () => attachRuntimeQuestions(baseNativeMessages),
+    [baseNativeMessages],
+  );
 
   const handleNativeApprove = useCallback(() => undefined, []);
   const handleNativeDeny = useCallback(() => undefined, []);
@@ -1820,7 +1954,9 @@ export default function RuntimeChat({
     if (!unifiedRemoteGatewayRuntime && !webAgentRuntime) {
       setRemoteArtifactsSupported(false);
       setRemoteWorkspaceSupported(false);
-      setRemoteWriteRuntimeId(undefined);
+      setOfficeWorkspaceProcessAvailable(false);
+      setRemoteProbeModes(undefined);
+      setRemoteNativeFullAccess(false);
       return () => {
         cancelled = true;
       };
@@ -1834,16 +1970,27 @@ export default function RuntimeChat({
               (probe.capabilities.artifactUpload ??
                 probe.capabilities.artifacts),
           );
+          const officeWorkspace = probe.capabilities.officeWorkspace;
+          const officeProcessAvailable =
+            unifiedRemoteGatewayRuntime &&
+            probe.state === "healthy" &&
+            officeWorkspace?.operations.includes("workspace.process.start") ===
+              true;
+          setOfficeWorkspaceProcessAvailable(officeProcessAvailable);
           const workspaceAvailable =
             unifiedRemoteGatewayRuntime &&
             probe.state === "healthy" &&
-            probe.capabilities.workspaceAccess;
+            (probe.capabilities.workspaceAccess ||
+              Boolean(probe.capabilities.officeWorkspace));
           setRemoteWorkspaceSupported(workspaceAvailable);
-          setRemoteWriteRuntimeId(
-            probe.state === "healthy" &&
-              probe.capabilities.permissionModes?.includes("safe_write")
-              ? runtime.id
+          setRemoteProbeModes(
+            probe.state === "healthy"
+              ? probe.capabilities.permissionModes
               : undefined,
+          );
+          setRemoteNativeFullAccess(
+            probe.state === "healthy" &&
+              probe.capabilities.nativeFullAccess === true,
           );
         }
       })
@@ -1851,7 +1998,9 @@ export default function RuntimeChat({
         if (!cancelled) {
           setRemoteArtifactsSupported(false);
           setRemoteWorkspaceSupported(false);
-          setRemoteWriteRuntimeId(undefined);
+          setOfficeWorkspaceProcessAvailable(false);
+          // Keep the last known capability rather than pretending the Host
+          // declared nothing when the probe itself failed.
         }
       });
     return () => {
@@ -2612,9 +2761,11 @@ export default function RuntimeChat({
       }
       const collaborationAccessMode =
         accessMode === "auto"
-          ? pilotWrites
-            ? "safe_write"
-            : automaticRuntimeTaskMode(runtime, Boolean(selectedWorkspace))
+          ? automaticRuntimeTaskMode(
+              runtime,
+              Boolean(selectedWorkspace),
+              remoteProbeModes,
+            )
           : accessMode;
       const permissionPreflightIssues = collaborationPermissionPreflight(
         configuredBase,
@@ -2666,6 +2817,31 @@ export default function RuntimeChat({
       // path, and only the main process may resolve an opaque id to a path.
       const projectFolder =
         launch.projectName || launch.projectFolder || selectedWorkspace;
+      if (launch.taskId && (projectWorkspaceId || launch.projectFolder)) {
+        // Layout creates the collaboration task before RuntimeChat knows which
+        // project was selected in this composer. Persist the resolved binding
+        // before dispatch so a resumed task keeps the same Office project.
+        await window.agentsOneAPI.saveTaskCollaboration(
+          {
+            taskId: launch.taskId,
+            title:
+              brief.slice(0, 80) || t("runtimeChat.collaborationRun.taskTitle"),
+            ...(projectWorkspaceId
+              ? {
+                  projectWorkspaceId,
+                  projectName:
+                    launch.projectName ||
+                    projectFolder ||
+                    t("runtimeChat.collaborationRun.linkedProject"),
+                }
+              : { projectFolder: launch.projectFolder }),
+            sourceRuntimeId: runtime.id,
+            assignments: configuredBase,
+            status: "active",
+          },
+          profile,
+        );
+      }
       const preflightIssues = collaborationWorkspacePreflight(
         configuredBase,
         runtimeCatalog,
@@ -2905,6 +3081,11 @@ export default function RuntimeChat({
                 collaborationAccessMode,
                 interventions,
               );
+              const roleWorkspaceAccess = effectiveWorkspaceAccess(
+                assignment,
+                assignedRuntime,
+                projectFolder,
+              );
               try {
                 const started = await window.agentsOneAPI.startAgentRuntimeTask(
                   assignedRuntime.id,
@@ -2946,18 +3127,26 @@ export default function RuntimeChat({
                       : {}),
                     mode: roleMode,
                     fullAccessConfirmed: roleMode === "full_access",
+                    officeCommandApproval: officeCommandApproval || undefined,
+                    model: selectedRuntimeModel || undefined,
                     workspace:
                       assignedRuntime.location === "local"
                         ? selectedWorkspaceId
                           ? undefined
                           : selectedWorkspace || launch.projectFolder
-                        : assignment.workspaceAccess === "remote_mapping"
-                          ? assignment.workspaceRef
-                          : undefined,
+                        : roleWorkspaceAccess === "office_bridge"
+                          ? selectedWorkspaceId
+                            ? undefined
+                            : selectedWorkspace || launch.projectFolder
+                          : assignment.workspaceAccess === "remote_mapping"
+                            ? assignment.workspaceRef
+                            : undefined,
                     workspaceId:
                       assignedRuntime.location === "local"
                         ? selectedWorkspaceId
-                        : undefined,
+                        : roleWorkspaceAccess === "office_bridge"
+                          ? selectedWorkspaceId
+                          : undefined,
                     workspaceRef:
                       assignedRuntime.location === "remote" &&
                       assignment.workspaceAccess === "remote_mapping"
@@ -3415,6 +3604,11 @@ ${reason}`,
           collaborationAccessMode,
           interventions,
         );
+        const roleWorkspaceAccess = effectiveWorkspaceAccess(
+          assignment,
+          assignedRuntime,
+          projectFolder,
+        );
         try {
           const started = await window.agentsOneAPI.startAgentRuntimeTask(
             assignedRuntime.id,
@@ -3451,18 +3645,26 @@ ${reason}`,
                 : {}),
               mode: roleMode,
               fullAccessConfirmed: roleMode === "full_access",
+              officeCommandApproval: officeCommandApproval || undefined,
+              model: selectedRuntimeModel || undefined,
               workspace:
                 assignedRuntime.location === "local"
                   ? selectedWorkspaceId
                     ? undefined
                     : selectedWorkspace || launch.projectFolder
-                  : assignment.workspaceAccess === "remote_mapping"
-                    ? assignment.workspaceRef
-                    : undefined,
+                  : roleWorkspaceAccess === "office_bridge"
+                    ? selectedWorkspaceId
+                      ? undefined
+                      : selectedWorkspace || launch.projectFolder
+                    : assignment.workspaceAccess === "remote_mapping"
+                      ? assignment.workspaceRef
+                      : undefined,
               workspaceId:
                 assignedRuntime.location === "local"
                   ? selectedWorkspaceId
-                  : undefined,
+                  : roleWorkspaceAccess === "office_bridge"
+                    ? selectedWorkspaceId
+                    : undefined,
               workspaceRef:
                 assignedRuntime.location === "remote" &&
                 assignment.workspaceAccess === "remote_mapping"
@@ -3905,8 +4107,8 @@ ${reason}`,
       accessMode,
       cancelCollaborationRun,
       appendCollaborationMessage,
-      pilotWrites,
       profile,
+      remoteProbeModes,
       runtime,
       runtimeCatalog,
       t,
@@ -4104,6 +4306,29 @@ ${reason}`,
       }
     },
     [collaborationExecution, pauseCollaborationRole],
+  );
+
+  const handleMessageAvatarClick = useCallback(
+    (identity: ChatMessageAgentIdentity): void => {
+      const identityId = identity.collaborationAssignmentId;
+      const baseIdentityId = identityId?.replace(/::final-review$/, "");
+      const index = collaborationAssignments.findIndex(
+        (assignment, assignmentIndex) => {
+          const key = assignmentKey(assignment, assignmentIndex);
+          return (
+            key === identityId ||
+            key === baseIdentityId ||
+            (assignment.runtimeId === identity.agentRuntimeId &&
+              assignment.role === identity.collaborationRole)
+          );
+        },
+      );
+      if (index >= 0) {
+        const assignment = collaborationAssignments[index];
+        openRoleDialogue(assignment, assignmentKey(assignment, index));
+      }
+    },
+    [collaborationAssignments, openRoleDialogue],
   );
 
   const continueAfterIntervention = useCallback(async (): Promise<void> => {
@@ -4460,17 +4685,20 @@ ${reason}`,
     };
   }, [collaboration?.taskId, profile]);
 
-  function appendRuntimeControlMessage(
-    content: string,
-    audit?: NonNullable<RuntimeConversationMessage["controlAudit"]>,
-  ): void {
-    const message = newMessage("system", content);
-    if (audit) message.controlAudit = audit;
-    const nextMessages = [...messagesRef.current, message];
-    messagesRef.current = nextMessages;
-    setMessages(nextMessages);
-    void persistConversation(nextMessages).catch(() => undefined);
-  }
+  const appendRuntimeControlMessage = useCallback(
+    (
+      content: string,
+      audit?: NonNullable<RuntimeConversationMessage["controlAudit"]>,
+    ): void => {
+      const message = newMessage("system", content);
+      if (audit) message.controlAudit = audit;
+      const nextMessages = [...messagesRef.current, message];
+      messagesRef.current = nextMessages;
+      setMessages(nextMessages);
+      void persistConversation(nextMessages).catch(() => undefined);
+    },
+    [persistConversation],
+  );
 
   useEffect(() => {
     if (
@@ -4491,51 +4719,54 @@ ${reason}`,
       }
       appendRuntimeControlMessage(progress.message.trim().slice(0, 1_000));
     });
-  }, [runtime.id]);
+  }, [appendRuntimeControlMessage, runtime.id]);
 
-  async function branchFromMessage(messageId: string): Promise<void> {
-    const parentId = conversationIdRef.current;
-    if (
-      !parentId ||
-      typeof window.agentsOneAPI.forkRuntimeConversation !== "function"
-    ) {
-      appendRuntimeControlMessage(
-        t("runtimeChat.feedback.branchRequiresMessage"),
-      );
-      return;
-    }
-    try {
-      // Persist a snapshot of the parent before creating the child.  Do not
-      // switch this RuntimeChat instance to the child: this instance owns the
-      // parent task tab and must remain an intact, independently persisted
-      // conversation.
-      await persistConversation(messagesRef.current);
-      const id = newConversationId();
-      const branch = await window.agentsOneAPI.forkRuntimeConversation(
-        parentId,
-        {
-          id,
-          forkedFromMessageId: messageId,
-          branchSummary: t("runtimeChat.feedback.branchFromReply"),
-        },
-        profile,
-      );
-      // Layout owns task tabs. Reusing its open-conversation event creates a
-      // new task tab for the branch while leaving the current parent tab and
-      // its post-branch history untouched.
-      window.dispatchEvent(
-        new CustomEvent("agents-one:open-runtime-conversation", {
-          detail: branch.id,
-        }),
-      );
-    } catch (error) {
-      appendRuntimeControlMessage(
-        error instanceof Error
-          ? error.message
-          : t("runtimeChat.feedback.branchFailed"),
-      );
-    }
-  }
+  const branchFromMessage = useCallback(
+    async (messageId: string): Promise<void> => {
+      const parentId = conversationIdRef.current;
+      if (
+        !parentId ||
+        typeof window.agentsOneAPI.forkRuntimeConversation !== "function"
+      ) {
+        appendRuntimeControlMessage(
+          t("runtimeChat.feedback.branchRequiresMessage"),
+        );
+        return;
+      }
+      try {
+        // Persist a snapshot of the parent before creating the child.  Do not
+        // switch this RuntimeChat instance to the child: this instance owns the
+        // parent task tab and must remain an intact, independently persisted
+        // conversation.
+        await persistConversation(messagesRef.current);
+        const id = newConversationId();
+        const branch = await window.agentsOneAPI.forkRuntimeConversation(
+          parentId,
+          {
+            id,
+            forkedFromMessageId: messageId,
+            branchSummary: t("runtimeChat.feedback.branchFromReply"),
+          },
+          profile,
+        );
+        // Layout owns task tabs. Reusing its open-conversation event creates a
+        // new task tab for the branch while leaving the current parent tab and
+        // its post-branch history untouched.
+        window.dispatchEvent(
+          new CustomEvent("agents-one:open-runtime-conversation", {
+            detail: branch.id,
+          }),
+        );
+      } catch (error) {
+        appendRuntimeControlMessage(
+          error instanceof Error
+            ? error.message
+            : t("runtimeChat.feedback.branchFailed"),
+        );
+      }
+    },
+    [appendRuntimeControlMessage, persistConversation, profile, t],
+  );
 
   async function executeRuntimeSlashCommand(
     rawInput: string,
@@ -4749,14 +4980,19 @@ ${reason}`,
     }
     if (result.type === "needs-input") {
       if (result.input === "model-picker") {
-        setRuntimeModels(result.models || []);
+        const availableModels = applyRuntimeModelPreferences(
+          result.models || [],
+          runtime,
+          selectedRuntimeModel.trim() || runtime.config.model?.trim(),
+        );
+        setRuntimeModels(availableModels);
         if (result.thinkingLevel)
           setSelectedRuntimeThinkingLevel(result.thinkingLevel);
         setPendingRuntimeModel(
           selectedRuntimeModel.trim() ||
             runtime.config.model?.trim() ||
-            result.models?.find((model) => model.isDefault)?.id ||
-            result.models?.[0]?.id ||
+            availableModels.find((model) => model.isDefault)?.id ||
+            availableModels[0]?.id ||
             "",
         );
         setModelToolbarSnapshot(
@@ -4909,9 +5145,11 @@ ${reason}`,
     const hasSelectedWorkspace = Boolean(selectedWorkspace || workspaceId);
     const resolvedAccessMode =
       accessMode === "auto"
-        ? pilotWrites
-          ? "safe_write"
-          : automaticRuntimeTaskMode(runtime, hasSelectedWorkspace)
+        ? automaticRuntimeTaskMode(
+            runtime,
+            hasSelectedWorkspace,
+            remoteProbeModes,
+          )
         : accessMode;
     if (analysisBranchRef.current && resolvedAccessMode !== "analysis") {
       chatInputRef.current?.restore(displayText, attachments);
@@ -4980,24 +5218,19 @@ ${reason}`,
         setCurrentRunId(null);
         return;
       }
-      const collaborationCandidates = Object.values(runtimeCatalog).filter(
-        (item) => item.enabled,
-      );
       const resumableSessionId = runtimeSessionIdRef.current || undefined;
       const basePrompt = resumableSessionId
         ? prompt
         : promptWithTranscript(messages, prompt, t);
-      const platformRules = [
-        runtime.location === "remote"
-          ? remoteRuntimeEnvironmentProtocol()
-          : undefined,
+      // Runtime identity, execution location and the cross-runtime task
+      // boundary are owned by Main, so the Renderer must not layer a second
+      // (and possibly contradictory) environment description on top.
+      const runtimePrompt =
         runtime.kind === "one"
-          ? undefined
-          : "当前是 Agents One 普通任务。由你独立完成。不得通过 Shell、CLI、脚本或工具启动 opencode、codex、claude、pi、hermes 等其他智能体；如需其他智能体，请让用户通过任务模式切换为协作任务。不得输出协作提案或自行派发。",
-      ].filter((rule): rule is string => Boolean(rule));
-      const runtimePrompt = platformRules.length
-        ? `${platformRules.join("\n\n")}\n\n${t("runtimeChat.feedback.currentUserRequest", { prompt: basePrompt })}`
-        : basePrompt;
+          ? basePrompt
+          : t("runtimeChat.feedback.currentUserRequest", {
+              prompt: basePrompt,
+            });
       const run = await window.agentsOneAPI.startAgentRuntimeTask(runtime.id, {
         prompt: runtimePrompt,
         profile,
@@ -5009,24 +5242,10 @@ ${reason}`,
         ...(selectedRuntimeThinkingLevel
           ? { thinkingLevel: selectedRuntimeThinkingLevel }
           : {}),
-        mode: webAgentRuntime
-          ? "analysis"
-          : collaborationCandidates.length > 1 &&
-              resolvedAccessMode !== "analysis" &&
-              runtime.location === "remote" &&
-              unifiedRemoteGatewayRuntime &&
-              !remoteWorkspaceSupported
-            ? "analysis"
-            : resolvedAccessMode,
+        mode: webAgentRuntime ? "analysis" : resolvedAccessMode,
         fullAccessConfirmed:
-          !webAgentRuntime &&
-          resolvedAccessMode === "full_access" &&
-          !(
-            collaborationCandidates.length > 1 &&
-            runtime.location === "remote" &&
-            unifiedRemoteGatewayRuntime &&
-            !remoteWorkspaceSupported
-          ),
+          !webAgentRuntime && resolvedAccessMode === "full_access",
+        officeCommandApproval: officeCommandApproval || undefined,
         // Keep the first turn in conversation mode even before the Gateway
         // returns a resumable session id.
         conversation: true,
@@ -5115,6 +5334,22 @@ ${reason}`,
     }
   }
 
+  // Keep the MessageList callback stable without freezing the workspace,
+  // permission or input-queue state used by the normal send path.
+  const sendQuestionRef = useRef(send);
+  useLayoutEffect(() => {
+    sendQuestionRef.current = send;
+  });
+  const handleNativeClarifySubmit = useCallback(
+    async (requestId: string, answer: string): Promise<boolean> => {
+      if (!requestId.startsWith("runtime-question:")) return false;
+      const text = answer.trim() || t("runtimeChat.question.useBestJudgment");
+      await sendQuestionRef.current(text);
+      return true;
+    },
+    [t],
+  );
+
   async function chooseWorkspace(): Promise<void> {
     const selected = await window.agentsOneAPI.selectFolder();
     if (!selected) return;
@@ -5197,9 +5432,14 @@ ${reason}`,
   const lastReportedUsage = taskRun?.usage || lastReportedExecution?.usage;
   const lastReportedIsolation =
     taskRun?.isolation || lastReportedExecution?.isolation;
-  const isolationBadge = lastReportedIsolation
-    ? runtimeIsolationPresentation(lastReportedIsolation, t)
-    : null;
+  // Host/remote location is already shown by the execution-target control;
+  // only genuinely different isolation modes need a second badge.
+  const isolationBadge =
+    lastReportedIsolation &&
+    (lastReportedIsolation.level === "worktree" ||
+      lastReportedIsolation.level === "container")
+      ? runtimeIsolationPresentation(lastReportedIsolation, t)
+      : null;
   const IsolationBadgeIcon = isolationBadge?.icon;
   const configuredModelParts = configuredLocalModel?.includes("/")
     ? configuredLocalModel.split("/")
@@ -5219,11 +5459,7 @@ ${reason}`,
 
   useEffect(() => {
     let cancelled = false;
-    if (
-      runtime.location !== "local" ||
-      !runtimeModelProvider ||
-      !runtimeModelId
-    ) {
+    if (!runtimeModelProvider || !runtimeModelId) {
       setResolvedRuntimeContextWindow(null);
       return () => {
         cancelled = true;
@@ -5306,12 +5542,27 @@ ${reason}`,
       : selectedRuntimeThinkingLevel;
   const toolbarModelSwitching = !modelPickerOpen && modelSwitching;
   const toolbarThinkingSwitching = !modelPickerOpen && thinkingSwitching;
-  const runtimeContextWindow =
+  const reportedContextWindow =
     lastReportedUsage?.contextWindowTokens ??
-    lastReportedModel?.contextWindowTokens ??
-    (runtime.location === "local" && resolvedRuntimeContextWindow !== undefined
-      ? (resolvedRuntimeContextWindow ?? contextWindowForModel(runtimeModelId))
+    lastReportedModel?.contextWindowTokens;
+  const resolvedContextWindow =
+    resolvedRuntimeContextWindow === undefined ||
+    resolvedRuntimeContextWindow === null
+      ? undefined
+      : resolvedRuntimeContextWindow;
+  const heuristicContextWindow = contextWindowForModel(runtimeModelId);
+  const runtimeContextWindow =
+    reportedContextWindow ??
+    resolvedContextWindow ??
+    (runtimeModelId &&
+    (lastReportedUsage?.contextUsedTokens !== undefined ||
+      lastReportedUsage?.inputTokens !== undefined)
+      ? heuristicContextWindow
       : undefined);
+  const runtimeContextWindowEstimated =
+    reportedContextWindow === undefined &&
+    resolvedContextWindow === undefined &&
+    runtimeContextWindow !== undefined;
   const latestCompactionMessage = [...messages]
     .reverse()
     .find(
@@ -5330,7 +5581,15 @@ ${reason}`,
   const useCompactedUsage = !!latestCompaction && compactedAt > usageReportedAt;
   const runtimeContextUsed = useCompactedUsage
     ? latestCompaction.tokensAfter
-    : lastReportedUsage?.contextUsedTokens;
+    : (lastReportedUsage?.contextUsedTokens ??
+      // Some CLI adapters report prompt occupancy as the turn's input tokens.
+      // Keep that value clearly marked as an estimate instead of hiding the
+      // gauge entirely for remote conversations.
+      lastReportedUsage?.inputTokens);
+  const runtimeContextUsedIsEstimated =
+    !useCompactedUsage &&
+    lastReportedUsage?.contextUsedTokens === undefined &&
+    lastReportedUsage?.inputTokens !== undefined;
   const runtimeContextUsage: ContextUsage | null =
     typeof runtimeContextWindow === "number" &&
     runtimeContextWindow > 0 &&
@@ -5342,8 +5601,10 @@ ${reason}`,
             ? latestCompaction?.contextWindowTokens || runtimeContextWindow
             : runtimeContextWindow,
           estimated:
-            useCompactedUsage &&
-            latestCompaction?.tokensAfterEstimated === true,
+            runtimeContextWindowEstimated ||
+            runtimeContextUsedIsEstimated ||
+            (useCompactedUsage &&
+              latestCompaction?.tokensAfterEstimated === true),
         }
       : null;
   const unavailableRuntimeArtifacts = (taskRun?.artifacts || []).filter(
@@ -5482,7 +5743,14 @@ ${reason}`,
   }, [runId, runCollaboration, send, workspace]);
 
   return (
-    <div className="runtime-chat chat-container" aria-hidden={!active}>
+    <div
+      className="runtime-chat chat-container"
+      aria-hidden={!active}
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
       <ConversationWorkspace
         panelOpen={webPreviewVisible}
         panel={
@@ -5830,14 +6098,7 @@ ${reason}`,
                       onSelectRecentWorkspace={selectRecentWorkspaceCapability}
                       onSelectRecentFolder={selectRecentWorkspace}
                     />
-                    {remotePilot && !pilotWrites ? (
-                      <span className="runtime-permission-trigger">
-                        <ShieldCheck size={14} />
-                        <span className="runtime-permission-label">
-                          {t("runtimeChat.permissions.readOnly")}
-                        </span>
-                      </span>
-                    ) : accessControlAvailable ? (
+                    {accessControlAvailable ? (
                       <span className="runtime-permission-control">
                         <button
                           type="button"
@@ -5874,9 +6135,11 @@ ${reason}`,
                               </strong>
                               <small>
                                 {t(
-                                  pilotWrites
-                                    ? "runtimeChat.permissions.workspaceAutoHint"
-                                    : "runtimeChat.permissions.autoHint",
+                                  !remoteSafeWrite
+                                    ? "runtimeChat.permissions.hostReadOnlyHint"
+                                    : remotePilot
+                                      ? "runtimeChat.permissions.workspaceAutoHint"
+                                      : "runtimeChat.permissions.autoHint",
                                 )}
                               </small>
                             </button>
@@ -5896,50 +6159,77 @@ ${reason}`,
                                 {t("runtimeChat.permissions.readOnlyHint")}
                               </small>
                             </button>
-                            {!remotePilot ? (
-                              <button
-                                type="button"
-                                role="menuitemradio"
-                                aria-checked={accessMode === "full_access"}
-                                disabled={
-                                  !oneWorkspaceInputs &&
-                                  !localFileInputs &&
-                                  !unifiedRemoteGatewayRuntime &&
-                                  !collaborationWriteRuntimeAvailable
-                                }
-                                title={
-                                  !oneWorkspaceInputs &&
-                                  !localFileInputs &&
-                                  !unifiedRemoteGatewayRuntime &&
-                                  !collaborationWriteRuntimeAvailable
-                                    ? t("runtimeChat.permissions.unavailable")
-                                    : undefined
-                                }
-                                onClick={() => {
-                                  if (
-                                    !oneWorkspaceInputs &&
-                                    !localFileInputs &&
-                                    !unifiedRemoteGatewayRuntime &&
-                                    !collaborationWriteRuntimeAvailable
-                                  ) {
-                                    return;
+                            <button
+                              type="button"
+                              role="menuitemradio"
+                              aria-checked={accessMode === "full_access"}
+                              disabled={!remoteFullAccess}
+                              title={fullAccessUnavailableHint}
+                              onClick={() => {
+                                if (!remoteFullAccess) return;
+                                setAccessMode("full_access");
+                                setPermissionMenuOpen(false);
+                              }}
+                            >
+                              <strong>
+                                {t("runtimeChat.permissions.fullAccess")}
+                              </strong>
+                              <small>
+                                {!remoteFullAccess
+                                  ? fullAccessUnavailableHint
+                                  : officeWorkspaceProcessAvailable
+                                    ? `${t(
+                                        "runtimeChat.permissions.officeProcessHint",
+                                      )} ${t(
+                                        "runtimeChat.permissions.officeGrantScope",
+                                        {
+                                          device:
+                                            runtime.name ||
+                                            t(
+                                              "runtimeChat.permissions.officeGrantDevice",
+                                            ),
+                                          workspace:
+                                            workspace
+                                              ?.split(/[\\/]/)
+                                              .filter(Boolean)
+                                              .at(-1) ||
+                                            t(
+                                              "runtimeChat.permissions.officeGrantWorkspace",
+                                            ),
+                                        },
+                                      )}`
+                                    : runtime.location === "remote"
+                                      ? t(
+                                          "runtimeChat.permissions.remoteNativeFullHint",
+                                        )
+                                      : t("runtimeChat.permissions.fullHint")}
+                              </small>
+                            </button>
+                            {officeWorkspaceProcessAvailable &&
+                            hasSelectedProject ? (
+                              <label className="runtime-permission-option">
+                                <input
+                                  type="checkbox"
+                                  checked={officeCommandApproval}
+                                  onChange={(event) =>
+                                    setOfficeCommandApproval(
+                                      event.target.checked,
+                                    )
                                   }
-                                  setAccessMode("full_access");
-                                  setPermissionMenuOpen(false);
-                                }}
-                              >
-                                <strong>
-                                  {t("runtimeChat.permissions.fullAccess")}
-                                </strong>
-                                <small>
-                                  {unifiedRemoteGatewayRuntime &&
-                                  !remoteWorkspaceSupported
-                                    ? t(
-                                        "runtimeChat.permissions.remoteFullHint",
-                                      )
-                                    : t("runtimeChat.permissions.fullHint")}
-                                </small>
-                              </button>
+                                />
+                                <span>
+                                  <strong>
+                                    {t(
+                                      "runtimeChat.permissions.officeCommandApproval",
+                                    )}
+                                  </strong>
+                                  <small>
+                                    {t(
+                                      "runtimeChat.permissions.officeCommandApprovalHint",
+                                    )}
+                                  </small>
+                                </span>
+                              </label>
                             ) : null}
                           </span>
                         ) : null}
@@ -6061,12 +6351,12 @@ ${reason}`,
                             : t("runtimeChat.thinking.auto")}
                         </span>
                       </button>
-                    ) : openCodeAutomaticThinking ? (
+                    ) : automaticThinkingStatus ? (
                       <span
                         className="chat-model-trigger runtime-chat-model-trigger runtime-chat-thinking-readonly"
                         role="status"
-                        aria-label={t("runtimeChat.thinking.openCodeLabel")}
-                        title={t("runtimeChat.thinking.openCodeTitle")}
+                        aria-label={t("runtimeChat.thinking.automaticLabel")}
+                        title={t("runtimeChat.thinking.automaticTitle")}
                       >
                         <Brain size={14} aria-hidden="true" />
                         <span className="runtime-toolbar-label">
@@ -6096,9 +6386,20 @@ ${reason}`,
                       onConfigure={
                         onRequestCollaboration
                           ? () =>
-                              onRequestCollaboration(undefined, {
-                                configureOnly: true,
-                              })
+                              onRequestCollaboration(
+                                undefined,
+                                { configureOnly: true },
+                                {
+                                  ...(workspaceId
+                                    ? {
+                                        workspaceId,
+                                        name: workspace || undefined,
+                                      }
+                                    : {
+                                        legacyPath: workspace || undefined,
+                                      }),
+                                },
+                              )
                           : undefined
                       }
                       onSingle={onChangeToSingle}
@@ -6458,47 +6759,17 @@ ${reason}`,
                   toolProgress={null}
                   agentName={appearanceRuntime.name}
                   onAgentAvatarClick={
-                    collaboration
-                      ? (identity) => {
-                          const identityId = identity.collaborationAssignmentId;
-                          const baseIdentityId = identityId?.replace(
-                            /::final-review$/,
-                            "",
-                          );
-                          const index = collaborationAssignments.findIndex(
-                            (assignment, assignmentIndex) => {
-                              const key = assignmentKey(
-                                assignment,
-                                assignmentIndex,
-                              );
-                              return (
-                                key === identityId ||
-                                key === baseIdentityId ||
-                                (assignment.runtimeId ===
-                                  identity.agentRuntimeId &&
-                                  assignment.role ===
-                                    identity.collaborationRole)
-                              );
-                            },
-                          );
-                          if (index >= 0) {
-                            const assignment = collaborationAssignments[index];
-                            openRoleDialogue(
-                              assignment,
-                              assignmentKey(assignment, index),
-                            );
-                          }
-                        }
-                      : undefined
+                    collaboration ? handleMessageAvatarClick : undefined
                   }
                   agentAvatar={agentAvatar}
                   agentColor={appearanceRuntime.color}
+                  agentKind={appearanceRuntime.kind}
+                  agentLocation={appearanceRuntime.location}
                   onApprove={handleNativeApprove}
                   onDeny={handleNativeDeny}
                   onClarifyResolved={handleNativeClarifyResolved}
-                  onBranchFromMessage={(messageId) => {
-                    void branchFromMessage(messageId);
-                  }}
+                  onClarifySubmit={handleNativeClarifySubmit}
+                  onBranchFromMessage={branchFromMessage}
                 />
                 <RuntimeCollaborationProposalCards
                   messages={messages}
@@ -6575,6 +6846,13 @@ ${reason}`,
           ) : null}
         </div>
       </ConversationWorkspace>
+      {dragActive && (
+        <div className="chat-drop-overlay" aria-hidden>
+          <div className="chat-drop-overlay-inner">
+            {t("chat.dropToAttach")}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

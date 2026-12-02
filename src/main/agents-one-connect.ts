@@ -1,6 +1,9 @@
 import { normalizeConnectEndpoint } from "../shared/agents-one-connect";
+import { REMOTE_CLI_PILOT_MANIFESTS } from "../shared/runtime-adapters";
 import type {
+  ConnectDeviceList,
   ConnectDeviceStatus,
+  ConnectDeviceSummary,
   ConnectPairingPreview,
   ConnectRuntimeDescriptor,
 } from "../shared/agents-one-connect";
@@ -78,18 +81,40 @@ function runtimeTokens(
 const pendingSessions = new Map<string, PendingSession>();
 const pendingConnectorClaims = new Map<string, PendingConnectorClaim>();
 
+const DEFAULT_CONNECT_ENDPOINT = "https://connect.agentsone.cn";
+
+/**
+ * Map a paired Runtime's kind to the desktop adapter that owns its remote
+ * transport. The remote pilot table must win over a wizard draft's adapterId:
+ * a pairing request can describe several Providers while the draft belongs to
+ * only one of them.
+ */
+export function connectRuntimeAdapterId(
+  kind: string,
+  descriptorAdapterId?: string,
+  draftAdapterId?: string,
+): string | undefined {
+  if (kind === "opencode") return "opencode";
+  return (
+    REMOTE_CLI_PILOT_MANIFESTS.find((manifest) => manifest.kinds.includes(kind))
+      ?.adapterId ||
+    descriptorAdapterId ||
+    draftAdapterId
+  );
+}
+
 export function getAgentsOneConnectEndpoint(): string {
   const configured =
     process.env.AGENTS_ONE_CONNECT_ENDPOINT ||
     process.env.AGENTS_ONE_CONNECT_URL;
-  if (!configured) {
-    const allowLoopback =
-      process.env.NODE_ENV === "test" ||
-      process.env.AGENTS_ONE_CONNECT_ALLOW_LOOPBACK === "1";
-    if (!allowLoopback) throw new Error("Connect 服务尚未配置。");
-    return normalizeConnectEndpoint("http://127.0.0.1:8788");
-  }
-  return normalizeConnectEndpoint(configured);
+  if (configured) return normalizeConnectEndpoint(configured);
+  const allowLoopback =
+    process.env.NODE_ENV === "test" ||
+    process.env.AGENTS_ONE_CONNECT_ALLOW_LOOPBACK === "1";
+  if (allowLoopback) return normalizeConnectEndpoint("http://127.0.0.1:8788");
+  // Product default: a paired device should work without environment setup.
+  // Self-hosted installs can still override it with either environment key.
+  return normalizeConnectEndpoint(DEFAULT_CONNECT_ENDPOINT);
 }
 
 /** Keeps task Gateway routing independent from the Connect pairing origin. */
@@ -227,6 +252,7 @@ export async function getAgentsOneConnectPairingStatus(
 export function consumeAgentsOneConnectPairingSession(sessionId: string): {
   connectEndpoint: string;
   runtimeId: string;
+  displayName: string;
   gatewayToken: string;
   deviceId?: string;
   runtimes?: ConnectRuntimeDescriptor[];
@@ -238,6 +264,7 @@ export function consumeAgentsOneConnectPairingSession(sessionId: string): {
   return {
     connectEndpoint: session.connectEndpoint,
     runtimeId: session.runtimeId,
+    displayName: session.displayName,
     gatewayToken: session.gatewayToken,
     ...(session.deviceId ? { deviceId: session.deviceId } : {}),
     ...(session.runtimes ? { runtimes: session.runtimes } : {}),
@@ -284,8 +311,11 @@ export async function claimAgentsOneConnectPairingCode(
 export async function previewAgentsOneConnectPairingCode(
   pairingCode: string,
   runtimeId?: string,
+  connectEndpoint?: string,
 ): Promise<ConnectPairingPreview> {
-  const endpoint = getAgentsOneConnectEndpoint();
+  const endpoint = connectEndpoint?.trim()
+    ? normalizeConnectEndpoint(connectEndpoint)
+    : getAgentsOneConnectEndpoint();
   const body = await requestJson(endpoint, "/connect/v1/pair/preview", {
     method: "POST",
     body: JSON.stringify({ pairingCode, ...(runtimeId ? { runtimeId } : {}) }),
@@ -342,7 +372,92 @@ export async function completeAgentsOneConnectPairingPreview(
   };
 }
 
-/** Read a redacted device status with a desktop-scoped Runtime token. */
+/** List non-secret devices authorized by one desktop-scoped Runtime token. */
+export async function listAgentsOneConnectDevices(
+  endpoint: string,
+  bearerToken: string,
+): Promise<ConnectDeviceList> {
+  const normalizedEndpoint = normalizeConnectEndpoint(endpoint);
+  if (!bearerToken.trim()) throw new Error("Connect device token is required.");
+  const body = await requestJson(normalizedEndpoint, "/connect/v1/devices", {
+    headers: { Authorization: `Bearer ${bearerToken.trim()}` },
+  });
+  const devices = Array.isArray(body.devices) ? body.devices : [];
+  return {
+    checkedAt: numberField(body, "checkedAt"),
+    devices: devices.slice(0, 64).flatMap((value) => {
+      if (!value || typeof value !== "object" || Array.isArray(value))
+        return [];
+      const device = value as Record<string, unknown>;
+      const state = device.state;
+      if (
+        typeof device.deviceId !== "string" ||
+        !device.deviceId.trim() ||
+        (state !== "online" && state !== "offline" && state !== "revoked")
+      )
+        return [];
+      return [
+        {
+          deviceId: device.deviceId.trim(),
+          state,
+          ...(typeof device.protocolVersion === "string" &&
+          device.protocolVersion.trim()
+            ? { protocolVersion: device.protocolVersion.trim() }
+            : {}),
+          ...(typeof device.displayName === "string" &&
+          device.displayName.trim()
+            ? { displayName: device.displayName.trim().slice(0, 120) }
+            : {}),
+          ...(typeof device.lastSeenAt === "number" &&
+          Number.isFinite(device.lastSeenAt)
+            ? { lastSeenAt: device.lastSeenAt }
+            : {}),
+          ...(typeof device.connectorVersion === "string" &&
+          device.connectorVersion.trim()
+            ? { connectorVersion: device.connectorVersion.trim().slice(0, 64) }
+            : {}),
+          ...(typeof device.deviceFingerprint === "string" &&
+          device.deviceFingerprint.trim()
+            ? {
+                deviceFingerprint: device.deviceFingerprint.trim().slice(0, 80),
+              }
+            : {}),
+          ...(typeof device.createdAt === "number" &&
+          Number.isFinite(device.createdAt)
+            ? { createdAt: device.createdAt }
+            : {}),
+          ...(typeof device.revokedAt === "number" &&
+          Number.isFinite(device.revokedAt)
+            ? { revokedAt: device.revokedAt }
+            : {}),
+          ...(Array.isArray(device.runtimes)
+            ? { runtimes: runtimeDescriptors(device) }
+            : {}),
+        } satisfies ConnectDeviceSummary,
+      ];
+    }),
+  };
+}
+
+/** Revoke a paired device with a desktop-scoped Runtime token. */
+export async function revokeAgentsOneConnectDevice(
+  endpoint: string,
+  deviceId: string,
+  bearerToken: string,
+): Promise<void> {
+  const normalizedEndpoint = normalizeConnectEndpoint(endpoint);
+  if (!deviceId.trim()) throw new Error("Connect deviceId is required.");
+  if (!bearerToken.trim()) throw new Error("Connect device token is required.");
+  await requestJson(
+    normalizedEndpoint,
+    `/connect/v1/devices/${encodeURIComponent(deviceId.trim())}/revoke`,
+    {
+      method: "POST",
+      headers: { Authorization: `Bearer ${bearerToken.trim()}` },
+    },
+  );
+}
+
 export async function getAgentsOneConnectDeviceStatus(
   endpoint: string,
   deviceId: string,

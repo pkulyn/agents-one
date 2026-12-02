@@ -43,3 +43,19 @@ Registration rejects malformed identity, route, field, and Secret declarations. 
 Remote CLI execution shares one provider-neutral Host, Gateway v1, and multi-Runtime Connector instead of adding a Relay or pairing stack per CLI.
 
 The delivery combines the Host and multi-Runtime Connector foundation with the OpenCode ACP, Codex App Server, Claude Agent SDK, Pi RPC, and Antigravity ACP remote adapters. Every remote CLI adapter is enabled by default in packaged builds; deployment environment values can still disable one. No provider may add a dedicated Relay, pairing flow, or Gateway. See [[remote-cli-host]] for the implemented routing boundary and gates.
+
+## Truthful remote permission modes
+
+A remote adapter advertises only modes it can execute. Workspace-confined automatic writes are the default for Codex and Antigravity and can be disabled with `allowWorkspaceWrites: false`; deletion still asks for this run's confirmation.
+
+`full_access` means the Runtime's own execution host, not the desktop project. Claude uses the SDK's bypass mode and native tool/skill/MCP discovery, Pi starts without the restricted policy extension and tool allowlist, Codex uses the App Server `danger-full-access` sandbox with no approvals, and the ACP adapters retain their native session modes. An Office Workspace Grant is optional and, when present, adds the Office MCP bridge instead of being a prerequisite. The desktop still requires an explicit full-access selection and confirmation flag for each run.
+
+Hosts that support this advertise `permissions.nativeFullAccess: true`; older Hosts omit it, so the desktop keeps projectless full access disabled and Main rejects a projectless request instead of sending a mode the old adapter refuses.
+
+`automaticRuntimeTaskMode` consults the last probe/cached `permissionModes`: a remote Host that declares `safe_write` defaults to automatic, while an older or read-only Host defaults to analysis instead of receiving a mode it would reject. Legacy remote Gateway records without mode metadata keep their prior automatic behavior.
+
+## Host-materialized input attachments
+
+The Gateway Host accepts input attachments without a per-vendor upload helper and removes them with the Run.
+
+Uploaded bytes stay in memory until a Run claims them, are written into a per-Run directory on the execution host, and are named in the prompt with their absolute paths. The directory is deleted when the Run reaches a terminal state. This lets remote Pi, Claude, Codex, OpenCode, and Antigravity read pasted files with their native tools without adding a per-vendor file protocol.

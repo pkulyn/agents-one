@@ -1,0 +1,37 @@
+Agents One website: third-party tool marks / 第三方工具标识
+
+These marks identify tools that Agents One can connect to. Their owners retain all trademark and copyright rights. They do not imply affiliation, partnership, endorsement, certification, or a grant of trademark rights. Logos are self-hosted, proportionally displayed, and not recolored, cropped, distorted, or animated. Public publication requires a fresh check of the owners' current usage terms.
+这些标识仅用于识别可接入的工具。商标及著作权归原权利人，不表示合作、背书、认证或商标授权。标识自托管，保持原始颜色与比例，不裁切、不变形、不作标识动画。正式发布前须重新核对各权利人的最新使用条款。
+
+Pi: official Pi website dark-background logo
+https://pi.dev/
+https://pi.dev/logo-on-dark.svg
+https://github.com/earendil-works/pi
+
+Codex: OpenAI mark from the official OpenAI-published Codex extension icon; not a separately invented Codex glyph
+https://marketplace.visualstudio.com/items?itemName=openai.chatgpt
+https://openai.gallerycdn.vsassets.io/extensions/openai/chatgpt/26.51007.21434/1791508178385/Microsoft.VisualStudio.Services.Icons.Default
+OpenAI brand/usage guidelines: https://openai.com/brand
+The original icon bytes and white foreground are retained; CSS screen blending makes its black backing blend into the page surface.
+保留原素材字节及白色前景标识，仅通过 CSS screen 混合使黑色衬底融入页面底色。
+
+Claude Code: official Claude website icon (Claude spark)
+https://claude.com/product/claude-code
+https://assets.claude.com/95a868946ac8a31e5ff832e2899f294aa368b836.png
+
+OpenCode: official dark logo published in OpenCode's brand assets
+https://opencode.ai/brand
+https://github.com/anomalyco/opencode/blob/dev/packages/console/app/src/asset/brand/opencode-logo-dark.svg
+
+Hermes: official Hermes Agent documentation dark-background mark
+https://hermes-agent.nousresearch.com/docs
+https://hermes-agent.nousresearch.com/docs/img/logo-dark.png
+https://github.com/NousResearch/hermes-agent
+
+Gateway diagram: an Agents One explanatory protocol drawing, not a third-party official logo and not a live connection status.
+Gateway 图解是 Agents One 的协议说明图，不是第三方官方标识，也不显示实时连接状态。
+
+Agents One “More agents” mark
+- File: more-agents-open-array.png
+- Original abstract open-array design generated with the built-in imagegen tool; selected by the project maintainer on 2026-10-28 (candidate F).
+- This project-owned category mark is distinct from the five third-party agent marks above and does not indicate a third-party endorsement.

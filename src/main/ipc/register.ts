@@ -3,6 +3,9 @@ import {
   getOneProjectMemory,
   getOneAgentAgentsMd,
   getOneRuntimeMemory,
+  listAgentRuntimeDevices,
+  renameAgentRuntimeDevice,
+  revokeAgentRuntimeDevice,
   saveOneAgentAgentsMd,
   saveOneProjectMemory,
   saveOneRuntimeMemory,
@@ -10,6 +13,8 @@ import {
 import { waitForWindowsSecretMetadata } from "../one-runtime/windows-secret-ready";
 import { createScopedIpcMain } from "./sender-scope";
 import { registerConversationFileIpc } from "./conversation-files";
+import { officeWorkspaceSnapshots } from "../office-workspace/snapshot-service";
+import { rememberConnectDevice } from "../connect-device-registry";
 import {
   readRendererConfigValue,
   writeRendererConfigValue,
@@ -233,6 +238,7 @@ import {
 } from "../runtime-conversation-store";
 import { detectLocalCliPaths } from "../local-cli-detect";
 import { listRuntimeAdapterManifests } from "../runtime-adapters/registry";
+import type { ConnectRuntimeDescriptor } from "../../shared/agents-one-connect";
 import { discoverRuntimeSkills } from "../runtime-skills";
 import { inspectOnePlugin } from "../one-runtime/plugins";
 import {
@@ -262,6 +268,7 @@ import {
   getAgentRuntimeRun,
   getAgentRuntimeCommandCatalog,
   listAgentRuntimes,
+  listAgentRuntimeModels,
   openWebAgentRuntime,
   probeAgentRuntime,
   probeAgentRuntimeDraft,
@@ -292,6 +299,7 @@ import {
   claimAgentsOneConnectPairingCode,
   previewAgentsOneConnectPairingCode,
   completeAgentsOneConnectPairingPreview,
+  connectRuntimeAdapterId,
   gatewayEndpointForConnectPairing,
 } from "../agents-one-connect";
 import type { SaveRuntimeConversationInput } from "../../shared/runtime-conversations";
@@ -452,79 +460,119 @@ function activeChatProjectName(
   return basename(value.replace(/[\\/]+$/, "")) || value;
 }
 
-type ClaimedConnectPairing = Awaited<
-  ReturnType<typeof claimAgentsOneConnectPairingCode>
->;
+type SaveableConnectPairing = {
+  connectEndpoint: string;
+  runtimeId: string;
+  displayName: string;
+  gatewayToken: string;
+  deviceId?: string;
+  runtimes?: ConnectRuntimeDescriptor[];
+  runtimeTokens?: Record<string, string>;
+};
 
 function saveClaimedConnectRuntime(
   draft: AgentRuntimeDraft,
-  claimed: ClaimedConnectPairing,
+  claimed: SaveableConnectPairing,
 ): ReturnType<typeof saveAgentRuntime> {
-  const saved = saveAgentRuntime({
-    ...draft,
-    connectionProfile: "managed-connect",
-    id: draft.id.trim() || claimed.runtimeId,
-    name: draft.name.trim() || claimed.displayName,
-    location: "remote",
-    config: {
-      ...draft.config,
-      endpoint: gatewayEndpointForConnectPairing(
-        draft.config.endpoint,
-        claimed.connectEndpoint,
-      ),
-      remoteGateway: { protocol: "agents-one-v1" },
-      connect: {
-        endpoint: claimed.connectEndpoint,
-        runtimeId: claimed.runtimeId,
-        ...(claimed.deviceId ? { deviceId: claimed.deviceId } : {}),
+  const before = listAgentRuntimes();
+  const savedIds: string[] = [];
+  const tokens: Array<{ id: string; token: string }> = [];
+  let primarySaved: ReturnType<typeof saveAgentRuntime> | undefined;
+  try {
+    const primaryDescriptor = (claimed.runtimes || []).find(
+      (descriptor) => descriptor.runtimeId === claimed.runtimeId,
+    );
+    const targets = [
+      {
+        runtimeId: draft.id.trim() || claimed.runtimeId,
+        descriptor: primaryDescriptor,
+        primary: true,
       },
-      transport: "http",
-      agentTransport: "gateway-v1",
-    },
-  });
-  setAgentRuntimeBearerToken(
-    saved.id,
-    claimed.runtimeTokens?.[claimed.runtimeId] || claimed.gatewayToken,
-  );
-  // A v1.1 Connector may publish more than one Runtime. Keep the primary
-  // Runtime bound to the current wizard draft, and materialize the remaining
-  // advertised identities as separate definitions with explicit routes.
-  for (const descriptor of claimed.runtimes || []) {
-    if (descriptor.runtimeId === claimed.runtimeId) continue;
-    const additional = saveAgentRuntime({
-      ...draft,
-      connectionProfile: "managed-connect",
-      id: descriptor.runtimeId,
-      name: descriptor.displayName,
-      kind: descriptor.kind || draft.kind,
-      adapterId: descriptor.adapterId || draft.adapterId,
-      adapterVersion: descriptor.adapterVersion || draft.adapterVersion,
-      location: "remote",
-      enabled: descriptor.enabled !== false,
-      config: {
-        ...draft.config,
-        endpoint: gatewayEndpointForConnectPairing(
-          draft.config.endpoint,
-          claimed.connectEndpoint,
-        ),
-        remoteGateway: { protocol: "agents-one-v1" },
-        connect: {
-          endpoint: claimed.connectEndpoint,
+      ...(claimed.runtimes || [])
+        .filter((descriptor) => descriptor.runtimeId !== claimed.runtimeId)
+        .map((descriptor) => ({
           runtimeId: descriptor.runtimeId,
-          ...(claimed.deviceId ? { deviceId: claimed.deviceId } : {}),
-        },
-        transport: "http",
-        agentTransport: "gateway-v1",
-      },
-    });
-    if (claimed.runtimeTokens?.[descriptor.runtimeId]) {
-      setAgentRuntimeBearerToken(
-        additional.id,
-        claimed.runtimeTokens[descriptor.runtimeId],
+          descriptor,
+          primary: false,
+        })),
+    ];
+    for (const target of targets) {
+      const descriptor = target.descriptor;
+      const kind = descriptor?.kind || draft.kind;
+      const adapterId = connectRuntimeAdapterId(
+        kind,
+        descriptor?.adapterId,
+        draft.adapterId,
       );
+      const saved = saveAgentRuntime({
+        ...draft,
+        connectionProfile: "managed-connect",
+        id: target.runtimeId,
+        name: target.primary
+          ? descriptor?.displayName || draft.name.trim() || claimed.displayName
+          : descriptor?.displayName || target.runtimeId,
+        kind,
+        ...(adapterId ? { adapterId } : {}),
+        ...(descriptor?.adapterVersion || draft.adapterVersion
+          ? {
+              adapterVersion:
+                descriptor?.adapterVersion || draft.adapterVersion,
+            }
+          : {}),
+        location: "remote",
+        enabled: descriptor?.enabled !== false,
+        config: {
+          ...draft.config,
+          endpoint: gatewayEndpointForConnectPairing(
+            draft.config.endpoint,
+            claimed.connectEndpoint,
+          ),
+          remoteGateway: { protocol: "agents-one-v1" },
+          connect: {
+            endpoint: claimed.connectEndpoint,
+            runtimeId: descriptor?.runtimeId || claimed.runtimeId,
+            ...(claimed.deviceId ? { deviceId: claimed.deviceId } : {}),
+          },
+          transport: "http",
+          agentTransport: "gateway-v1",
+        },
+      });
+      savedIds.push(saved.id);
+      primarySaved ??= saved;
+      const token =
+        claimed.runtimeTokens?.[descriptor?.runtimeId || claimed.runtimeId] ||
+        (target.primary ? claimed.gatewayToken : undefined);
+      if (token) tokens.push({ id: saved.id, token });
     }
+    // Definitions are validated and saved before any credential is written, so
+    // a later descriptor cannot leave a half-materialized device locally.
+    for (const entry of tokens)
+      setAgentRuntimeBearerToken(entry.id, entry.token);
+  } catch (error) {
+    for (const id of savedIds.reverse()) {
+      const previous = before.find((runtime) => runtime.id === id);
+      try {
+        if (previous) saveAgentRuntime(previous);
+        else removeAgentRuntime(id);
+      } catch {
+        /* preserve the original pairing failure */
+      }
+    }
+    throw error;
   }
-  return saved;
+  if (claimed.deviceId) {
+    rememberConnectDevice({
+      deviceId: claimed.deviceId,
+      endpoint: claimed.connectEndpoint,
+      displayName: draft.name.trim() || claimed.displayName,
+      runtimeIds: [
+        claimed.runtimeId,
+        ...(claimed.runtimes || []).map((descriptor) => descriptor.runtimeId),
+      ],
+    });
+  }
+  if (!primarySaved) throw new Error("Connect 配对没有可保存的 Runtime。");
+  return primarySaved;
 }
 
 async function readMediaForCurrentConnection(
@@ -911,8 +959,17 @@ export function registerIpcHandlers(context: IpcContext): void {
   );
   ipcMain.handle(
     "agents-one-connect-preview-pairing-code",
-    (_event, pairingCode: string, runtimeId?: string) =>
-      previewAgentsOneConnectPairingCode(pairingCode, runtimeId),
+    (
+      _event,
+      pairingCode: string,
+      runtimeId?: string,
+      connectEndpoint?: string,
+    ) =>
+      previewAgentsOneConnectPairingCode(
+        pairingCode,
+        runtimeId,
+        connectEndpoint,
+      ),
   );
   ipcMain.handle(
     "agents-one-connect-complete-pairing-preview",
@@ -930,31 +987,23 @@ export function registerIpcHandlers(context: IpcContext): void {
       }
       const material = consumeAgentsOneConnectPairingSession(sessionId);
       if (!material) throw new Error("Connect 配对会话已失效。");
-      const saved = saveAgentRuntime({
-        ...draft,
-        connectionProfile: "managed-connect",
-        location: "remote",
-        config: {
-          ...draft.config,
-          endpoint: gatewayEndpointForConnectPairing(
-            draft.config.endpoint,
-            material.connectEndpoint,
-          ),
-          remoteGateway: { protocol: "agents-one-v1" },
-          connect: {
-            endpoint: material.connectEndpoint,
-            runtimeId: material.runtimeId,
-            ...(material.deviceId ? { deviceId: material.deviceId } : {}),
-          },
-          transport: "http",
-          agentTransport: "gateway-v1",
-        },
-      });
-      setAgentRuntimeBearerToken(
-        saved.id,
-        material.runtimeTokens?.[material.runtimeId] || material.gatewayToken,
-      );
-      return saved;
+      return saveClaimedConnectRuntime(draft, material);
+    },
+  );
+  ipcMain.handle("connect-devices-list", () => listAgentRuntimeDevices());
+  ipcMain.handle("connect-device-revoke", (_event, deviceId: string) => {
+    if (typeof deviceId !== "string" || !deviceId.trim())
+      throw new Error("Connect deviceId is required.");
+    return revokeAgentRuntimeDevice(deviceId);
+  });
+  ipcMain.handle(
+    "connect-device-rename",
+    (_event, deviceId: string, displayName: string) => {
+      if (typeof deviceId !== "string" || !deviceId.trim())
+        throw new Error("Connect deviceId is required.");
+      if (typeof displayName !== "string" || !displayName.trim())
+        throw new Error("Connect device display name is required.");
+      return renameAgentRuntimeDevice(deviceId, displayName);
     },
   );
   ipcMain.handle(
@@ -971,6 +1020,11 @@ export function registerIpcHandlers(context: IpcContext): void {
   // Agent runtimes deliberately expose only non-secret definitions. Hermes
   // credentials stay in the existing protected connection configuration.
   ipcMain.handle("list-agent-runtimes", () => listAgentRuntimes());
+  ipcMain.handle(
+    "list-agent-runtime-models",
+    (_event, runtimeId: string, sessionId?: string) =>
+      listAgentRuntimeModels(runtimeId, sessionId),
+  );
   ipcMain.handle("list-agent-runtime-adapters", () =>
     listRuntimeAdapterManifests(),
   );
@@ -987,9 +1041,9 @@ export function registerIpcHandlers(context: IpcContext): void {
       profile?: string,
     ) => {
       const runtime = listAgentRuntimes().find((item) => item.id === runtimeId);
-      if (!runtime || runtime.location !== "local") return null;
+      if (!runtime) return null;
 
-      if (runtime.kind === "pi") {
+      if (runtime.kind === "pi" && runtime.location === "local") {
         const piContextWindow = getPiModelContextWindow(provider, model);
         if (piContextWindow) return piContextWindow;
       }
@@ -1193,6 +1247,35 @@ export function registerIpcHandlers(context: IpcContext): void {
     "start-agent-runtime-task",
     async (_event, runtimeId: string, input: AgentRuntimeTaskInput) =>
       toRendererAgentRuntimeRun(await startAgentRuntimeTask(runtimeId, input)),
+  );
+  ipcMain.handle(
+    "list-office-workspace-snapshots",
+    (_event, workspace: string, limit?: number) => {
+      if (typeof workspace !== "string" || !workspace.trim()) return [];
+      return officeWorkspaceSnapshots().list(
+        workspace,
+        typeof limit === "number" ? limit : undefined,
+      );
+    },
+  );
+  ipcMain.handle(
+    "rollback-office-workspace-snapshot",
+    (
+      _event,
+      workspace: string,
+      snapshotId: string,
+      expectedSha256?: string,
+    ) => {
+      if (typeof workspace !== "string" || !workspace.trim())
+        throw new Error("Office workspace path is required.");
+      if (typeof snapshotId !== "string" || !snapshotId.trim())
+        throw new Error("Workspace snapshot id is required.");
+      return officeWorkspaceSnapshots().rollback(
+        workspace,
+        snapshotId,
+        typeof expectedSha256 === "string" ? expectedSha256 : undefined,
+      );
+    },
   );
   ipcMain.handle(
     "get-agent-runtime-command-catalog",

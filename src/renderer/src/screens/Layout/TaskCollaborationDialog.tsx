@@ -550,6 +550,11 @@ export default function TaskCollaborationDialog({
                           <option value="remote_mapping">
                             {t("collaboration.dialog.remoteMapping")}
                           </option>
+                          {selected?.capabilitySnapshot?.officeWorkspace ? (
+                            <option value="office_bridge">
+                              {t("collaboration.dialog.officeBridge")}
+                            </option>
+                          ) : null}
                           <option value="evidence_bundle">
                             {t("collaboration.dialog.evidenceBundle")}
                           </option>

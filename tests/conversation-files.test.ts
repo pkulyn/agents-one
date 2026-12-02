@@ -268,6 +268,33 @@ describe("conversation file references", () => {
       sha256: "a".repeat(64),
     });
   });
+  it("restores a legacy final-kind remote artifact from an older saved reply", async () => {
+    const path = join(dir, "legacy.md");
+    await writeFile(path, "legacy");
+    state.location = "remote";
+    state.restore.mockResolvedValue(path);
+    state.conversation.messages[0].execution = {
+      runId: "legacy-run",
+      artifacts: [
+        {
+          kind: "final",
+          id: "artifact-legacy",
+          label: "旧交付.md",
+        },
+      ],
+    };
+    await expect(
+      resolveConversationFile({
+        conversationId: "c",
+        messageId: "m",
+        artifactId: "artifact-legacy",
+      }),
+    ).resolves.toMatchObject({ name: "旧交付.md", size: 6 });
+    expect(state.restore).toHaveBeenCalledWith("agent", "artifact-legacy", {
+      size: undefined,
+      sha256: undefined,
+    });
+  });
   it("returns unavailable for moved files and aborts an artifact load when the profile changes", async () => {
     const path = join(dir, "gone.md");
     state.conversation.messages[0].content = "`" + path + "`";

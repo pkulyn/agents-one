@@ -81,6 +81,15 @@ describe("Agents One Connect protocol core", () => {
     expect(isGatewayV1TunnelPath("/commands/catalog")).toBe(true);
     expect(isGatewayV1TunnelPath("/commands/execute")).toBe(true);
     expect(isGatewayV1TunnelPath("/runs/run_1/events")).toBe(true);
+    expect(isGatewayV1TunnelPath("/workspace-grants")).toBe(true);
+    expect(isGatewayV1TunnelPath("/workspace-grants/grant_1/pull")).toBe(true);
+    expect(
+      isGatewayV1TunnelPath("/workspace-grants/grant_1/results/request_1"),
+    ).toBe(true);
+    expect(
+      isGatewayV1TunnelPath("/workspace-grants/grant_1/results/unknown/extra"),
+    ).toBe(false);
+    expect(isGatewayV1TunnelPath("/workspace-grants/../pull")).toBe(false);
     expect(isGatewayV1TunnelPath("/runs/run_1/../../etc/passwd")).toBe(false);
     expect(isGatewayV1TunnelPath("/admin/shell")).toBe(false);
 
