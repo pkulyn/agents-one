@@ -92,5 +92,18 @@ export default defineConfig(
       "@typescript-eslint/explicit-function-return-type": "off",
     },
   },
+  {
+    // Browser-context QA harness snippets run through page.evaluate(), so
+    // their globals come from the inspected page rather than from Node.
+    files: ["website/scripts/**/*.mjs"],
+    languageOptions: {
+      globals: {
+        gsap: "readonly",
+        ScrollTrigger: "readonly",
+        chrome: "readonly",
+        __entrySamples: "readonly",
+      },
+    },
+  },
   eslintConfigPrettier,
 );
