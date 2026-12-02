@@ -100,6 +100,51 @@ describe("MessageList runtime identity and activity markers", () => {
     expect(screen.getAllByText("Read File").length).toBeGreaterThan(0);
   });
 
+  it("uses the provider mark for an execution trace identity", () => {
+    const messages: ChatMessage[] = [
+      {
+        id: "claude-tool",
+        kind: "tool_call",
+        role: "agent",
+        callId: "claude-call",
+        name: "read_file",
+        args: "report.md",
+        status: "completed",
+        agentRuntimeId: "claude-local",
+        agentName: "Claude Code",
+        agentKind: "claude-code",
+        agentLocation: "local",
+      },
+      {
+        id: "claude-answer",
+        kind: "assistant",
+        role: "agent",
+        content: "完成。",
+        agentRuntimeId: "claude-local",
+        agentName: "Claude Code",
+        agentKind: "claude-code",
+        agentLocation: "local",
+      },
+    ];
+
+    const { container } = render(
+      <MessageList
+        messages={messages}
+        isLoading={false}
+        toolProgress={null}
+        onApprove={vi.fn()}
+        onDeny={vi.fn()}
+        onClarifyResolved={vi.fn()}
+      />,
+    );
+
+    const avatar = container.querySelector(".chat-avatar-agent");
+    expect(
+      avatar?.querySelector("img.agent-default-avatar--contain"),
+    ).toBeTruthy();
+    expect(avatar?.querySelector(".profile-avatar-letter")).toBeNull();
+  });
+
   it("routes a collaboration avatar click with the stable assignment identity", () => {
     const onAgentAvatarClick = vi.fn();
     const messages: ChatMessage[] = [
@@ -311,9 +356,9 @@ describe("Completed execution trace grouping", () => {
     expect(screen.getByText("1 段思考")).toBeVisible();
     expect(screen.getByText("1 次工具调用")).toBeVisible();
     expect(screen.getByText("Final answer")).toBeVisible();
-    expect(
-      container.querySelector(".chat-execution-trace-items"),
-    ).not.toBeVisible();
+    const details = container.querySelector(".chat-execution-trace-items");
+    expect(details).not.toBeVisible();
+    expect(details).toBeEmptyDOMElement();
     expect(summary.lastElementChild).toHaveClass(
       "chat-execution-trace-chevron",
     );
@@ -331,6 +376,8 @@ describe("Completed execution trace grouping", () => {
     expect(summary).toHaveAttribute("aria-expanded", "true");
     fireEvent.click(summary);
     expect(summary).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(summary);
+    expect(screen.getByText("Initial plan")).toBeVisible();
   });
   it("keeps active process rows live and folds them when execution ends", () => {
     const active = foldTrace.slice(0, -1);

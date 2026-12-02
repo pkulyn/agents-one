@@ -208,6 +208,7 @@ export function createRemoteCliHost({
     hostId,
     runtimeId: entry.runtimeId,
     displayName: entry.displayName,
+    workspaceBridge: gateway.workspaceBridge,
   });
 
   const dispatch = {

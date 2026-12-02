@@ -185,3 +185,45 @@ it("keeps verified file metadata and actions without the redundant artifact summ
     expect.any(Object),
   );
 });
+
+describe("legacy remote artifact kinds", () => {
+  it("renders a final-kind downloadable artifact as a document card", async () => {
+    (
+      window.agentsOneAPI.conversationFileInfo as ReturnType<typeof vi.fn>
+    ).mockResolvedValueOnce({
+      name: "report.md",
+      path: "D:/tmp/report.md",
+      relativePath: "report.md",
+      size: 37,
+      image: false,
+    });
+    const { container } = render(
+      <ConversationFiles
+        delivery={{
+          conversationId: "c",
+          messageId: "m",
+          artifacts: [
+            {
+              kind: "final",
+              id: "artifact-1",
+              label: "report.md",
+              mime: "text/markdown",
+              size: 37,
+            },
+          ],
+        }}
+        content="文档已生成。"
+      >
+        <span>文档已生成。</span>
+      </ConversationFiles>,
+    );
+    await waitFor(() =>
+      expect(container.querySelector(".chat-document-card")).not.toBeNull(),
+    );
+    expect(window.agentsOneAPI.conversationFileInfo).toHaveBeenCalledWith({
+      conversationId: "c",
+      messageId: "m",
+      artifactId: "artifact-1",
+    });
+  });
+});

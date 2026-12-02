@@ -1,9 +1,10 @@
 import {
+  RuntimeAvatar,
   RuntimeMenuItems,
   runtimeDescription,
 } from "../../components/RuntimeMenu";
 import { useState, useRef, useEffect, useCallback } from "react";
-import { Bot, ChevronDown, Settings } from "../../assets/icons";
+import { ChevronDown, Settings } from "../../assets/icons";
 import { useI18n } from "../../components/useI18n";
 import type { AgentRuntimeDefinition } from "../../../../shared/agent-runtimes";
 import { addMigratedEventListener } from "../../utils/brandMigration";
@@ -106,33 +107,6 @@ export default function ProfileSwitcher({
     onDefaultRuntimeChange?.(runtime.id);
   }
 
-  function renderRuntimeAvatar(
-    runtime: AgentRuntimeDefinition | undefined,
-    size: number,
-  ): React.JSX.Element {
-    return (
-      <span
-        className={`profile-menu-runtime ${runtime?.kind ?? "hermes"}`}
-        style={
-          runtime?.color
-            ? {
-                background: runtime.color,
-                color: "#fff",
-                width: size,
-                height: size,
-              }
-            : { width: size, height: size }
-        }
-      >
-        {runtime?.avatar ? (
-          <img src={runtime.avatar} alt="" />
-        ) : (
-          <Bot size={Math.max(13, size - 7)} />
-        )}
-      </span>
-    );
-  }
-
   return (
     <div
       className={`profile-switcher ${compact ? "compact" : ""}`}
@@ -142,7 +116,7 @@ export default function ProfileSwitcher({
         <div className="profile-menu" role="menu">
           <div className="profile-menu-active-section profile-menu-default-agent">
             <div className="profile-menu-avatar">
-              {renderRuntimeAvatar(defaultRuntime, 34)}
+              <RuntimeAvatar runtime={defaultRuntime} size={34} />
             </div>
             <span className="profile-menu-info">
               <span className="profile-menu-name">
@@ -192,7 +166,7 @@ export default function ProfileSwitcher({
         aria-haspopup="menu"
         aria-expanded={open}
       >
-        {renderRuntimeAvatar(defaultRuntime, compact ? 24 : 26)}
+        <RuntimeAvatar runtime={defaultRuntime} size={compact ? 24 : 26} />
         {!compact && <span className="profile-switcher-name">{label}</span>}
         {!compact && (
           <ChevronDown size={14} className="profile-switcher-chevron" />

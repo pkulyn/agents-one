@@ -298,6 +298,8 @@ function Layout(): React.JSX.Element {
           name: runtime.name,
           color: runtime.color,
           avatar: runtime.avatar,
+          kind: runtime.kind,
+          location: runtime.location,
         };
       }
       const profile = profileAppearance[run.profile] ?? {};
@@ -308,6 +310,8 @@ function Layout(): React.JSX.Element {
             (run.profile === "default" ? "Agent" : run.profile),
           color: builtinHermesRuntime.color ?? profile.color,
           avatar: builtinHermesRuntime.avatar ?? profile.avatar,
+          kind: builtinHermesRuntime.kind,
+          location: builtinHermesRuntime.location,
         };
       }
       return {
@@ -751,7 +755,25 @@ function Layout(): React.JSX.Element {
       task: ChatRun,
       proposal?: TaskCollaborationProposal,
       configureOnly = false,
+      selectedProject?: {
+        workspaceId?: string;
+        name?: string;
+        legacyPath?: string;
+      },
     ): void => {
+      const projectWorkspaceId =
+        selectedProject?.workspaceId || task.runtimeWorkspaceId || null;
+      const projectName = selectedProject?.workspaceId
+        ? selectedProject.name || null
+        : projectWorkspaceId
+          ? task.runtimeWorkspace || null
+          : null;
+      const projectFolder = projectWorkspaceId
+        ? null
+        : selectedProject?.legacyPath ||
+          task.runtimeWorkspace ||
+          task.contextFolder ||
+          null;
       setCollaborationDraft({
         configureOnly,
         runId: task.runId,
@@ -764,13 +786,9 @@ function Layout(): React.JSX.Element {
           proposal?.title ||
           task.title ||
           t("collaboration.shell.planFallback"),
-        projectWorkspaceId: task.runtimeWorkspaceId || null,
-        projectName: task.runtimeWorkspaceId
-          ? task.runtimeWorkspace || null
-          : null,
-        projectFolder: task.runtimeWorkspaceId
-          ? null
-          : task.runtimeWorkspace || task.contextFolder || null,
+        projectWorkspaceId,
+        projectName,
+        projectFolder,
         sourceRuntimeId: task.runtimeId,
         assignments: proposal?.assignments || task.collaboration?.assignments,
         message: proposal?.brief,
@@ -820,7 +838,9 @@ function Layout(): React.JSX.Element {
             (assignedRuntime?.location === "local"
               ? ("local_direct" as const)
               : projectWorkspaceId || projectFolder
-                ? ("evidence_bundle" as const)
+                ? assignedRuntime?.capabilitySnapshot?.officeWorkspace
+                  ? ("office_bridge" as const)
+                  : ("evidence_bundle" as const)
                 : undefined),
         };
       });
@@ -1644,11 +1664,12 @@ function Layout(): React.JSX.Element {
                   onChangeToSingle={(runtimeId) =>
                     handleTaskModeChange(run, runtimeId)
                   }
-                  onRequestCollaboration={(proposal, options) =>
+                  onRequestCollaboration={(proposal, options, project) =>
                     handleOpenTaskCollaboration(
                       run,
                       proposal,
                       options?.configureOnly,
+                      project,
                     )
                   }
                   onStartCollaboration={(proposal, project) =>
@@ -1720,7 +1741,7 @@ function Layout(): React.JSX.Element {
 
         {visitedViews.has("schedules") && (
           <div style={paneStyle("schedules")}>
-            <Schedules profile={activeProfile} />
+            <Schedules profile={activeProfile} active={view === "schedules"} />
           </div>
         )}
 

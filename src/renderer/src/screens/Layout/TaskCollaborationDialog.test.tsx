@@ -17,7 +17,11 @@ vi.mock("../../components/useI18n", () => ({
 
 import TaskCollaborationDialog from "./TaskCollaborationDialog";
 
-function runtime(id: string, name: string): AgentRuntimeDefinition {
+function runtime(
+  id: string,
+  name: string,
+  officeWorkspace = false,
+): AgentRuntimeDefinition {
   return {
     id,
     name,
@@ -26,6 +30,30 @@ function runtime(id: string, name: string): AgentRuntimeDefinition {
     enabled: true,
     managed: "user",
     config: {},
+    ...(officeWorkspace
+      ? {
+          capabilitySnapshot: {
+            chat: true,
+            taskDispatch: true,
+            streaming: true,
+            cancellation: true,
+            tools: false,
+            memory: false,
+            orchestration: false,
+            readOnlyPlanning: false,
+            mailbox: false,
+            securityEvents: false,
+            artifacts: true,
+            workspaceAccess: false,
+            officeWorkspace: {
+              protocolVersion: 1 as const,
+              operations: ["workspace.read", "workspace.write"],
+              maxOperationBytes: 262144,
+              maxConcurrentExecutions: 1,
+            },
+          },
+        }
+      : {}),
   };
 }
 
@@ -297,6 +325,44 @@ describe("Role presets and compatibility", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "发送并启动" }));
     expect(onStart).toHaveBeenCalledWith(assignments, "继续");
+  });
+  it("offers Office direct access only for a probed remote runtime", () => {
+    const onStart = vi.fn();
+    render(
+      <TaskCollaborationDialog
+        draft={{
+          title: "办公项目修改",
+          projectFolder: "D:\\office-project",
+          sourceRuntimeId: "hermes",
+        }}
+        runtimes={[
+          runtime("hermes", "Hermes", true),
+          runtime("codex", "Codex"),
+        ]}
+        onClose={() => {}}
+        onStart={onStart}
+      />,
+    );
+
+    selectAgent("实施智能体", "Hermes");
+    fireEvent.change(screen.getByLabelText("实施工作区访问方式"), {
+      target: { value: "office_bridge" },
+    });
+    fireEvent.change(screen.getByLabelText("任务说明"), {
+      target: { value: "直接修改办公项目" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "发送并启动" }));
+
+    expect(onStart).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        expect.objectContaining({
+          role: "实施",
+          runtimeId: "hermes",
+          workspaceAccess: "office_bridge",
+        }),
+      ]),
+      "直接修改办公项目",
+    );
   });
   it("shows avatar options and supports keyboard choice and Escape", () => {
     render(

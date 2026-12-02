@@ -1,11 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { basename, extname, isAbsolute } from "node:path";
 import { sanitizeEventText } from "../event-stream.mjs";
+import { createPiOfficeBridge } from "./pi-office-bridge.mjs";
+import { publishDeclaredOfficeDeliveries } from "./delivery-artifacts.mjs";
+import { createClaudeOfficeTools } from "./claude-office-tools.mjs";
 import {
   readWorkspaceArtifact,
   resolveHostWorkspace,
   resolveWorkspaceToolPath,
 } from "./remote-workspace.mjs";
+import { detectCommandVersion } from "../native-version.mjs";
 
 const manifest = {
   adapterId: "claude-agent-sdk",
@@ -16,7 +20,7 @@ const manifest = {
 };
 const readTools = ["Read", "Glob", "Grep"];
 const writeTools = ["Write", "Edit"];
-const modes = ["analysis", "safe_write"];
+const modes = ["analysis", "safe_write", "full_access"];
 const capabilities = {
   eventStream: {
     toolEvents: true,
@@ -28,9 +32,19 @@ const capabilities = {
   permissions: { interactive: false, modes },
   sessions: { create: true, resume: true },
   artifacts: { publish: true, download: true },
+  officeWorkspace: true,
+  modelSelection: true,
 };
 const MAX_OUTPUT = 512 * 1024;
 const MAX_TOOL_CALLS = 128;
+const reasoningEfforts = new Set(["low", "medium", "high", "xhigh", "max"]);
+
+/** Accept only effort levels the Claude Agent SDK defines. */
+function reasoningEffort(value) {
+  return typeof value === "string" && reasoningEfforts.has(value)
+    ? value
+    : undefined;
+}
 
 function usageFromResult(result) {
   const usage = result?.usage;
@@ -38,10 +52,30 @@ function usageFromResult(result) {
   const input = Number(usage.input_tokens);
   const output = Number(usage.output_tokens);
   if (!Number.isFinite(input) || !Number.isFinite(output)) return undefined;
+  const cacheRead = Number(usage.cache_read_input_tokens);
+  const cacheCreate = Number(usage.cache_creation_input_tokens);
+  const contextUsed = [
+    Number.isFinite(input) ? input : 0,
+    Number.isFinite(cacheRead) ? cacheRead : 0,
+    Number.isFinite(cacheCreate) ? cacheCreate : 0,
+  ].reduce((total, value) => total + Math.max(0, value), 0);
+  const modelUsage =
+    result?.modelUsage && typeof result.modelUsage === "object"
+      ? Object.values(result.modelUsage).find(
+          (item) => item && typeof item === "object",
+        )
+      : undefined;
+  const contextWindow = Number(modelUsage?.contextWindow);
   return {
     inputTokens: Math.max(0, Math.floor(input)),
     outputTokens: Math.max(0, Math.floor(output)),
     totalTokens: Math.max(0, Math.floor(input + output)),
+    ...(contextUsed > 0
+      ? { contextUsedTokens: Math.max(0, Math.floor(contextUsed)) }
+      : {}),
+    ...(Number.isFinite(contextWindow) && contextWindow > 0
+      ? { contextWindowTokens: Math.floor(contextWindow) }
+      : {}),
   };
 }
 
@@ -119,6 +153,7 @@ function emit(run, context, type, data) {
 async function execute(run, input, context, options) {
   let timer;
   let status = "failed";
+  let officeBridge;
   try {
     const text = input.input?.text || "";
     if (/^\s*\/[A-Za-z0-9_-]+(?:\s|$)/.test(text))
@@ -130,14 +165,43 @@ async function execute(run, input, context, options) {
       input.input?.permissionMode ||
       (input.execution?.permission === "write" ? undefined : "analysis");
     if (!modes.includes(mode))
-      throw new Error("Claude Host supports only analysis and safe_write.");
+      throw new Error("Claude Host supports only selection/read/write modes.");
     const cwd = resolveHostWorkspace(
       options.workspaceRoot,
       input.workspace || input.input?.workspace,
     );
+    const office = input.officeWorkspace || input.input?.officeWorkspace;
+    const fullAccess = mode === "full_access";
+    if (office && !context.workspaceBridge)
+      throw new Error(
+        "Claude Office bridge requires the Host workspace queue.",
+      );
     const tools = new Set(
-      mode === "safe_write" ? [...readTools, ...writeTools] : readTools,
+      mode === "safe_write" || fullAccess
+        ? [...readTools, ...writeTools]
+        : readTools,
     );
+    let officeMcp;
+    if (office) {
+      if (typeof office.grantId !== "string" || !Array.isArray(office.scopes))
+        throw new Error("Claude Office Grant is invalid.");
+      officeBridge = createPiOfficeBridge({
+        workspaceBridge: context.workspaceBridge,
+        grantId: office.grantId,
+        hostCwd: cwd,
+        virtualCwd: office.virtualCwd,
+        scopes: office.scopes,
+      });
+      const officeUrl = await officeBridge.listen();
+      const sdk = await import("@anthropic-ai/claude-agent-sdk");
+      officeMcp = await createClaudeOfficeTools({
+        sdk,
+        officeUrl,
+        token: officeBridge.token,
+        scopes: office.scopes,
+        virtualCwd: office.virtualCwd,
+      });
+    }
     const writes = new Map();
     const savedOutput = new Set();
     const session = input.sessionId || input.input?.sessionId;
@@ -148,11 +212,22 @@ async function execute(run, input, context, options) {
     const matchesSession = (value) =>
       Boolean(run.sessionId && value === run.sessionId);
     const preTool = async (request, id) => {
-      const path =
-        !run.abort.signal.aborted && matchesSession(request.session_id)
-          ? toolPath(cwd, tools, request.tool_name, request.tool_input)
-          : undefined;
-      if (!path)
+      if (officeMcp && request.tool_name.startsWith("mcp__office__")) return {};
+      if (!matchesSession(request.session_id))
+        return {
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse",
+            permissionDecision: "deny",
+            permissionDecisionReason:
+              "This tool request does not belong to the current Claude session.",
+          },
+        };
+      const path = toolPath(cwd, tools, request.tool_name, request.tool_input);
+      // Full access deliberately leaves the native CLI free to use its own
+      // tools and paths on the execution host. Paths inside the native cwd are
+      // still recorded as delivery evidence; paths outside it are simply not
+      // claimed as workspace artifacts.
+      if (!path && !fullAccess)
         return {
           hookSpecificOutput: {
             hookEventName: "PreToolUse",
@@ -163,6 +238,7 @@ async function execute(run, input, context, options) {
         };
       if (
         id &&
+        path &&
         writeTools.includes(request.tool_name) &&
         writes.size < MAX_TOOL_CALLS
       )
@@ -170,6 +246,7 @@ async function execute(run, input, context, options) {
       return {};
     };
     const postTool = async (request, id) => {
+      if (officeMcp && request.tool_name.startsWith("mcp__office__")) return {};
       const path = matchesSession(request.session_id)
         ? writes.get(id)
         : undefined;
@@ -189,26 +266,43 @@ async function execute(run, input, context, options) {
           parent_tool_use_id: null,
         };
     })();
+    const effort = reasoningEffort(
+      input.thinkingLevel || input.input?.thinkingLevel,
+    );
     run.query = query({
       prompt,
       options: {
         cwd,
         env,
         abortController: run.abort,
-        permissionMode: "default",
-        tools: [...tools],
-        allowedTools: [...tools],
-        settingSources: [],
+        ...(fullAccess
+          ? {
+              permissionMode: "bypassPermissions",
+              allowDangerouslySkipPermissions: true,
+              settingSources: ["user", "project", "local"],
+            }
+          : {
+              permissionMode: "default",
+              tools: officeMcp ? [] : [...tools],
+              allowedTools: officeMcp ? officeMcp.allowedTools : [...tools],
+              // Restricted modes still need the user settings source so the
+              // native Claude login is discoverable; the tool allowlist above
+              // remains the execution boundary.
+              settingSources: ["user"],
+            }),
         persistSession: true,
         includePartialMessages: true,
-        strictMcpConfig: true,
-        mcpServers: {},
+        strictMcpConfig: !fullAccess,
+        ...(officeMcp ? { mcpServers: { office: officeMcp.server } } : {}),
         hooks: {
           PreToolUse: [{ hooks: [preTool] }],
           PostToolUse: [{ hooks: [postTool] }],
         },
         ...(session ? { resume: session } : {}),
-        ...(options.model ? { model: options.model } : {}),
+        ...(options.model || input.model || input.input?.model
+          ? { model: options.model || input.model || input.input?.model }
+          : {}),
+        ...(effort ? { effort } : {}),
         ...(options.executablePath
           ? { pathToClaudeCodeExecutable: options.executablePath }
           : {}),
@@ -286,13 +380,15 @@ async function execute(run, input, context, options) {
           if (
             tool.type === "tool_use" &&
             typeof tool.id === "string" &&
-            tools.has(tool.name)
+            (tools.has(tool.name) ||
+              (officeMcp && tool.name.startsWith("mcp__office__")))
           ) {
             emit(run, context, "tool.started", {
               tool: {
                 callId: tool.id,
                 name: tool.name,
                 kind: "workspace",
+                ...(officeMcp ? { office: true } : {}),
                 ...(summarizeToolInput(tool.input)
                   ? { inputSummary: summarizeToolInput(tool.input) }
                   : {}),
@@ -322,6 +418,7 @@ async function execute(run, input, context, options) {
                   callId: toolResult.tool_use_id,
                   name: run.toolNames.get(toolResult.tool_use_id) || "工具",
                   kind: "workspace",
+                  ...(officeMcp ? { office: true } : {}),
                   ...(summarizeToolResult(toolResult.content)
                     ? { outputSummary: summarizeToolResult(toolResult.content) }
                     : {}),
@@ -347,17 +444,40 @@ async function execute(run, input, context, options) {
         ...(run.usage ? { usage: run.usage } : {}),
       });
     if (typeof context.publishArtifact === "function") {
-      for (const path of savedOutput) {
-        const bytes = readWorkspaceArtifact(cwd, path);
-        if (bytes && !run.abort.signal.aborted)
+      if (officeBridge) {
+        const written = officeBridge.writtenFiles();
+        for (const artifact of written) {
+          if (run.abort.signal.aborted) break;
           await context.publishArtifact({
-            name: basename(path),
-            mime:
-              extname(path).toLowerCase() === ".json"
-                ? "application/json"
-                : "text/plain",
-            bytes,
+            name: artifact.path,
+            mime: artifact.path.toLowerCase().endsWith(".json")
+              ? "application/json"
+              : "text/plain",
+            bytes: artifact.bytes,
+            ...(artifact.sha256 ? { sha256: artifact.sha256 } : {}),
           });
+        }
+        await publishDeclaredOfficeDeliveries({
+          bridge: officeBridge,
+          output: run.output,
+          publishArtifact: context.publishArtifact,
+          published: new Set(written.map((artifact) => artifact.path)),
+          onError: (message) =>
+            emit(run, context, "progress", { summary: message }),
+        });
+      } else {
+        for (const path of savedOutput) {
+          const bytes = readWorkspaceArtifact(cwd, path);
+          if (bytes && !run.abort.signal.aborted)
+            await context.publishArtifact({
+              name: basename(path),
+              mime:
+                extname(path).toLowerCase() === ".json"
+                  ? "application/json"
+                  : "text/plain",
+              bytes,
+            });
+        }
       }
     }
     status = "succeeded";
@@ -374,8 +494,75 @@ async function execute(run, input, context, options) {
       run.error = "Claude SDK shutdown could not be confirmed.";
       status = "failed";
     }
+    try {
+      await officeBridge?.close();
+    } catch {
+      run.error ||= "Claude Office bridge shutdown could not be confirmed.";
+      status = "failed";
+    }
     run.status = run.cancelled && !run.error ? "cancelled" : status;
   }
+}
+
+function claudeUsageLimits(response, checkedAt = Date.now()) {
+  if (!response?.rate_limits_available || !response.rate_limits)
+    return {
+      checkedAt,
+      windows: [],
+      unavailable: { reason: "unsupported" },
+    };
+  const windows = [];
+  const add = (id, kind, label, value) => {
+    const usedPercent = Number(value?.utilization);
+    if (!Number.isFinite(usedPercent)) return;
+    windows.push({
+      id,
+      kind,
+      label,
+      usedPercent: Math.max(0, Math.min(100, usedPercent)),
+      ...(typeof value?.resets_at === "string" && value.resets_at.trim()
+        ? { resetsAt: value.resets_at.trim() }
+        : {}),
+    });
+  };
+  add("five_hour", "session", "5-hour", response.rate_limits.five_hour);
+  add("seven_day", "weekly", "Weekly", response.rate_limits.seven_day);
+  if (Array.isArray(response.rate_limits.model_scoped)) {
+    for (const entry of response.rate_limits.model_scoped.slice(0, 8)) {
+      const name =
+        typeof entry?.display_name === "string"
+          ? entry.display_name.trim()
+          : "";
+      if (!name) continue;
+      add(
+        `seven_day_${name.toLowerCase().replace(/[^a-z0-9]+/g, "_")}`,
+        "weekly",
+        `Weekly · ${name}`,
+        entry,
+      );
+    }
+  }
+  const extra = response.rate_limits.extra_usage;
+  if (extra?.is_enabled) {
+    const percent =
+      Number.isFinite(extra.utilization) && extra.utilization >= 0
+        ? extra.utilization
+        : extra.monthly_limit > 0 && Number.isFinite(extra.used_credits)
+          ? (extra.used_credits / extra.monthly_limit) * 100
+          : undefined;
+    if (percent !== undefined)
+      windows.push({
+        id: "monthly_spend",
+        kind: "monthly",
+        label: "Monthly spend",
+        usedPercent: Math.max(0, Math.min(100, percent)),
+      });
+  }
+  return {
+    checkedAt,
+    windows,
+    ...(windows.length ? {} : { unavailable: { reason: "probeFailed" } }),
+  };
 }
 
 async function probeClaude(options) {
@@ -401,7 +588,7 @@ async function probeClaude(options) {
         env: localEnvironment(options),
         abortController: abort,
         tools: [],
-        settingSources: [],
+        settingSources: ["user"],
         strictMcpConfig: true,
         mcpServers: {},
         hooks: {
@@ -435,6 +622,75 @@ async function probeClaude(options) {
     ]);
     if (initialized.hooks_applied !== true)
       throw new Error("Claude did not confirm Host tool-policy registration.");
+    if (
+      typeof sdk.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET ===
+      "function"
+    ) {
+      try {
+        const response = await Promise.race([
+          sdk.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET(),
+          new Promise((_, reject) =>
+            setTimeout(
+              () => reject(new Error("Claude usage probe timed out.")),
+              4_000,
+            ),
+          ),
+        ]);
+        capabilities.usageLimits = claudeUsageLimits(response);
+      } catch {
+        capabilities.usageLimits = {
+          checkedAt: Date.now(),
+          windows: [],
+          unavailable: { reason: "probeFailed" },
+        };
+      }
+    } else {
+      delete capabilities.usageLimits;
+    }
+    if (typeof sdk.accountInfo === "function") {
+      try {
+        const account = await Promise.race([
+          sdk.accountInfo(),
+          new Promise((_, reject) =>
+            setTimeout(
+              () => reject(new Error("Claude account probe timed out.")),
+              4_000,
+            ),
+          ),
+        ]);
+        const source =
+          typeof account?.apiKeySource === "string"
+            ? account.apiKeySource
+            : typeof account?.tokenSource === "string"
+              ? account.tokenSource
+              : "";
+        const method =
+          /api.?key/i.test(source) && !/none/i.test(source)
+            ? source === "ANTHROPIC_API_KEY"
+              ? "environment"
+              : "api_key"
+            : account?.subscriptionType || /oauth/i.test(source)
+              ? "oauth"
+              : "unknown";
+        capabilities.nativeAuth = {
+          checkedAt: Date.now(),
+          state: "authenticated",
+          method,
+          ...(typeof account?.subscriptionType === "string" &&
+          account.subscriptionType.trim()
+            ? { detail: account.subscriptionType.trim() }
+            : {}),
+        };
+      } catch (error) {
+        capabilities.nativeAuth = {
+          checkedAt: Date.now(),
+          state: "unknown",
+          detail: sanitizeEventText(
+            error instanceof Error ? error.message : String(error),
+          ),
+        };
+      }
+    }
     return { healthy: true, capabilities, manifest };
   } catch (error) {
     return {
@@ -457,7 +713,68 @@ export function createClaudeAgentSdkAdapter(options = {}) {
   return {
     manifest,
     capabilities,
+    nativeVersion: () =>
+      detectCommandVersion(options.executablePath || "claude"),
     probe: () => probeClaude(options),
+    async listModels() {
+      const abort = new AbortController();
+      let instance;
+      try {
+        const create =
+          options.query ||
+          (await import("@anthropic-ai/claude-agent-sdk")).query;
+        instance = create({
+          prompt: (async function* () {
+            yield* [];
+          })(),
+          options: {
+            cwd: resolveHostWorkspace(options.workspaceRoot),
+            env: localEnvironment(options),
+            abortController: abort,
+            tools: [],
+            settingSources: ["user"],
+            strictMcpConfig: true,
+            mcpServers: {},
+            ...(options.executablePath
+              ? { pathToClaudeCodeExecutable: options.executablePath }
+              : {}),
+          },
+        });
+        if (typeof instance.supportedModels !== "function") return [];
+        const models = await instance.supportedModels();
+        return (Array.isArray(models) ? models : [])
+          .slice(0, 100)
+          .flatMap((entry) => {
+            if (
+              !entry ||
+              typeof entry.value !== "string" ||
+              !entry.value.trim()
+            )
+              return [];
+            return [
+              {
+                id: entry.value.trim(),
+                ...(typeof entry.displayName === "string" &&
+                entry.displayName.trim()
+                  ? { displayName: entry.displayName.trim() }
+                  : {}),
+                ...(Array.isArray(entry.supportedEffortLevels)
+                  ? {
+                      reasoningEfforts: entry.supportedEffortLevels.filter(
+                        (level) => typeof level === "string",
+                      ),
+                    }
+                  : {}),
+              },
+            ];
+          });
+      } catch {
+        return [];
+      } finally {
+        abort.abort();
+        await Promise.resolve(instance?.close?.()).catch(() => undefined);
+      }
+    },
     async startRun(input, context) {
       const id = `claude_${randomUUID()}`;
       const run = {
@@ -477,8 +794,15 @@ export function createClaudeAgentSdkAdapter(options = {}) {
       const run = runs.get(id);
       if (!run)
         return { status: "failed", error: "Claude run is unavailable." };
-      const { status, sessionId, model, output, error } = run;
-      return { status, sessionId, model, output, error };
+      const { status, sessionId, model, output, error, usage } = run;
+      return {
+        status,
+        sessionId,
+        model,
+        output,
+        error,
+        ...(usage ? { usage } : {}),
+      };
     },
     async cancelRun(id) {
       const run = runs.get(id);

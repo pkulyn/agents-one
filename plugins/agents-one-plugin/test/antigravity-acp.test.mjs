@@ -27,7 +27,7 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line", (line)
       send({ jsonrpc: "2.0", id: m.id, error: { code: -32000, message: "sign in required" } });
       return;
     }
-    respond(m.id, { sessionId: "agy-fixture-session" });
+    respond(m.id, { sessionId: "agy-fixture-session", configOptions: [{ id: "model", category: "model", options: [{ value: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" }, { value: "claude-sonnet-4-6" }] }] });
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "agy-fixture-session", update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "思考完成" } } } });
     return;
   }
@@ -153,6 +153,14 @@ test("Antigravity surfaces sign-in required errors from the ACP server", async (
   );
   assert.equal(outcome.status, "failed");
   assert.match(outcome.error, /sign in required/);
+});
+
+test("Antigravity lists selectable models from ACP config options", async () => {
+  const { adapter } = fixture();
+  assert.deepEqual(await adapter.listModels(), [
+    { id: "gemini-4-hydrogen", displayName: "Gemini 4 Hydrogen" },
+    { id: "claude-sonnet-4-6" },
+  ]);
 });
 
 test("Antigravity cancels a pending turn through session/cancel", async () => {

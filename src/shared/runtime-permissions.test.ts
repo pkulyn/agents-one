@@ -31,6 +31,28 @@ describe("Runtime permission semantics", () => {
     expect(
       automaticRuntimeTaskMode({ kind: "custom-agent", location: "remote" }),
     ).toBe("safe_write");
+    // A remote capability probe overrides the legacy default instead of
+    // sending a mode the Host will reject at dispatch.
+    expect(
+      automaticRuntimeTaskMode(
+        { kind: "codex", location: "remote", adapterId: "codex-app-server" },
+        false,
+        ["analysis"],
+      ),
+    ).toBe("analysis");
+    expect(
+      automaticRuntimeTaskMode(
+        { kind: "codex", location: "remote", adapterId: "codex-app-server" },
+        false,
+        ["analysis", "safe_write", "full_access"],
+      ),
+    ).toBe("safe_write");
+    expect(
+      automaticRuntimeTaskMode(
+        { kind: "codex", location: "remote", adapterId: "codex-app-server" },
+        false,
+      ),
+    ).toBe("analysis");
   });
 
   // @lat: [[runtime-chat#Permission conflict feedback]]

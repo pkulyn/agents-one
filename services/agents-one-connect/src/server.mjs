@@ -315,7 +315,7 @@ function gatewayPath(path) {
   ) {
     return false;
   }
-  return /^\/(capabilities|commands\/(?:catalog|execute)|runs(?:\/[A-Za-z0-9._:-]+(?:\/events|\/cancel|\/permissions\/[A-Za-z0-9_-]+)?)?|artifacts(?:\/(?:[A-Za-z0-9._:-]|%[A-Fa-f0-9]{2})+)?|workspace-grants(?:\/[A-Za-z0-9._:-]+(?:\/requests|\/results|\/revoke)?)?)$/.test(
+  return /^\/(capabilities|probe|models|commands\/(?:catalog|execute)|runs(?:\/[A-Za-z0-9._:-]+(?:\/events|\/cancel|\/permissions\/[A-Za-z0-9_-]+)?)?|artifacts(?:\/(?:[A-Za-z0-9._:-]|%[A-Fa-f0-9]{2})+)?|workspace-grants(?:\/[A-Za-z0-9._:-]+(?:\/pull|\/requests|\/results(?:\/[A-Za-z0-9._:-]+)?|\/revoke)?)?)$/.test(
     path,
   );
 }
@@ -1060,12 +1060,81 @@ export function createConnectService({
         });
         return;
       }
+      if (req.method === "GET" && url.pathname === "/connect/v1/devices") {
+        const presented = authToken(req);
+        const desktopRecord = desktopTokens.get(presented);
+        if (!desktopRecord) {
+          error(res, 401, "Device authorization failed.", "unauthorized");
+          return;
+        }
+        const scopedRuntime =
+          desktopRecord.scope === "runtime" && desktopRecord.runtimeId
+            ? desktopRecord.runtimeId
+            : undefined;
+        const visible = [...devices.values()]
+          .filter(
+            (device) =>
+              device.deviceId === desktopRecord.deviceId ||
+              device.sessionId === desktopRecord.sessionId,
+          )
+          .slice(0, 64)
+          .map((device) => {
+            const deviceRuntimes = (device.runtimes || []).filter(
+              (runtime) =>
+                !scopedRuntime || runtime.runtimeId === scopedRuntime,
+            );
+            const state =
+              device.state === "revoked"
+                ? "revoked"
+                : device.socket &&
+                    (!scopedRuntime ||
+                      !device.onlineRuntimeIds ||
+                      device.onlineRuntimeIds.has(scopedRuntime))
+                  ? "online"
+                  : "offline";
+            return {
+              deviceId: device.deviceId,
+              state,
+              protocolVersion: PROTOCOL_VERSION,
+              runtimes: deviceRuntimes,
+              ...(device.displayName
+                ? { displayName: String(device.displayName).slice(0, 120) }
+                : {}),
+              ...(typeof device.lastSeenAt === "number"
+                ? { lastSeenAt: device.lastSeenAt }
+                : {}),
+              ...(device.connector?.version
+                ? { connectorVersion: device.connector.version }
+                : {}),
+              ...(device.publicKey
+                ? {
+                    deviceFingerprint: `sha256:${digest(device.publicKey).slice(0, 16)}`,
+                  }
+                : {}),
+              ...(typeof device.createdAt === "number"
+                ? { createdAt: device.createdAt }
+                : {}),
+              ...(typeof device.revokedAt === "number"
+                ? { revokedAt: device.revokedAt }
+                : {}),
+            };
+          });
+        json(res, 200, { devices: visible, checkedAt: now() });
+        return;
+      }
       const revokeMatch = url.pathname.match(
         /^\/connect\/v1\/devices\/([^/]+)\/revoke$/,
       );
       if (req.method === "POST" && revokeMatch) {
         const device = devices.get(decodeURIComponent(revokeMatch[1]));
-        if (!device || authToken(req) !== device.deviceToken) {
+        const presented = authToken(req);
+        const desktopRecord = desktopTokens.get(presented);
+        const authorized =
+          device &&
+          (presented === device.deviceToken ||
+            desktopRecord?.deviceId === device.deviceId ||
+            desktopRecord?.sessionId === device.sessionId);
+        if (!device || !authorized) {
           error(res, 401, "Device authorization failed.", "unauthorized");
           return;
         }

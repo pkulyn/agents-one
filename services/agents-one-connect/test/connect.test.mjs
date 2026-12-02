@@ -309,6 +309,61 @@ test("pairs a device, routes Gateway v1 frames, and revokes the device", async (
   await service.close();
 });
 
+test("lists and revokes a paired device with a desktop token", async () => {
+  const service = createConnectService();
+  const address = await service.listen(0);
+  const base = `http://127.0.0.1:${address.port}`;
+  const requestResponse = await fetch(`${base}/connect/v1/pair/request`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      runtimeId: "hers-device-page",
+      displayName: "Hers",
+      publicKey: Buffer.alloc(32, 7).toString("base64"),
+    }),
+  });
+  const request = await requestResponse.json();
+  const claimResponse = await fetch(`${base}/connect/v1/pair/claim`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      pairingCode: request.pairingCode,
+      runtimeId: request.runtimeId,
+    }),
+  });
+  const claim = await claimResponse.json();
+  assert.equal(claimResponse.status, 200);
+
+  const listResponse = await fetch(`${base}/connect/v1/devices`, {
+    headers: { authorization: `Bearer ${claim.gatewayToken}` },
+  });
+  assert.equal(listResponse.status, 200);
+  const list = await listResponse.json();
+  assert.equal(list.devices.length, 1);
+  assert.equal(list.devices[0].state, "offline");
+  assert.match(list.devices[0].deviceFingerprint, /^sha256:[a-f0-9]{16}$/);
+  assert.ok(
+    list.devices[0].runtimes.some(
+      (runtime) => runtime.runtimeId === "hers-device-page",
+    ),
+  );
+
+  const revokeResponse = await fetch(
+    `${base}/connect/v1/devices/${encodeURIComponent(list.devices[0].deviceId)}/revoke`,
+    {
+      method: "POST",
+      headers: { authorization: `Bearer ${claim.gatewayToken}` },
+      body: "{}",
+    },
+  );
+  assert.equal(revokeResponse.status, 200);
+  const revokedResponse = await fetch(`${base}/connect/v1/devices`, {
+    headers: { authorization: `Bearer ${claim.gatewayToken}` },
+  });
+  assert.equal(revokedResponse.status, 401);
+  await service.close();
+});
+
 test("supports connector-first pairing with a code entered in Agents One", async () => {
   const service = createConnectService();
   const address = await service.listen(0);

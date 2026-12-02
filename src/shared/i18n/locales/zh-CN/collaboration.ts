@@ -190,6 +190,7 @@ export default {
     localDirect: "本地直连",
     runtimeDevice: "智能体所在设备",
     remoteMapping: "远程映射",
+    officeBridge: "Office 工作区（直接读写）",
     evidenceBundle: "只读证据包",
     remoteMappingLabel: "{{role}}远程工作区映射",
     remoteMappingPlaceholder: "远程目录、git: 引用或共享路径",
@@ -219,8 +220,13 @@ export default {
     readSettingsFailed: "无法读取协作任务配置。",
   },
   protocol: {
+    officeBridge: "Office 工作区（直接读写）",
     remoteMapping: "远程映射（{{workspace}}）",
     remoteMappingUnconfigured: "远程映射（未配置）",
+    officeBridgeNeedsProject:
+      "{{role}} 选择了“Office 工作区”，但任务尚未关联办公项目。请选择项目后再启动协作。",
+    officeBridgeUnsupported:
+      "{{role}} 所选的远程智能体尚未确认支持 Office 工作区。请先在 Agents 页检测连接，或改用“只读证据包”。",
     evidenceBundleNeedsProject:
       "{{role}} 选择了“只读证据包”，但任务尚未关联本地项目文件夹。请选择项目后再启动协作。",
     localNeedsDirect: "{{role}} 是本地智能体，请使用“本地直连”读取项目目录。",

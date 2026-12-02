@@ -2,7 +2,45 @@
 
 Runtime conversations reuse the native chat message union so every agent gets the same reasoning, tool, attachment, and media presentation without exposing control-plane noise as conversation content.
 
+Agent answer bubbles fill the message column instead of shrinking to their widest Markdown block, so a short lead-in followed by a code block keeps the same visual width as the user bubble above.
+
 Only the built-in **local** Hermes Runtime may enter the legacy profile-chat renderer. Every remote Runtime, including a Hermes definition carrying an old built-in marker, stays on `RuntimeChat` and dispatches through its registered Gateway v1 runtime ID; it must never be blocked by local model readiness validation.
+
+## Runtime environment identity
+
+Main adds one identity and execution-environment preface to every non-One Runtime task so the same agent cannot receive contradictory descriptions from different renderer surfaces.
+
+[[src/main/runtime-environment-context.ts#runtimeEnvironmentContext]] names the product (for example Pi Agent or Claude Code), the user-facing Runtime name, the execution device (local computer or a paired remote device resolved through the Connect device registry), the project/grant state, the effective permission mode, and a rule to report only runtime-known model facts. It explicitly separates the agent's own device from the Agents One desktop client and forbids reading the client's configuration or credential directories. The renderer's former remote-only environment paragraph and ordinary-task platform rule were removed; the preface is now generated in Main for local and remote Runtime dispatches alike.
+
+One keeps its existing `oneTaskContext` identity. The preface is dispatch-only; it is not written into the visible transcript.
+
+## Runtime question cards
+
+A provider-authored question block becomes the same inline clarification card used by the built-in Hermes path, without adding a blocking Gateway protocol.
+
+[[src/shared/runtime-question.ts#parseRuntimeQuestion]] extracts the last valid `[Agents One 提问]` JSON block, removes every valid block from the visible answer, and leaves malformed blocks untouched. [[src/renderer/src/screens/RuntimeChat/runtimeChatMessageAdapter.ts#attachRuntimeQuestions]] emits one `clarify` row only for the latest unanswered agent reply; answered or historical blocks are stripped without reopening a card. [[src/renderer/src/screens/Chat/ClarifyCard.tsx#ClarifyCard]] accepts an optional `onSubmitAnswer`, so a Runtime choice is sent as the next ordinary user turn while the built-in path keeps `clarify.respond`. The answer therefore appears as a normal user message and survives reload without a new persistence field.
+
+The environment preface teaches every Runtime the exact block shape. One's native clarify event is unchanged.
+
+## Unified agent avatars
+
+Settings, transcript rows, execution traces, conversation history and active-session tabs use one provider-mark resolver instead of separate letter or bot fallbacks.
+
+[[src/renderer/src/components/common/AgentAvatar.tsx#AgentAvatar]] prefers a custom avatar, then the One mark, remote Pi π, bundled vendor marks, the local computer glyph, and finally the profile letter. Message identity carries `agentKind`/`agentLocation` through [[src/renderer/src/screens/Chat/MessageList.tsx#MessageList]]. RuntimeChat overrides persisted name/avatar/colour/kind with the current Runtime catalog at render time, so renaming or changing an avatar updates old turns immediately; a deleted Runtime keeps its stored snapshot. [[src/renderer/src/screens/Layout/SidebarRecentSessions.tsx]] also listens to the canonical `runtimeChanged` event, fixing the case where the settings manager changed an appearance but the history list kept the old image.
+
+The task list renders the provider mark directly on a transparent 24-pixel slot; it no longer paints the stored identity colour as a circular plate or border. The identity-colour picker offers an explicit transparent value as its default and ten unique accent hues (`AGENT_IDENTITY_COLORS`), replacing the older `PROFILE_COLORS.slice(0, 10)` that repeated purple and green. The default-agent menu and its picker use the same provider-mark resolver as the transcript.
+
+## Declared remote deliverables
+
+A remote Runtime that creates a document through a shell or another path the Office bridge does not observe can still produce the same document card as a local Runtime.
+
+The Runtime environment preface asks every task to append a bounded `[交付物]` block with a path, optional SHA-256 and a one-line summary. `plugins/agents-one-plugin/src/adapters/delivery-artifacts.mjs#publishDeclaredOfficeDeliveries` reads each declared path through the Office bridge, verifies a supplied digest, and publishes it as a normal artifact; the Antigravity, Claude, Codex and OpenCode adapters call it after their observed-write artifacts. Existing Pi delivery parsing is unchanged. A failed or checksum-mismatched declaration produces a progress note rather than failing the turn.
+
+## Remote model and reasoning status
+
+Remote Runtime toolbars keep model and reasoning information visible instead of silently omitting the controls.
+
+Antigravity reads the current model from the ACP session's `configOptions` when the CLI does not expose it in the result, so a completed turn reports the model it actually used. Remote Claude and Codex expose their model-advertised reasoning levels as the same switchable thinking control used locally; the selected level is a desktop-owned state carried in the next Gateway run input and mapped by the Host adapter to Claude SDK `effort` or Codex `turn/start.effort`. Antigravity, OpenCode and remote Pi do not expose a verified level catalogue, so they keep the read-only “思考 自动” status. The task-type control uses the explicit labels “任务类型：单智能体” and “任务类型：多智能体协作” in both the button and its menu.
 
 ## Event presentation boundary
 
@@ -12,7 +50,7 @@ OpenCode ACP thought chunks are provider deltas rather than cumulative snapshots
 
 OpenCode is an agent client identity, not the identity of the underlying model. Its ACP prompt receives a fixed product identity constraint; model output is otherwise kept intact. This corrects model defaults that answer identity questions as Claude Code or another client without rewriting ordinary business content.
 
-[[src/renderer/src/screens/RuntimeChat/runtimeChatMessageAdapter.ts#runtimeEventMessages]] keeps reasoning, tool calls, tool results, and cancellation feedback visible. Error and timeout events may still mark a matching tool call as failed, but they do not create standalone system cards; artifact-publication events also do not create notice cards. Workspace Grant creation/absence messages are platform lifecycle state rather than model reasoning, so current and already-persisted copies are filtered from the visible thought rows. Diagnostics and artifact metadata remain available to their other consumers.
+[[src/renderer/src/screens/RuntimeChat/runtimeChatMessageAdapter.ts#runtimeEventMessages]] keeps reasoning, tool calls, tool results, and cancellation feedback visible. Consecutive progress deltas from Pi are coalesced into one reasoning row until a tool event interrupts them, so token-sized thoughts no longer render as dozens of separate “思考” rows. Error and timeout events may still mark a matching tool call as failed, but they do not create standalone system cards; artifact-publication events also do not create notice cards. Workspace Grant creation/absence messages are platform lifecycle state rather than model reasoning, so current and already-persisted copies are filtered from the visible thought rows. Diagnostics and artifact metadata remain available to their other consumers.
 
 OpenCode's ACP tool trace is structured rather than a plain text progress line. The adapter maps `tool_call`/`tool_call_update` to the canonical tool evidence shape, including stable call id, tool name, bounded relative-path arguments, output content, and failure detail. Repeated snapshots are merged by call id in the renderer, which keeps the live and durable transcript to one tool row plus its result row. OpenCode 1.x does not currently advertise a thinking-level option through ACP; the input toolbar consequently shows `思考 自动` as a read-only provider status with an explanatory tooltip, instead of presenting levels that cannot be applied. Pi's verified native thinking picker remains unchanged.
 
@@ -44,6 +82,20 @@ RuntimeChat keeps remote reasoning text and the files that accompanied each user
 
 [[src/renderer/src/screens/RuntimeChat/runtimeChatMessageAdapter.test.ts]] verifies transcript mapping, and [[src/main/runtime-conversation-store.test.ts]] verifies safe metadata persistence and full reasoning-detail round trips.
 
+## Execution location presentation
+
+The composer no longer repeats a read-only execution-path popover; the session tab and the remote device's Settings entry already identify the execution location.
+
+[[src/renderer/src/screens/RuntimeChat/RuntimeExecutionTarget.tsx#RuntimeExecutionTarget]] remains available as a reusable presentation component and its tests cover local, managed Connect and shared-project facts, but RuntimeChat does not mount it in the input toolbar. This keeps the toolbar focused on project, permissions, model, reasoning and task type, and avoids a second copy of the same device/project facts.
+
+## Remote native full access
+
+Full access means the Runtime's own execution host, not the desktop project, and no longer requires an Office Grant.
+
+[[src/main/agent-runtimes.ts#startAgentRuntimeTask]] still requires `fullAccessConfirmed` and rechecks a remote pilot's advertised `permissionModes` before dispatch. Claude runs with `bypassPermissions` and native settings/tools/skills/MCP, Pi starts without the restricted policy extension or tool allowlist, Codex uses the App Server `danger-full-access` sandbox, and the ACP adapters keep their native modes. When a desktop project is linked, the Office bridge is added on top; without one, the agent works inside its native host authority.
+
+The composer shows the modes a probe actually advertises. An older or read-only Host keeps the automatic option mapped to analysis and disables full access with an explanation instead of failing after send. Projectless full access additionally requires the Host's `permissions.nativeFullAccess` capability; an older Host that advertises `full_access` only with a project keeps that restriction and the UI states it. Main rechecks the same capability before dispatch.
+
 ## OpenCode historical trace recovery
 
 A fixed adapter cannot recreate evidence already evicted from an old execution, but a verified native OpenCode session export can supply the original reasoning and tool records for a targeted repair.
@@ -66,7 +118,9 @@ Local Runtime context gauges use current prompt occupancy rather than total bill
 
 Pi contributes `input/cacheRead/cacheWrite`; Claude Code contributes `input_tokens/cache_read_input_tokens/cache_creation_input_tokens`. Output tokens are excluded.
 
-[[src/renderer/src/screens/RuntimeChat/RuntimeChat.tsx]] restores the latest persisted usage when reopening a Runtime conversation. It prefers a provider-reported context window, then asynchronously resolves the selected local Runtime model through the main process; the shared model-family lookup is only the final fallback. The gauge stays hidden while an authoritative lookup is pending instead of briefly displaying a misleading heuristic. Remote Runtime `inputTokens` alone remain insufficient evidence and do not create a guessed occupancy gauge.
+[[src/renderer/src/screens/RuntimeChat/RuntimeChat.tsx]] restores the latest persisted usage when reopening a Runtime conversation. It prefers a provider-reported context window, then asynchronously resolves the selected Runtime model through the main process (local and remote); the shared model-family lookup is the final fallback. A fallback window or an input-token-only occupancy is marked as an estimate in the gauge tooltip instead of being presented as exact provider metadata. Provider-reported `contextUsedTokens`/`contextWindowTokens` always win.
+
+Remote adapters contribute authoritative values where the native host exposes them: OpenCode's ACP usage, Pi's `get_session_stats`, and Claude's `modelUsage.contextWindow` with input+cache occupancy. Codex forwards native turn usage when the App Server reports it. A remote turn that provides only `inputTokens` may still show the same labelled estimate the local CLI path uses, but never a hidden or fabricated exact value.
 
 ## Runtime model context window
 
@@ -106,7 +160,7 @@ The parent conversation appearance never follows whichever child Runtime was mos
 
 The collaboration poll loop merges every observed snapshot into the active run and updates the transcript before terminal completion. This keeps Pi, Claude Code, and Gateway/Hers reasoning and tool events progressive while preserving earlier events when a later provider snapshot is thinner. A reasoning-first or tool-only trace displays the producing Runtime's avatar and name once at the start of that role turn.
 
-Remote execution has two distinct filesystem boundaries. Native tools and paths belong to the Runtime's own device; an Agents One desktop project is reachable only through an explicit Workspace Grant, remote mapping, or evidence bundle. [[src/renderer/src/screens/RuntimeChat/RuntimeChat.tsx#collaborationWorkspacePreflight]] therefore treats a remote role with no attached project as native-runtime work instead of demanding a local folder, while explicit project access retains its existing safety checks.
+Remote execution has three distinct filesystem boundaries. Native tools and paths belong to the Runtime's own device; an Agents One desktop project is reachable only through an explicit Workspace Grant, remote mapping, or evidence bundle. A remote role that advertises Office Workspace support and has an attached project now defaults to `office_bridge`: [[src/renderer/src/screens/RuntimeChat/RuntimeChat.tsx#collaborationWorkspacePreflight]] requires both the project and the probed capability, dispatch passes the Office project (workspace id or authorized path) without an evidence bundle, and the role prompt uses project-relative delivery paths instead of virtualizing the Office path as the Runtime's own. Opening the collaboration configurator from the composer carries that selected project into the dialog and the saved assignment; RuntimeChat also re-persists the resolved binding before dispatch so a later resume keeps the same Office project. Office-side Pi writes are published with their project-relative names, exact Office bytes and SHA-256, so a modifying role can hand off Runtime-verified delivery evidence. A remote role with no attached project remains native-runtime work, while explicit project access retains its existing safety checks.
 
 ## Directed role dialogue
 
@@ -126,7 +180,7 @@ Real artifacts are rendered from execution metadata rather than from publication
 
 Saved assistant replies render verified file references as inline links and delivery cards, with native open, Open With, Save As and path-copy actions; verified images display directly.
 
-[[src/shared/conversation-files.ts#findDocumentReferences]] recognizes document paths in prose, inline code and Markdown links without converting fenced commands. [[src/main/conversation-files.ts#resolveConversationFile]] verifies the exact current-profile reply and regular file before granting a file-scoped action; local paths outside projects need no directory grant. Remote prose never authorizes a same-named local file. Persisted remote artifact ids can restore their downloaded copy after restart through the owning Runtime, with credentials remaining in Main.
+[[src/shared/conversation-files.ts#findDocumentReferences]] recognizes document paths in prose, inline code and Markdown links without converting fenced commands. [[src/main/conversation-files.ts#resolveConversationFile]] verifies the exact current-profile reply and regular file before granting a file-scoped action; local paths outside projects need no directory grant. Remote prose never authorizes a same-named local file. Persisted remote artifact ids can restore their downloaded copy after restart through the owning Runtime, with credentials remaining in Main. Replies saved before remote artifact kinds were normalized use `final`; the resolver and card renderer still accept that legacy kind so those cards remain actionable.
 
 ## Projectless One delivered documents
 
@@ -212,7 +266,7 @@ Version health discovery runs without user loader controls, credentials or nativ
 
 Restricted Pi tasks require a reviewed native CLI version before any task content, attachments or workspace preparation reaches the executor. Unknown versions fail with a fixed diagnostic.
 
-[[src/main/pi-capabilities.ts#verifyPiStrictCapabilities]] resolves and binds the actual command and wrapper entry, queries version in a temporary isolated home/config with minimal OS environment and offline resource-disabled flags, and accepts only reviewed Pi 1.4.0 or 1.5.0. Each task rechecks file identity after metadata and before dispatch without a cached approval. Main checks task cancellation across startup waits so Stop cannot be followed by delayed prompt dispatch. Full access retains its explicit project requirement. Version metadata is compatibility evidence for a trusted user-selected CLI; it cannot sandbox a malicious binary or concurrent same-user filesystem changes.
+[[src/main/pi-capabilities.ts#verifyPiStrictCapabilities]] resolves and binds the actual command and wrapper entry, queries version in a temporary isolated home/config with minimal OS environment and offline resource-disabled flags, and accepts only reviewed Pi 1.4.0 or 1.5.0. Each task rechecks file identity after metadata and before dispatch without a cached approval. Main checks task cancellation across startup waits so Stop cannot be followed by delayed prompt dispatch. Full access retains its explicit project requirement for the local Pi executor; the remote Host adapter does not share this local gate. Version metadata is compatibility evidence for a trusted user-selected CLI; it cannot sandbox a malicious binary or concurrent same-user filesystem changes.
 
 ## Pi restricted task environment
 
@@ -250,7 +304,7 @@ Explicit automatic workspaces cannot overlap Electron user data, any desktop or 
 
 New full-chat, tray and quick-chat conversations default to automatic permission while existing explicit selections and transport-specific authority remain intact.
 
-[[src/shared/runtime-permissions.ts#automaticRuntimeTaskMode]] resolves automatic to safe_write for native and Gateway runtimes, including unscoped OpenCode conversations; browser agents retain their analysis-only capability. The mode reflects executable capability; a browser agent never gains local filesystem tools. Explicit mobile inspection policies and read-only analysis branches retain their enforced authority.
+[[src/shared/runtime-permissions.ts#automaticRuntimeTaskMode]] resolves automatic to safe_write for native runtimes and for remote Gateways that declare `safe_write`. A remote Host whose live probe or cached capability snapshot declares only analysis keeps read-only, and an unprobed remote CLI pilot stays read-only rather than sending a mode the adapter will reject. Legacy remote Gateway records without mode metadata retain their prior automatic behavior, including unscoped OpenCode conversations. Browser agents retain their analysis-only capability. The mode reflects executable capability; a browser agent never gains local filesystem tools. Explicit mobile inspection policies and read-only analysis branches retain their enforced authority.
 
 Mobile desktop-task policies use the same automatic mode at Owner dispatch. [[src/main/mobile-control/execution-coordinator.ts#MobileExecutionCoordinator#checkApproval]] permits a projectless automatic write only for the generated desktop-task policy; legacy project-write approvals stay project-bound. Full access is dispatched only when the current generated policy carries explicit confirmation, including on continued turns.
 
@@ -408,9 +462,9 @@ If a One Run is cancelled while one-time deletion confirmation is pending, a lat
 
 ## No-project full access
 
-A local full-access turn may start without linking a project folder and can operate on an explicit path on its execution host. The implicit working directory does not restrict this host authority.
+A full-access turn may start without linking a project folder and can operate on an explicit path on its execution host. The implicit working directory does not restrict this host authority.
 
-Isolated implementation tasks still require a project, and remote desktop-file access still uses its existing transport.
+For a remote Runtime the execution host is the agent's own device; for a local Runtime it is the user's computer. Isolated implementation tasks still require a project. Remote access to desktop-project files still uses its existing Workspace Grant or Office bridge and is not implied by full access.
 
 ## Native CLI deletion approvals
 
@@ -480,9 +534,9 @@ Model failures are visible in a single live agent bubble while native cleanup or
 
 Completed reasoning and tool records share one optional process row, keeping the final answer and user decisions visible.
 
-[[src/renderer/src/screens/Chat/ExecutionTraceGroup.tsx#ExecutionTraceGroup]] reuses the existing thought and tool controls inside a default-closed group. Counts deduplicate tool call ids. The chevron follows duration with no Expand/Collapse text; localized labels, keyboard activation, theme colors and reduced motion remain supported. [[src/renderer/src/screens/Chat/MessageList.tsx#MessageList]] groups only contiguous process rows with the same runtime and collaboration assignment. Current live traces remain visible, and final replies, system notices, attachments on replies and clarification controls stay outside. Opening a completed group survives subsequent message refreshes under its stable first-event key. Nested process rows disable their inherited content-visibility optimization: the outer row already owns containment, and nested auto containment can stall layout capture after expansion.
+[[src/renderer/src/screens/Chat/ExecutionTraceGroup.tsx#ExecutionTraceGroup]] reuses the existing thought and tool controls inside a default-closed group. Counts deduplicate tool call ids. The chevron follows duration with no Expand/Collapse text; localized labels, keyboard activation, theme colors and reduced motion remain supported. [[src/renderer/src/screens/Chat/MessageList.tsx#MessageList]] groups only contiguous process rows with the same runtime and collaboration assignment. Current live traces remain visible, and final replies, system notices, attachments on replies and clarification controls stay outside. Completed trace details mount only on first expansion so a collapsed transcript does not build hidden tool and reasoning DOM. Once mounted, the details stay mounted when closed so nested expansion state is preserved; opening a completed group also survives message refreshes under its stable first-event key. Nested process rows disable their inherited content-visibility optimization: the outer row already owns containment, and nested auto containment can stall layout capture after expansion.
 
-[[src/renderer/src/screens/Chat/MessageList.test.tsx]] covers completion, ongoing and earlier turns, identity boundaries, external confirmation controls, count deduplication, arrow order and English labels.
+[[src/renderer/src/screens/Chat/MessageList.test.tsx]] covers lazy detail mounting, nested state across close/reopen, completion, ongoing and earlier turns, identity boundaries, external confirmation controls, count deduplication, arrow order and English labels.
 
 ## Explicit task mode
 
@@ -601,6 +655,12 @@ One records its actual SDK user-message boundary before acknowledging input. Oth
 Manual One compaction returns persisted native summary metadata and a post-compaction estimate, preserving observed system and tool overhead. The context gauge uses the saved result until newer model usage arrives.
 
 [[src/main/one-runtime/worker.ts]] checks summary persistence before reporting completion and reports the effective SDK model window for normal tasks as well, avoiding a stale configured-default denominator after model selection. [[src/renderer/src/screens/Chat/ContextGauge.tsx#ContextGauge]] labels projection-based estimates until the next provider response calibrates them. Non-reducing summaries are reported honestly. Platform retry and model-call diagnostics never become model reasoning, including historical events. One has no platform-enforced model-call count; legacy configuration keys remain inert for compatibility.
+
+## Provider usage windows
+
+Provider quota windows are telemetry on the Runtime capability snapshot, never authority or a hidden substitute for a failed request.
+
+`AgentRuntimeUsageLimits` stores checked time, bounded session/weekly/monthly/other windows with used percent and reset time, or an explicit unsupported/probe-failed reason. The Claude Host probe maps SDK `get_usage` five-hour, weekly, model-scoped and extra-usage spend data into that shape; other providers may omit it. [[src/main/agents-one-remote-gateway.ts]] normalizes the Gateway response and [[src/main/agent-runtimes.ts#runtimeCapabilitySnapshotFrom]] preserves it across reloads. [[src/renderer/src/screens/RuntimeChat/RuntimeExecutionTarget.tsx#RuntimeExecutionTarget]] shows the windows in the existing execution-location popover and states when the provider reports none, without inventing percentages.
 
 ## Execution boundary label
 

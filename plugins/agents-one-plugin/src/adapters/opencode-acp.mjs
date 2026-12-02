@@ -10,8 +10,58 @@ import {
   realpathSync,
 } from "node:fs";
 import { createInterface } from "node:readline";
-import { extname, isAbsolute, relative, resolve } from "node:path";
+import { homedir } from "node:os";
+import { fileURLToPath } from "node:url";
+import { extname, isAbsolute, join, relative, resolve } from "node:path";
 import { sanitizeEventText } from "../event-stream.mjs";
+import { detectCommandVersion } from "../native-version.mjs";
+import { createPiOfficeBridge } from "./pi-office-bridge.mjs";
+import { publishDeclaredOfficeDeliveries } from "./delivery-artifacts.mjs";
+import { createOpenCodeOfficeClient } from "./opencode-office-client.mjs";
+
+const OFFICE_MCP_SCRIPT = fileURLToPath(
+  new URL("./opencode-office-mcp.mjs", import.meta.url),
+);
+
+function officeOpenCodeConfig(officeUrl, token, virtualCwd) {
+  let base = {};
+  try {
+    const parsed = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || "{}");
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
+      base = parsed;
+  } catch {
+    base = {};
+  }
+  return JSON.stringify({
+    ...base,
+    mcp: {
+      ...(base.mcp && typeof base.mcp === "object" ? base.mcp : {}),
+      office: {
+        type: "local",
+        enabled: true,
+        command: [process.execPath, OFFICE_MCP_SCRIPT],
+        environment: {
+          AGENTS_ONE_OFFICE_BRIDGE_URL: officeUrl,
+          AGENTS_ONE_OFFICE_BRIDGE_TOKEN: token,
+          AGENTS_ONE_OFFICE_VIRTUAL_CWD: virtualCwd,
+        },
+      },
+    },
+    tools: {
+      ...(base.tools && typeof base.tools === "object" ? base.tools : {}),
+      bash: false,
+      edit: false,
+      write: false,
+      read: false,
+      grep: false,
+      glob: false,
+      list: false,
+      patch: false,
+      multiedit: false,
+      task: false,
+    },
+  });
+}
 
 const MAX_OUTPUT = 512 * 1024;
 const MAX_RPC_TIMEOUT_MS = 30_000;
@@ -94,6 +144,32 @@ export function model(value) {
   return id || provider
     ? { ...(id ? { id } : {}), ...(provider ? { provider } : {}) }
     : undefined;
+}
+
+/**
+ * Read the model the ACP agent reports after applying a config option. The
+ * requested value is only a fallback; the native response is authoritative.
+ */
+export function configuredModel(response, fallback) {
+  const candidates = [];
+  if (Array.isArray(response?.configOptions))
+    candidates.push(...response.configOptions);
+  if (response?.configOption) candidates.push(response.configOption);
+  if (Array.isArray(response?.configOptions?.configOptions))
+    candidates.push(...response.configOptions.configOptions);
+  const selected = candidates.find(
+    (item) =>
+      item &&
+      typeof item === "object" &&
+      (item.id === "model" || item.category === "model"),
+  );
+  return (
+    model(selected?.currentValue) ||
+    model(response?.currentValue) ||
+    model(response?.value) ||
+    model(response?.model) ||
+    fallback
+  );
 }
 
 export function usage(value) {
@@ -191,6 +267,159 @@ function childEnvironment(options) {
   return result;
 }
 
+function openCodeGoApiKey() {
+  const inline = process.env.OPENCODE_AUTH_CONTENT;
+  if (typeof inline === "string" && inline.trim()) {
+    try {
+      const parsed = JSON.parse(inline);
+      const entry = parsed?.["opencode-go"];
+      if (typeof entry?.key === "string" && entry.key.trim())
+        return entry.key.trim();
+    } catch {
+      /* fall through to the on-disk credential file */
+    }
+  }
+  const home = homedir();
+  const dataHome = process.env.XDG_DATA_HOME || join(home, ".local", "share");
+  const candidates = [
+    join(dataHome, "opencode", "auth.json"),
+    process.env.APPDATA
+      ? join(process.env.APPDATA, "opencode", "auth.json")
+      : undefined,
+    process.env.LOCALAPPDATA
+      ? join(process.env.LOCALAPPDATA, "opencode", "auth.json")
+      : undefined,
+  ].filter(Boolean);
+  for (const file of candidates) {
+    if (!existsSync(file)) continue;
+    try {
+      const parsed = JSON.parse(readFileSync(file, "utf8"));
+      const entry = parsed?.["opencode-go"];
+      if (typeof entry?.key === "string" && entry.key.trim())
+        return entry.key.trim();
+    } catch {
+      /* try the next credential location */
+    }
+  }
+  return typeof process.env.OPENCODE_API_KEY === "string" &&
+    process.env.OPENCODE_API_KEY.trim()
+    ? process.env.OPENCODE_API_KEY.trim()
+    : undefined;
+}
+
+function openCodeHasCredentials() {
+  const parse = (value) => {
+    try {
+      const parsed = JSON.parse(value);
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? parsed
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const inline = process.env.OPENCODE_AUTH_CONTENT;
+  if (typeof inline === "string" && inline.trim()) {
+    const parsed = parse(inline);
+    if (parsed && Object.keys(parsed).length) return true;
+  }
+  const home = homedir();
+  const dataHome = process.env.XDG_DATA_HOME || join(home, ".local", "share");
+  const candidates = [
+    join(dataHome, "opencode", "auth.json"),
+    process.env.APPDATA
+      ? join(process.env.APPDATA, "opencode", "auth.json")
+      : undefined,
+    process.env.LOCALAPPDATA
+      ? join(process.env.LOCALAPPDATA, "opencode", "auth.json")
+      : undefined,
+  ].filter(Boolean);
+  for (const file of candidates) {
+    if (!existsSync(file)) continue;
+    try {
+      const parsed = parse(readFileSync(file, "utf8"));
+      if (parsed && Object.keys(parsed).length) return true;
+    } catch {
+      /* try the next credential location */
+    }
+  }
+  return [
+    "OPENCODE_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "GEMINI_API_KEY",
+  ].some(
+    (key) =>
+      typeof process.env[key] === "string" && Boolean(process.env[key].trim()),
+  );
+}
+
+async function openCodeUsageLimits(checkedAt = Date.now()) {
+  const apiKey = openCodeGoApiKey();
+  if (!apiKey)
+    return { checkedAt, windows: [], unavailable: { reason: "unsupported" } };
+  try {
+    const response = await fetch("https://opencode.ai/zen/go/v1/usage", {
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        Accept: "application/json",
+      },
+      signal: AbortSignal.timeout(4_000),
+    });
+    if (response.status === 401 || response.status === 403)
+      return { checkedAt, windows: [], unavailable: { reason: "unsupported" } };
+    if (!response.ok)
+      return {
+        checkedAt,
+        windows: [],
+        unavailable: {
+          reason: "probeFailed",
+          message: `OpenCode usage request failed (HTTP ${response.status}).`,
+        },
+      };
+    const body = await response.json();
+    const usage = body?.usage;
+    const add = (id, kind, label, duration, value) => {
+      const percent = Number(value?.percent);
+      if (!Number.isFinite(percent)) return;
+      const resetsAt =
+        typeof value?.resetsAt === "string" && value.resetsAt.trim()
+          ? value.resetsAt.trim()
+          : undefined;
+      windows.push({
+        id,
+        kind,
+        label,
+        usedPercent: Math.max(0, Math.min(100, percent)),
+        ...(resetsAt ? { resetsAt } : {}),
+        ...(duration ? { windowDurationMins: duration } : {}),
+      });
+    };
+    const windows = [];
+    add("go_rolling", "session", "Go · Session", 5 * 60, usage?.rolling);
+    add("go_weekly", "weekly", "Go · Weekly", 7 * 24 * 60, usage?.weekly);
+    add("go_monthly", "monthly", "Go · Monthly", undefined, usage?.monthly);
+    return windows.length
+      ? { checkedAt, windows }
+      : {
+          checkedAt,
+          windows: [],
+          unavailable: { reason: "probeFailed" },
+        };
+  } catch (cause) {
+    return {
+      checkedAt,
+      windows: [],
+      unavailable: {
+        reason: "probeFailed",
+        message: sanitizeEventText(
+          cause instanceof Error ? cause.message : String(cause),
+        ),
+      },
+    };
+  }
+}
+
 function snapshot(root, maxFiles = MAX_WORKSPACE_FILES) {
   if (!root) return new Map();
   const entries = new Map();
@@ -241,11 +470,21 @@ function changedFiles(before, root, maxFiles = MAX_WORKSPACE_FILES) {
 export class AcpClient {
   constructor(
     child,
-    { onUpdate, mode, onPermissionDenied, authorizeTool, onNonJsonLine },
+    {
+      onUpdate,
+      mode,
+      onPermissionDenied,
+      authorizeTool,
+      onNonJsonLine,
+      office,
+      mcpServers = [],
+    },
   ) {
     this.onPermissionDenied = onPermissionDenied;
     this.onNonJsonLine = onNonJsonLine;
     this.child = child;
+    this.mcpServers = Array.isArray(mcpServers) ? mcpServers : [];
+    this.office = office;
     this.shutdown = createChildShutdown(child);
     this.onUpdate = onUpdate;
     this.mode = mode;
@@ -307,7 +546,84 @@ export class AcpClient {
       return;
     }
     if (message.id !== undefined && typeof message.method === "string") {
-      void this.permission(message.id, message.method, record(message.params));
+      if (message.method === "session/request_permission")
+        void this.permission(
+          message.id,
+          message.method,
+          record(message.params),
+        );
+      else
+        void this.clientRequest(
+          message.id,
+          message.method,
+          record(message.params),
+        );
+    }
+  }
+
+  async clientRequest(id, method, params) {
+    if (!this.office) {
+      this.send({
+        jsonrpc: "2.0",
+        id,
+        error: {
+          code: -32601,
+          message: "Agents One Host 未启用此 ACP 客户端请求。",
+        },
+      });
+      return;
+    }
+    if (!this.sessionId || params.sessionId !== this.sessionId) {
+      this.send({
+        jsonrpc: "2.0",
+        id,
+        error: {
+          code: -32000,
+          message: "ACP client request is not bound to the current session.",
+        },
+      });
+      return;
+    }
+    try {
+      let result;
+      switch (method) {
+        case "fs/read_text_file":
+          result = await this.office.readTextFile(params);
+          break;
+        case "fs/write_text_file":
+          result = await this.office.writeTextFile(params);
+          break;
+        case "terminal/create":
+          result = await this.office.createTerminal(params);
+          break;
+        case "terminal/output":
+          result = await this.office.terminalOutput(params);
+          break;
+        case "terminal/wait_for_exit":
+          result = await this.office.waitForTerminalExit(params);
+          break;
+        case "terminal/kill":
+          result = await this.office.killTerminal(params);
+          break;
+        case "terminal/release":
+          result = await this.office.releaseTerminal(params);
+          break;
+        default:
+          throw new Error(`ACP client method is not supported: ${method}`);
+      }
+      this.send({ jsonrpc: "2.0", id, result: result || {} });
+    } catch (cause) {
+      this.send({
+        jsonrpc: "2.0",
+        id,
+        error: {
+          code: -32000,
+          message:
+            cause instanceof Error
+              ? cause.message
+              : "ACP client request failed.",
+        },
+      });
     }
   }
 
@@ -436,8 +752,11 @@ export class AcpClient {
       protocolVersion: 1,
       clientInfo: { name: "Agents One Remote CLI Host", version: "0.1.0" },
       clientCapabilities: {
-        fs: { readTextFile: false, writeTextFile: false },
-        terminal: false,
+        fs: {
+          readTextFile: Boolean(this.office?.readTextFile),
+          writeTextFile: Boolean(this.office?.writeTextFile),
+        },
+        terminal: Boolean(this.office?.createTerminal),
       },
     });
     return record(result);
@@ -462,8 +781,8 @@ export class AcpClient {
           ? "session/load"
           : "session/new";
     const params = requestedSessionId
-      ? { sessionId: requestedSessionId, cwd, mcpServers: [] }
-      : { cwd, mcpServers: [] };
+      ? { sessionId: requestedSessionId, cwd, mcpServers: this.mcpServers }
+      : { cwd, mcpServers: this.mcpServers };
     this.replayingHistory = method === "session/load";
     let result;
     try {
@@ -573,7 +892,8 @@ function executableConfig(options) {
       : ["acp"];
   const has = (name) =>
     args.includes(name) || args.some((item) => item.startsWith(`${name}=`));
-  if (options.model && !has("--model")) args.push("--model", options.model);
+  // The ACP subcommand selects models through session/set_config_option.
+  // Passing --model here makes OpenCode exit before the ACP handshake.
   if (options.agent && !has("--agent")) args.push("--agent", options.agent);
   return { command, args };
 }
@@ -610,6 +930,9 @@ async function publishChangedArtifacts(
 
 async function executeRun(run, input, context, options) {
   let terminalStatus;
+  let officeBridge;
+  let officeClient;
+  let officeConfig;
   const mode =
     input.execution?.permissionMode ||
     input.input?.permissionMode ||
@@ -639,6 +962,33 @@ async function executeRun(run, input, context, options) {
   let cwd;
   try {
     cwd = workspacePath(options.workspaceRoot, requestedWorkspace);
+    const office = input.officeWorkspace || input.input?.officeWorkspace;
+    if (office) {
+      if (
+        typeof office.grantId !== "string" ||
+        !Array.isArray(office.scopes) ||
+        !context.workspaceBridge
+      )
+        throw new Error("OpenCode Office bridge requires a valid Grant.");
+      officeBridge = createPiOfficeBridge({
+        workspaceBridge: context.workspaceBridge,
+        grantId: office.grantId,
+        hostCwd: cwd,
+        virtualCwd: office.virtualCwd,
+        scopes: office.scopes,
+      });
+      const officeUrl = await officeBridge.listen();
+      officeClient = createOpenCodeOfficeClient({
+        bridgeUrl: officeUrl,
+        token: officeBridge.token,
+        virtualCwd: office.virtualCwd,
+      });
+      officeConfig = officeOpenCodeConfig(
+        officeUrl,
+        officeBridge.token,
+        office.virtualCwd,
+      );
+    }
     const invocation = executableConfig({
       ...options,
       model: options.model || input.model || input.input?.model,
@@ -647,6 +997,7 @@ async function executeRun(run, input, context, options) {
       cwd,
       env: {
         ...childEnvironment(options),
+        ...(officeConfig ? { OPENCODE_CONFIG_CONTENT: officeConfig } : {}),
         OPENCODE_PERMISSION: JSON.stringify({
           "*": mode === "full_access" ? "allow" : "ask",
           edit: mode === "full_access" ? "allow" : "ask",
@@ -659,6 +1010,7 @@ async function executeRun(run, input, context, options) {
     });
     run.client = new AcpClient(child, {
       mode,
+      ...(officeClient ? { office: officeClient } : {}),
       authorizeTool: context.authorizeTool,
       onPermissionDenied: (reason) => {
         run.permissionDenied = reason;
@@ -690,6 +1042,7 @@ async function executeRun(run, input, context, options) {
           });
         const tool = toolEvent(update);
         if (tool) {
+          if (officeClient) tool.data.tool.office = true;
           const callId = tool.data?.tool?.callId;
           const previous = callId ? run.toolStates.get(callId) : undefined;
           if (!callId || previous !== tool.type) {
@@ -709,6 +1062,15 @@ async function executeRun(run, input, context, options) {
       input.sessionId || input.input?.sessionId,
     );
     run.sessionId = session.sessionId;
+    const requestedModel = input.model || input.input?.model;
+    if (requestedModel) {
+      const updated = await run.client.request("session/set_config_option", {
+        sessionId: session.sessionId,
+        configId: "model",
+        value: requestedModel,
+      });
+      run.model = configuredModel(updated, model(requestedModel));
+    }
     run.model =
       run.model || modelFromInit(session.init) || model(session.result.model);
     const result = record(
@@ -730,14 +1092,38 @@ async function executeRun(run, input, context, options) {
         ...(run.usage ? { usage: run.usage } : {}),
       });
     await run.client.close();
-    await publishChangedArtifacts(
-      cwd,
-      before,
-      context,
-      run,
-      maxWorkspaceFiles,
-      maxArtifactBytes,
-    );
+    if (officeBridge) {
+      const written = officeBridge.writtenFiles();
+      for (const artifact of written) {
+        if (!run.cancelRequested)
+          await context.publishArtifact?.({
+            name: artifact.path,
+            mime:
+              extname(artifact.path).toLowerCase() === ".json"
+                ? "application/json"
+                : "text/plain",
+            bytes: artifact.bytes,
+            ...(artifact.sha256 ? { sha256: artifact.sha256 } : {}),
+          });
+      }
+      await publishDeclaredOfficeDeliveries({
+        bridge: officeBridge,
+        output: run.output,
+        publishArtifact: context.publishArtifact,
+        published: new Set(written.map((artifact) => artifact.path)),
+        onError: (message) =>
+          emit(context, run, "progress", { summary: message }),
+      });
+    } else {
+      await publishChangedArtifacts(
+        cwd,
+        before,
+        context,
+        run,
+        maxWorkspaceFiles,
+        maxArtifactBytes,
+      );
+    }
     if (!run.cancelRequested && run.permissionDenied)
       run.error = run.permissionDenied;
     terminalStatus = run.cancelRequested
@@ -756,6 +1142,12 @@ async function executeRun(run, input, context, options) {
       await run.client?.close();
     } catch {
       run.error = "OpenCode ACP process shutdown was not confirmed.";
+      terminalStatus = "failed";
+    }
+    try {
+      await officeBridge?.close();
+    } catch {
+      run.error ||= "OpenCode Office bridge shutdown was not confirmed.";
       terminalStatus = "failed";
     }
     run.status = terminalStatus;
@@ -779,6 +1171,8 @@ export function createOpenCodeAcpAdapter(options = {}) {
     },
     sessions: { create: true, resume: true },
     artifacts: { publish: true },
+    officeWorkspace: true,
+    modelSelection: true,
   };
   const manifest = {
     adapterId: "opencode-acp",
@@ -790,6 +1184,13 @@ export function createOpenCodeAcpAdapter(options = {}) {
   return {
     manifest,
     capabilities,
+    nativeVersion: () =>
+      detectCommandVersion(
+        typeof options.executablePath === "string" &&
+          options.executablePath.trim()
+          ? options.executablePath.trim()
+          : "opencode",
+      ),
     async startRun(input, context) {
       const vendorRunId = `opencode_${randomUUID()}`;
       const run = {
@@ -824,6 +1225,57 @@ export function createOpenCodeAcpAdapter(options = {}) {
       await run.client?.close().catch(() => undefined);
       await run.completion;
       return true;
+    },
+    async listModels() {
+      let client;
+      try {
+        const invocation = executableConfig(options);
+        const cwd = workspacePath(options.workspaceRoot, undefined, "analysis");
+        const child = spawn(invocation.command, invocation.args, {
+          cwd,
+          env: childEnvironment(options),
+          shell: false,
+          stdio: ["pipe", "pipe", "pipe"],
+        });
+        client = new AcpClient(child, {
+          mode: "analysis",
+          onUpdate: () => undefined,
+        });
+        const session = await client.newSession(cwd);
+        const configOptions = Array.isArray(session.result?.configOptions)
+          ? session.result.configOptions
+          : Array.isArray(session.init?.configOptions)
+            ? session.init.configOptions
+            : [];
+        const modelOption = configOptions.find(
+          (item) =>
+            item &&
+            typeof item === "object" &&
+            (item.id === "model" || item.category === "model"),
+        );
+        return Array.isArray(modelOption?.options)
+          ? modelOption.options.slice(0, 100).flatMap((item) => {
+              if (!item || typeof item.value !== "string" || !item.value.trim())
+                return [];
+              const label =
+                typeof item.name === "string" && item.name.trim()
+                  ? item.name.trim()
+                  : typeof item.label === "string" && item.label.trim()
+                    ? item.label.trim()
+                    : undefined;
+              return [
+                {
+                  id: item.value.trim(),
+                  ...(label ? { displayName: label } : {}),
+                },
+              ];
+            })
+          : [];
+      } catch {
+        return [];
+      } finally {
+        await client?.close().catch(() => undefined);
+      }
     },
     async probe() {
       const invocation = executableConfig(options);
@@ -865,6 +1317,17 @@ export function createOpenCodeAcpAdapter(options = {}) {
             ) ||
             record(init.agentCapabilities).loadSession === true,
         };
+        const hasCredentials = openCodeHasCredentials();
+        capabilities.nativeAuth = {
+          checkedAt: Date.now(),
+          state: hasCredentials ? "authenticated" : "unauthenticated",
+          method: hasCredentials
+            ? openCodeGoApiKey()
+              ? "api_key"
+              : "unknown"
+            : "none",
+        };
+        capabilities.usageLimits = await openCodeUsageLimits(Date.now());
         return {
           healthy: true,
           capabilities,

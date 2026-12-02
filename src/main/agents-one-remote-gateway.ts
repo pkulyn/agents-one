@@ -5,6 +5,10 @@ import type {
   AgentRuntimeRun,
 } from "../shared/agent-runtimes";
 import { NO_AGENT_RUNTIME_CAPABILITIES } from "../shared/agent-runtimes";
+import {
+  normalizeAgentRuntimeNativeAuth,
+  normalizeAgentRuntimeUsageLimits,
+} from "../shared/agent-runtimes";
 import type {
   RuntimeCommandDescriptor,
   RuntimeCompactionMetadata,
@@ -13,7 +17,6 @@ import type {
   RuntimeModelOption,
 } from "../shared/runtime-commands";
 import { redactSensitiveText } from "../shared/redaction";
-import { AGENTS_ONE_CONNECT_PROTOCOL_VERSION } from "../shared/agents-one-connect";
 import {
   AGENT_EVENT_STREAM_V1,
   parseAgentEventStreamEvents,
@@ -25,7 +28,7 @@ import {
   type AgentEventStreamUsage,
 } from "../shared/agent-event-stream";
 import { createHash } from "node:crypto";
-import WebSocket from "ws";
+import { requestConnectTunnelJson } from "./connect-tunnel-client";
 
 const MAX_GATEWAY_JSON_RESPONSE_BYTES = 4 * 1024 * 1024;
 const MAX_GATEWAY_COMMAND_RESULT_TEXT_LENGTH = 4_000;
@@ -53,6 +56,8 @@ export interface AgentsOneRemoteGatewayProbe {
   message?: string;
   gatewayProtocolVersion?: string;
   hostVersion?: string;
+  /** Version reported by the selected provider, not the Host plugin. */
+  nativeVersion?: string;
 }
 
 export interface AgentsOneRemoteGatewayRunInput {
@@ -65,10 +70,19 @@ export interface AgentsOneRemoteGatewayRunInput {
   text: string;
   /** Optional session/request model override forwarded to the remote adapter. */
   model?: string;
+  /** Native reasoning effort selected for this run, forwarded when the Host
+   * adapter advertises matching levels. */
+  thinkingLevel?: string;
   /** Stable desktop run identity used when a transient network retry repeats POST /runs. */
   idempotencyKey?: string;
   artifactIds?: string[];
   workspaceRef?: string;
+  /** Office Workspace Grant metadata for a grant-bound adapter (Pi first). */
+  officeWorkspace?: {
+    grantId: string;
+    scopes: string[];
+    virtualCwd?: string;
+  };
   timeoutSeconds: number;
   permission: "read" | "write";
   permissionMode?: "analysis" | "safe_write" | "full_access" | "implementation";
@@ -214,15 +228,6 @@ async function requestJson(
   return { ok: response.ok, status: response.status, body };
 }
 
-const connectRequestQueue = new Map<string, Promise<void>>();
-
-/**
- * Gateway v1 over the managed Connect WebSocket tunnel. A short-lived
- * desktop socket per request keeps the first implementation stateless while
- * preserving the existing Gateway v1 request/response contract. Streaming
- * events are forwarded by the service and may be added to the pending run
- * layer later; the response body remains identical to direct HTTP Gateway v1.
- */
 async function requestConnectJson(
   config: AgentsOneRemoteGatewayConfig,
   path: string,
@@ -235,146 +240,105 @@ async function requestConnectJson(
     throw new Error("Agents One Connect requires a Gateway token.");
   }
   assertAgentsOneRemoteGatewayEndpoint(connect.endpoint);
-  const base = new URL(connect.endpoint);
-  const wsProtocol = base.protocol === "https:" ? "wss:" : "ws:";
-  const wsUrl = `${wsProtocol}//${base.host}/connect/v1/tunnel`;
-  const timeoutMs = Math.max(1_000, config.timeoutMs || 10_000);
-  const queueKey = JSON.stringify([wsUrl, connect.runtimeId]);
-  const previous = connectRequestQueue.get(queueKey) ?? Promise.resolve();
-  const response = previous.then(() =>
-    requestConnectSocket(
-      wsUrl,
-      connect.runtimeId,
+  return requestConnectTunnelJson(
+    {
+      endpoint: connect.endpoint,
+      runtimeId: connect.runtimeId,
       gatewayToken,
-      timeoutMs,
-      path,
-      init,
-    ),
+      timeoutMs: Math.max(1_000, config.timeoutMs || 10_000),
+    },
+    path,
+    init,
   );
-  const tail = response.then(
-    () => undefined,
-    () => undefined,
-  );
-  connectRequestQueue.set(queueKey, tail);
-  try {
-    return await response;
-  } finally {
-    if (connectRequestQueue.get(queueKey) === tail)
-      connectRequestQueue.delete(queueKey);
-  }
 }
 
-function requestConnectSocket(
-  wsUrl: string,
-  runtimeId: string,
-  gatewayToken: string,
-  timeoutMs: number,
-  path: string,
-  init?: { method?: "POST"; body?: unknown },
-): Promise<{ ok: boolean; status: number; body: unknown }> {
-  const requestId = `desktop-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  return new Promise((resolve, reject) => {
-    const socket = new WebSocket(wsUrl);
-    let settled = false;
-    let ready = false;
-    const timer = setTimeout(() => {
-      finishReject(new Error("Agents One Connect tunnel timed out."));
-      socket.close();
-    }, timeoutMs);
-    const finishResolve = (value: {
-      ok: boolean;
-      status: number;
-      body: unknown;
-    }): void => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve(value);
-      socket.close();
-    };
-    const finishReject = (error: Error): void => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      reject(error);
-      socket.close();
-    };
-    socket.on("error", (error) =>
-      finishReject(error instanceof Error ? error : new Error(String(error))),
-    );
-    socket.on("close", (code) => {
-      if (settled) return;
-      // Connect uses 4001 for rejected or revoked tunnel authorization.
-      finishReject(
-        new Error(
-          code === 4001
-            ? "此 Runtime 的 Connect 授权无效或已撤销（connect_authorization_failed）。"
-            : "Agents One Connect tunnel closed.",
-        ),
-      );
-    });
-    socket.on("message", (raw) => {
-      try {
-        const frame = JSON.parse(raw.toString()) as Record<string, unknown>;
-        if (frame.type === "hello_ack") {
-          if (ready) return;
-          const handshakeError = object(frame.error);
-          const handshakeCode = string(handshakeError?.code);
-          if (frame.state === "incompatible" || frame.state === "disabled") {
-            const error = new Error(
-              string(handshakeError?.message) ||
-                (frame.state === "disabled"
-                  ? "远程 Runtime 已停用。"
-                  : "Agents One Connect 协议版本不兼容。"),
-            );
-            Object.assign(error, {
-              code:
-                handshakeCode ||
-                (frame.state === "disabled"
-                  ? "runtime_disabled"
-                  : "incompatible_version"),
-            });
-            finishReject(error);
-            return;
-          }
-          ready = true;
-          socket.send(
-            JSON.stringify({
-              type: "request",
-              requestId,
-              method: init?.method || "GET",
-              path,
-              ...(init?.body === undefined ? {} : { body: init.body }),
-            }),
-          );
-          return;
-        }
-        if (frame.type === "response" && frame.requestId === requestId) {
-          finishResolve({
-            ok:
-              frame.status === 200 ||
-              frame.status === 201 ||
-              frame.status === 202,
-            status: typeof frame.status === "number" ? frame.status : 500,
-            body: frame.body,
-          });
-        }
-      } catch (error) {
-        finishReject(error instanceof Error ? error : new Error(String(error)));
-      }
-    });
-    socket.on("open", () => {
-      socket.send(
-        JSON.stringify({
-          type: "hello",
-          role: "desktop",
-          protocolVersion: AGENTS_ONE_CONNECT_PROTOCOL_VERSION,
-          runtimeId,
-          gatewayToken,
-        }),
-      );
-    });
+export async function registerAgentsOneOfficeWorkspaceGrant(
+  config: AgentsOneRemoteGatewayConfig,
+  input: unknown,
+  auth?: AgentsOneRemoteGatewayAuth,
+): Promise<unknown> {
+  const response = await requestJson(config, "/workspace-grants", auth, {
+    method: "POST",
+    body: input,
   });
+  if (!response.ok)
+    throw new Error(
+      `Workspace Grant registration failed (HTTP ${response.status}).`,
+    );
+  return response.body;
+}
+
+export async function pullAgentsOneOfficeWorkspaceRequest(
+  config: AgentsOneRemoteGatewayConfig,
+  grantId: string,
+  auth?: AgentsOneRemoteGatewayAuth,
+): Promise<{ status: number; body: unknown }> {
+  if (!grantId.trim()) throw new Error("Workspace Grant id is required.");
+  const response = await requestJson(
+    config,
+    `/workspace-grants/${encodeURIComponent(grantId)}/pull`,
+    auth,
+    { method: "POST" },
+  );
+  if (!response.ok && response.status !== 202)
+    throw new Error(`Workspace pull failed (HTTP ${response.status}).`);
+  return { status: response.status, body: response.body };
+}
+
+export async function submitAgentsOneOfficeWorkspaceResult(
+  config: AgentsOneRemoteGatewayConfig,
+  grantId: string,
+  result: unknown,
+  auth?: AgentsOneRemoteGatewayAuth,
+): Promise<unknown> {
+  if (!grantId.trim()) throw new Error("Workspace Grant id is required.");
+  const response = await requestJson(
+    config,
+    `/workspace-grants/${encodeURIComponent(grantId)}/results`,
+    auth,
+    { method: "POST", body: { result } },
+  );
+  if (!response.ok)
+    throw new Error(`Workspace result failed (HTTP ${response.status}).`);
+  return response.body;
+}
+
+export async function getAgentsOneOfficeWorkspaceResult(
+  config: AgentsOneRemoteGatewayConfig,
+  grantId: string,
+  requestId: string,
+  auth?: AgentsOneRemoteGatewayAuth,
+): Promise<unknown | null> {
+  if (!grantId.trim() || !requestId.trim())
+    throw new Error("Workspace Grant and request ids are required.");
+  const response = await requestJson(
+    config,
+    `/workspace-grants/${encodeURIComponent(grantId)}/results/${encodeURIComponent(requestId)}`,
+    auth,
+  );
+  if (response.status === 404) return null;
+  if (!response.ok)
+    throw new Error(
+      `Workspace result lookup failed (HTTP ${response.status}).`,
+    );
+  return response.body;
+}
+
+export async function revokeAgentsOneOfficeWorkspaceGrant(
+  config: AgentsOneRemoteGatewayConfig,
+  grantId: string,
+  auth?: AgentsOneRemoteGatewayAuth,
+): Promise<unknown> {
+  if (!grantId.trim()) throw new Error("Workspace Grant id is required.");
+  const response = await requestJson(
+    config,
+    `/workspace-grants/${encodeURIComponent(grantId)}/revoke`,
+    auth,
+    { method: "POST" },
+  );
+  if (!response.ok)
+    throw new Error(`Workspace revoke failed (HTTP ${response.status}).`);
+  return response.body;
 }
 
 function object(value: unknown): Record<string, unknown> | null {
@@ -410,6 +374,10 @@ function gatewayCommandModels(value: unknown): RuntimeModelOption[] {
       seen.add(id);
       const displayName = safeGatewayCommandText(model?.displayName, 256);
       const provider = safeGatewayCommandText(model?.provider, 128);
+      const defaultReasoningEffort = safeGatewayCommandText(
+        model?.defaultReasoningEffort,
+        64,
+      );
       const efforts = Array.isArray(model?.reasoningEfforts)
         ? model.reasoningEfforts
             .flatMap((item) => safeGatewayCommandText(item, 64) ?? [])
@@ -421,6 +389,7 @@ function gatewayCommandModels(value: unknown): RuntimeModelOption[] {
           ...(provider ? { provider } : {}),
           ...(displayName ? { displayName } : {}),
           ...(efforts?.length ? { reasoningEfforts: efforts } : {}),
+          ...(defaultReasoningEffort ? { defaultReasoningEffort } : {}),
           ...(model?.isDefault === true ? { isDefault: true } : {}),
         },
       ];
@@ -562,7 +531,7 @@ function artifactsFrom(value: unknown): AgentRuntimeArtifact[] | undefined {
     const content = string(artifact.content);
     return [
       {
-        kind: "final",
+        kind: "file",
         label,
         ...(string(artifact.id) ? { id: string(artifact.id) } : {}),
         ...(string(artifact.mime) || string(artifact.contentType)
@@ -590,7 +559,7 @@ function artifactsFromEvents(
     if (!label) return [];
     return [
       {
-        kind: "final",
+        kind: "file",
         label,
         ...(artifact.id ? { id: artifact.id } : {}),
         ...(artifact.mime ? { mime: artifact.mime } : {}),
@@ -627,7 +596,7 @@ function artifactsFromOutput(
   const sha256 = field("sha256");
   return [
     {
-      kind: "final",
+      kind: "file",
       id,
       label,
       ...(mime ? { mime } : {}),
@@ -1073,6 +1042,10 @@ function capabilitiesFrom(value: unknown): AgentRuntimeCapabilities | null {
   if (!/^1(?:\.|$)/.test(root.protocolVersion)) return null;
   const capabilities = object(root.capabilities);
   if (!capabilities) return null;
+  const usageLimits = normalizeAgentRuntimeUsageLimits(
+    capabilities.usageLimits,
+  );
+  const nativeAuth = normalizeAgentRuntimeNativeAuth(capabilities.nativeAuth);
   const declaredModes = object(capabilities.permissions)?.modes;
   const permissionModes = Array.isArray(declaredModes)
     ? [
@@ -1086,6 +1059,8 @@ function capabilitiesFrom(value: unknown): AgentRuntimeCapabilities | null {
         ),
       ]
     : undefined;
+  const nativeFullAccess =
+    object(capabilities.permissions)?.nativeFullAccess === true;
   const conversation = object(capabilities.conversation);
   const tasks = object(capabilities.tasks);
   const orchestration = object(capabilities.orchestration);
@@ -1125,6 +1100,27 @@ function capabilitiesFrom(value: unknown): AgentRuntimeCapabilities | null {
     typeof outboundWorkspaceGateway?.maxOperationBytes === "number" &&
     outboundWorkspaceGateway.maxOperationBytes > 0 &&
     grantLifetimeSupported;
+  const officeBridge = object(capabilities.officeWorkspaceBridge);
+  const officeOperations = Array.isArray(officeBridge?.operations)
+    ? officeBridge.operations.filter(
+        (operation): operation is string => typeof operation === "string",
+      )
+    : [];
+  const officeWorkspace =
+    officeBridge?.enabled === true &&
+    officeBridge.protocolVersion === 1 &&
+    officeOperations.length > 0 &&
+    typeof officeBridge.maxOperationBytes === "number" &&
+    officeBridge.maxOperationBytes > 0 &&
+    typeof officeBridge.maxConcurrentExecutions === "number" &&
+    officeBridge.maxConcurrentExecutions > 0
+      ? {
+          protocolVersion: 1 as const,
+          operations: officeOperations,
+          maxOperationBytes: officeBridge.maxOperationBytes,
+          maxConcurrentExecutions: officeBridge.maxConcurrentExecutions,
+        }
+      : undefined;
   return {
     chat: Boolean(conversation),
     taskDispatch: bool(tasks?.start),
@@ -1145,7 +1141,9 @@ function capabilitiesFrom(value: unknown): AgentRuntimeCapabilities | null {
     ),
     artifactUpload: bool(object(capabilities.artifacts)?.upload),
     workspaceAccess,
+    ...(officeWorkspace ? { officeWorkspace } : {}),
     ...(permissionModes ? { permissionModes } : {}),
+    ...(nativeFullAccess ? { nativeFullAccess: true } : {}),
     commands:
       capabilities.commands === true ||
       Boolean(commands?.catalog && commands?.execute),
@@ -1155,8 +1153,49 @@ function capabilitiesFrom(value: unknown): AgentRuntimeCapabilities | null {
         ? compaction
         : "none",
     ...(eventStream ? { eventStream } : {}),
+    ...(usageLimits ? { usageLimits } : {}),
+    ...(nativeAuth ? { nativeAuth } : {}),
     ...(plugin ? { plugin } : {}),
   };
+}
+
+/** Fetch the selected Runtime's model catalogue from its Host. */
+export async function listAgentsOneRemoteGatewayModels(
+  config: AgentsOneRemoteGatewayConfig,
+  auth?: AgentsOneRemoteGatewayAuth,
+): Promise<RuntimeModelOption[]> {
+  const response = await requestJson(config, "/models", auth);
+  if (!response.ok) {
+    throw new Error(`Gateway 模型目录请求失败（HTTP ${response.status}）。`);
+  }
+  const body = object(response.body);
+  const models = Array.isArray(body?.models) ? body.models : [];
+  return models.slice(0, 100).flatMap((item) => {
+    const value = object(item);
+    const id = string(value?.id);
+    if (!id) return [];
+    const provider = string(value?.provider);
+    const displayName = string(value?.displayName);
+    const reasoningEfforts = Array.isArray(value?.reasoningEfforts)
+      ? value.reasoningEfforts.filter(
+          (effort): effort is string => typeof effort === "string",
+        )
+      : [];
+    return [
+      {
+        id: id.slice(0, 256),
+        ...(provider ? { provider: provider.slice(0, 64) } : {}),
+        ...(displayName ? { displayName: displayName.slice(0, 160) } : {}),
+        ...(reasoningEfforts.length
+          ? { reasoningEfforts: reasoningEfforts.slice(0, 12) }
+          : {}),
+        ...(typeof value?.imageInput === "boolean"
+          ? { imageInput: value.imageInput }
+          : {}),
+        ...(value?.isDefault === true ? { isDefault: true } : {}),
+      },
+    ];
+  });
 }
 
 /** Fetch opaque Gateway command metadata; caller must normalize before display. */
@@ -1229,6 +1268,40 @@ export async function probeAgentsOneRemoteGateway(
         message: "该服务不是兼容的 Agents One Remote Gateway v1。",
       };
     }
+    const advertisedRuntimes = object(response.body)?.runtimes;
+    // New multi-Runtime Hosts expose a live adapter probe separately so
+    // capabilities can stay cheap; old Hosts simply 404 and keep their static
+    // capabilities. A legacy single-agent Gateway has no Runtime route.
+    if (
+      config.runtimeId?.trim() &&
+      Array.isArray(advertisedRuntimes) &&
+      advertisedRuntimes.length > 0
+    ) {
+      try {
+        const probeResponse = await requestJson(
+          {
+            ...config,
+            timeoutMs: Math.max(config.timeoutMs || 0, 15_000),
+          },
+          "/probe",
+          auth,
+        );
+        if (probeResponse.ok) {
+          const probed = object(probeResponse.body);
+          const probedCapabilities = object(probed?.capabilities);
+          const usageLimits = normalizeAgentRuntimeUsageLimits(
+            probedCapabilities?.usageLimits,
+          );
+          const nativeAuth = normalizeAgentRuntimeNativeAuth(
+            probedCapabilities?.nativeAuth,
+          );
+          if (usageLimits) capabilities.usageLimits = usageLimits;
+          if (nativeAuth) capabilities.nativeAuth = nativeAuth;
+        }
+      } catch {
+        /* a live probe is optional; keep the static capability report */
+      }
+    }
     const pluginMessage = capabilities.plugin?.version
       ? `已识别 Agents One 插件 v${capabilities.plugin.version}。`
       : capabilities.plugin
@@ -1241,6 +1314,9 @@ export async function probeAgentsOneRemoteGateway(
       gatewayProtocolVersion: string(object(response.body)?.protocolVersion),
       hostVersion:
         string(object(object(response.body)?.host)?.version) ||
+        string(object(object(response.body)?.agent)?.version),
+      nativeVersion:
+        string(object(object(response.body)?.agent)?.nativeVersion) ||
         string(object(object(response.body)?.agent)?.version),
     };
   } catch (error) {
@@ -1284,12 +1360,16 @@ export async function startAgentsOneRemoteGatewayRun(
       ...(input.conversationId ? { conversationId: input.conversationId } : {}),
       ...(input.projectId ? { projectId: input.projectId } : {}),
       ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
+      ...(input.officeWorkspace
+        ? { officeWorkspace: input.officeWorkspace }
+        : {}),
       input: {
         text: input.text,
         ...(input.permissionMode
           ? { permissionMode: input.permissionMode }
           : {}),
         ...(input.model ? { model: input.model } : {}),
+        ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
         // Keep the stable route ID in the nested payload as well. The v1
         // field is top-level, but older remote adapters commonly inspect the
         // provider input object instead of the complete request envelope.
@@ -1298,6 +1378,9 @@ export async function startAgentsOneRemoteGatewayRun(
           ? { artifactIds: input.artifactIds, artifact_ids: input.artifactIds }
           : {}),
         ...(input.workspaceRef ? { workspaceRef: input.workspaceRef } : {}),
+        ...(input.officeWorkspace
+          ? { officeWorkspace: input.officeWorkspace }
+          : {}),
       },
       execution: {
         timeoutSeconds: input.timeoutSeconds,

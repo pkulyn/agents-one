@@ -52,8 +52,12 @@ export async function resolveConversationFile(
     ? resolveAuthorizedWorkspaceId(conversation.workspaceId)
     : conversation.workspace;
   if (ref.artifactId) {
+    // Remote runs saved before artifact kinds were normalized used "final" for
+    // the same delivered file. Keep resolving those durable replies.
     const artifact = message.execution?.artifacts?.find(
-      (item) => item.id === ref.artifactId && item.kind === "file",
+      (item) =>
+        item.id === ref.artifactId &&
+        (item.kind === "file" || item.kind === "final"),
     );
     if (!artifact) return null;
     name = artifact.label;

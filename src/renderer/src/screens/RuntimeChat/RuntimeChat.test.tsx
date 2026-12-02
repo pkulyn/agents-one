@@ -7,36 +7,38 @@ import {
 } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { RUNTIME_INPUT_REVIEW_MS } from "./useRuntimeInputQueue";
+import * as runtimeMessageAdapter from "./runtimeChatMessageAdapter";
 import type { Attachment } from "../../../../shared/attachments";
 import type { AgentRuntimeDefinition } from "../../../../shared/agent-runtimes";
 import { t as translate } from "../../../../shared/i18n";
 
 const i18nTestState = vi.hoisted(() => ({
   locale: "zh-CN" as "en" | "zh-CN",
+  timestampCalls: 0,
 }));
 
-vi.mock("../../components/useI18n", () => ({
-  useI18n: () => ({
-    t: (key: string, options?: Record<string, unknown>) => {
-      const labels: Record<string, string> = {
-        "chat.emptyTitle": "今天我可以帮你做什么？",
-        "chat.emptyHint": "你可以让我写代码、回答问题、搜索网页等",
-        "chat.setContextFolder": "选择项目目录",
-        "chat.contextFolderActive": "当前项目目录",
-        "chat.removeContextFolder": "移除项目目录",
-        "chat.showWorktree": "显示项目树",
-        "chat.hideWorktree": "隐藏项目树",
-        "chat.worktree.openTerminal": "在此打开终端",
-        "chat.worktree.openTerminalFailed": "无法打开终端",
-        "chat.worktree.loading": "正在加载",
-        "chat.worktree.empty": "文件夹为空",
-        "chat.worktree.emptyFolder": "文件夹为空",
-        "chat.worktree.errorLoading": "无法读取文件夹",
-      };
-      return labels[key] ?? translate(key, i18nTestState.locale, options);
-    },
-  }),
-}));
+vi.mock("../../components/useI18n", () => {
+  const t = (key: string, options?: Record<string, unknown>): string => {
+    if (key === "chat.message.timestamp") i18nTestState.timestampCalls++;
+    const labels: Record<string, string> = {
+      "chat.emptyTitle": "今天我可以帮你做什么？",
+      "chat.emptyHint": "你可以让我写代码、回答问题、搜索网页等",
+      "chat.setContextFolder": "选择项目目录",
+      "chat.contextFolderActive": "当前项目目录",
+      "chat.removeContextFolder": "移除项目目录",
+      "chat.showWorktree": "显示项目树",
+      "chat.hideWorktree": "隐藏项目树",
+      "chat.worktree.openTerminal": "在此打开终端",
+      "chat.worktree.openTerminalFailed": "无法打开终端",
+      "chat.worktree.loading": "正在加载",
+      "chat.worktree.empty": "文件夹为空",
+      "chat.worktree.emptyFolder": "文件夹为空",
+      "chat.worktree.errorLoading": "无法读取文件夹",
+    };
+    return labels[key] ?? translate(key, i18nTestState.locale, options);
+  };
+  return { useI18n: () => ({ t }) };
+});
 
 const testAttachment: Attachment = {
   id: "attachment-1",
@@ -51,7 +53,11 @@ vi.mock("../Chat/ChatInput", () => ({
   ChatInput: (props: {
     attachmentsEnabled?: boolean;
     allowAttachmentsWhileLoading?: boolean;
-    contextUsage?: { used: number; window: number } | null;
+    contextUsage?: {
+      used: number;
+      window: number;
+      estimated?: boolean;
+    } | null;
     onContextUsageClick?: () => void;
     toolbarExtras?: React.ReactNode;
     slashCommands?: Array<{ name: string }>;
@@ -86,7 +92,10 @@ vi.mock("../Chat/ChatInput", () => ({
         ))}
       {props.contextUsage && (
         <>
-          <span data-testid="runtime-context">
+          <span
+            data-testid="runtime-context"
+            data-estimated={props.contextUsage.estimated ? "true" : undefined}
+          >
             {props.contextUsage.used}/{props.contextUsage.window}
           </span>
           {props.onContextUsageClick ? (
@@ -232,6 +241,48 @@ const hers2Runtime: AgentRuntimeDefinition = {
   config: {
     endpoint: "https://relay.example/agents-one/v1",
     remoteGateway: { protocol: "agents-one-v1" },
+  },
+};
+
+const officePiRuntime: AgentRuntimeDefinition = {
+  id: "winpc-pi-office",
+  name: "WinPC · Pi",
+  kind: "pi",
+  location: "remote",
+  enabled: true,
+  managed: "user",
+  capabilitySnapshot: {
+    chat: true,
+    taskDispatch: true,
+    streaming: true,
+    cancellation: true,
+    tools: false,
+    memory: false,
+    orchestration: false,
+    readOnlyPlanning: false,
+    mailbox: false,
+    securityEvents: false,
+    artifacts: true,
+    workspaceAccess: false,
+    officeWorkspace: {
+      protocolVersion: 1 as const,
+      operations: [
+        "workspace.read",
+        "workspace.write",
+        "workspace.process.start",
+      ],
+      maxOperationBytes: 262144,
+      maxConcurrentExecutions: 1,
+    },
+    permissionModes: ["analysis", "safe_write", "full_access"],
+  },
+  config: {
+    endpoint: "https://connect.example/agents-one/v1",
+    connect: {
+      endpoint: "wss://connect.example/agents-one/connect",
+      runtimeId: "winpc-pi-office",
+      deviceId: "winpc-device",
+    },
   },
 };
 
@@ -386,6 +437,91 @@ describe("RuntimeChat inputs and persistence", () => {
         cancelAgentRuntimeTask: vi.fn(),
       },
     });
+  });
+
+  // @lat: [[chat-performance#Static Runtime history survives tab activation without rendering again]]
+  it("does not render unchanged history when a Runtime task is hidden and shown", async () => {
+    const props = {
+      runId: "stable-transcript",
+      runtime: codexRuntime,
+      profile: "default",
+      initialConversationId: "history-conversation",
+      initialMessages: [
+        {
+          id: "u",
+          role: "user" as const,
+          content: "Question",
+          createdAt: 1785000000000,
+        },
+        {
+          id: "a",
+          role: "agent" as const,
+          content: "Historic reply",
+          createdAt: 1785000000001,
+        },
+      ],
+    };
+    const { rerender } = render(<RuntimeChat {...props} active />);
+    await screen.findByText("Historic reply");
+    // Settle optional command/probe effects before measuring navigation alone.
+    await act(async () => {});
+    const calls = i18nTestState.timestampCalls;
+    expect(calls).toBeGreaterThan(0);
+    rerender(<RuntimeChat {...props} active={false} />);
+    rerender(<RuntimeChat {...props} active />);
+    expect(screen.getByText("Historic reply")).toBeInTheDocument();
+    expect(i18nTestState.timestampCalls).toBe(calls);
+  });
+
+  // @lat: [[chat-performance#Live updates do not reconvert completed history]]
+  it("converts only the live tail when an observed run progresses", async () => {
+    vi.useFakeTimers();
+    const convert = vi.spyOn(
+      runtimeMessageAdapter,
+      "runtimeConversationToChatMessages",
+    );
+    const view = render(
+      <RuntimeChat
+        runId="live-stable-history"
+        runtime={codexRuntime}
+        profile="default"
+        initialConversationId="history"
+        initialRuntimeRunId="run-1"
+        initialMessages={[
+          {
+            id: "historic",
+            role: "agent",
+            content: "Historic",
+            createdAt: 1785000000000,
+          },
+        ]}
+      />,
+    );
+    try {
+      getAgentRuntimeRun.mockImplementation(async () => ({
+        id: "run-1",
+        runtimeId: codexRuntime.id,
+        status: "running",
+        output: `Progress ${getAgentRuntimeRun.mock.calls.length}`,
+        startedAt: 1785000000000,
+        events: [],
+      }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      const calls = convert.mock.calls.length;
+      const polls = getAgentRuntimeRun.mock.calls.length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(950);
+      });
+      expect(getAgentRuntimeRun.mock.calls.length).toBeGreaterThan(polls);
+      expect(convert).toHaveBeenCalledTimes(calls);
+      expect(screen.getByText("Historic")).toBeInTheDocument();
+    } finally {
+      view.unmount();
+      convert.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it("expands a selected skill into execution input while keeping the visible user turn concise", async () => {
@@ -789,11 +925,11 @@ describe("RuntimeChat inputs and persistence", () => {
       }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "Model: Model unavailable" }),
+      screen.getByRole("button", { name: "Model: Selected by the runtime" }),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("status", {
-        name: "Reasoning level: Auto; OpenCode ACP did not provide switchable options",
+        name: "Reasoning level: Auto; this Runtime did not provide switchable options",
       }),
     ).toBeInTheDocument();
     expect(
@@ -1127,7 +1263,7 @@ describe("RuntimeChat inputs and persistence", () => {
     );
 
     const trigger = await screen.findByRole("button", {
-      name: "模型：未提供模型",
+      name: "模型：由运行时决定",
     });
     await waitFor(() => expect(trigger).toBeEnabled());
     fireEvent.click(trigger);
@@ -1171,8 +1307,8 @@ describe("RuntimeChat inputs and persistence", () => {
               runId: "host-run",
               events: [],
               isolation: {
-                level: "host",
-                summary: "使用启动 Agents One 的本机用户权限直接执行。",
+                level: "worktree",
+                summary: "修改在隔离工作树中进行。",
               },
             },
           },
@@ -1180,12 +1316,9 @@ describe("RuntimeChat inputs and persistence", () => {
       />,
     );
 
-    const badge = await screen.findByLabelText("执行边界：host");
-    expect(badge).toHaveTextContent("本机执行");
-    expect(badge).toHaveAttribute(
-      "title",
-      "使用启动 Agents One 的本机用户权限直接执行。",
-    );
+    const badge = await screen.findByLabelText("执行边界：worktree");
+    expect(badge).toHaveTextContent("Worktree 分支");
+    expect(badge).toHaveAttribute("title", "修改在隔离工作树中进行。");
   });
 
   it("keeps the composer model stable until the picker closes after a native switch", async () => {
@@ -1597,6 +1730,53 @@ describe("RuntimeChat inputs and persistence", () => {
         undefined,
       ),
     ).toEqual([]);
+  });
+
+  it("accepts Office direct access for a capable remote role on a selected project", () => {
+    const assignment = {
+      id: "office-implement",
+      role: "实施",
+      runtimeId: "winpc-pi-office",
+      responsibility: "修改办公项目",
+    };
+
+    expect(
+      collaborationWorkspacePreflight(
+        [assignment],
+        { "winpc-pi-office": officePiRuntime },
+        "D:\\office-project",
+      ),
+    ).toEqual([]);
+  });
+
+  it("rejects Office direct access without a project or a probed bridge", () => {
+    const missingProject = collaborationWorkspacePreflight(
+      [
+        {
+          id: "office-implement",
+          role: "实施",
+          runtimeId: "winpc-pi-office",
+          workspaceAccess: "office_bridge",
+        },
+      ],
+      { "winpc-pi-office": officePiRuntime },
+      undefined,
+    );
+    expect(missingProject[0]?.reason).toContain("办公项目");
+
+    const unsupported = collaborationWorkspacePreflight(
+      [
+        {
+          id: "office-implement",
+          role: "实施",
+          runtimeId: "hermes-home2",
+          workspaceAccess: "office_bridge",
+        },
+      ],
+      { "hermes-home2": hers2Runtime },
+      "D:\\office-project",
+    );
+    expect(unsupported[0]?.reason).toContain("尚未确认支持");
   });
 
   it("enables controlled Gateway attachments after probing artifact support", async () => {
@@ -2052,7 +2232,7 @@ describe("RuntimeChat inputs and persistence", () => {
       />,
     );
 
-    expect(screen.getByText("自动")).toBeInTheDocument();
+    expect(screen.getAllByText("自动").length).toBeGreaterThan(0);
     fireEvent.click(screen.getByRole("button", { name: "管理本轮任务权限" }));
     expect(
       screen.getByText("可读取、查询、创建和编辑，删除文档需要授权确认"),
@@ -2135,12 +2315,12 @@ describe("RuntimeChat inputs and persistence", () => {
     );
 
     const indicator = await screen.findByRole("status", {
-      name: "思考等级：自动；OpenCode ACP 未提供可切换选项",
+      name: "思考等级：自动；当前运行时未提供可切换选项",
     });
     expect(indicator).toHaveTextContent("思考自动");
     expect(indicator).toHaveAttribute(
       "title",
-      "OpenCode ACP 当前未声明可切换的思考等级，思考过程由当前模型自动决定。",
+      "当前运行时未声明可切换的思考等级，由模型或运行时自动决定。",
     );
   });
 
@@ -2230,6 +2410,8 @@ describe("RuntimeChat inputs and persistence", () => {
       ),
     );
     expect(confirm).not.toHaveBeenCalled();
+    const trace = await screen.findByRole("button", { name: /执行过程/ });
+    fireEvent.click(trace);
     await waitFor(() =>
       expect(screen.getAllByText("Terminal").length).toBeGreaterThan(0),
     );
@@ -2359,7 +2541,7 @@ describe("RuntimeChat inputs and persistence", () => {
     fireEvent.click(screen.getByRole("button", { name: "发送测试输入" }));
     await waitFor(() => expect(startAgentRuntimeTask).toHaveBeenCalledTimes(1));
     expect(screen.getByText("ark / glm-5.2")).toBeInTheDocument();
-    expect(screen.queryByText("未提供模型")).not.toBeInTheDocument();
+    expect(screen.queryByText("由运行时决定")).not.toBeInTheDocument();
   });
 
   it("prioritizes a permission denial over a misleading provider success reply", async () => {
@@ -2536,7 +2718,11 @@ describe("RuntimeChat inputs and persistence", () => {
     fireEvent.click(screen.getByRole("button", { name: "发送测试输入" }));
 
     await screen.findByText("没有上下文占用元数据。");
-    expect(screen.queryByTestId("runtime-context")).not.toBeInTheDocument();
+    // Remote prompt tokens are shown only as an explicitly estimated
+    // occupancy; the provider still did not report exact context metadata.
+    const context = screen.getByTestId("runtime-context");
+    expect(context).toHaveTextContent("120/1000000");
+    expect(context).toHaveAttribute("data-estimated", "true");
   });
 
   it("restores local CLI context occupancy using Pi's selected model window", async () => {
@@ -2759,6 +2945,85 @@ describe("RuntimeChat inputs and persistence", () => {
     expect(readDirectory).not.toHaveBeenCalled();
   });
 
+  it("offers full access for an Office Workspace Pi run and keeps the task permission", async () => {
+    probeAgentRuntime.mockResolvedValueOnce({
+      runtimeId: "winpc-pi",
+      state: "healthy",
+      checkedAt: Date.now(),
+      capabilities: {
+        chat: true,
+        taskDispatch: true,
+        streaming: true,
+        cancellation: true,
+        tools: true,
+        memory: false,
+        orchestration: false,
+        readOnlyPlanning: false,
+        mailbox: false,
+        securityEvents: false,
+        artifacts: true,
+        workspaceAccess: false,
+        permissionModes: ["analysis", "safe_write", "full_access"],
+        officeWorkspace: {
+          protocolVersion: 1,
+          operations: [
+            "workspace.read",
+            "workspace.write",
+            "workspace.process.start",
+          ],
+          maxOperationBytes: 262144,
+          maxConcurrentExecutions: 1,
+        },
+      },
+    });
+    const endpoint = "https://example.test/agents-one/v1";
+    render(
+      <RuntimeChat
+        runId="chat-winpc-pi-office"
+        runtime={{
+          id: "winpc-pi",
+          name: "WinPC Pi",
+          kind: "pi",
+          adapterId: "pi-rpc",
+          location: "remote",
+          enabled: true,
+          managed: "user",
+          config: {
+            endpoint,
+            remoteGateway: { protocol: "agents-one-v1" },
+          },
+        }}
+        profile="default"
+        initialWorkspace="D:\\office-project"
+        initialWorkspaceId="workspace-office"
+      />,
+    );
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "管理本轮任务权限" }),
+    );
+    const fullAccess = screen.getByRole("menuitemradio", {
+      name: /完全访问/,
+    });
+    expect(fullAccess).toBeEnabled();
+    expect(fullAccess).toHaveTextContent(/办公电脑执行/);
+    expect(fullAccess).toHaveTextContent(/WinPC Pi/);
+    expect(fullAccess).toHaveTextContent(/office-project/);
+    expect(fullAccess).toHaveTextContent(/自动撤销/);
+    const commandApproval = screen.getByRole("checkbox", {
+      name: /命令逐条确认/,
+    });
+    fireEvent.click(commandApproval);
+    expect(commandApproval).toBeChecked();
+    fireEvent.click(fullAccess);
+    await waitFor(() => {
+      const permissionButton = screen.getByRole("button", {
+        name: "管理本轮任务权限",
+      });
+      expect(permissionButton).toHaveTextContent("完全访问");
+    });
+  });
+
   it("keeps remote Gateway host full access separate from the desktop Workspace Grant", async () => {
     render(
       <RuntimeChat
@@ -2828,6 +3093,82 @@ describe("RuntimeChat inputs and persistence", () => {
     expect(screen.getByAltText("Hers-2")).toHaveAttribute("src", avatar);
   });
 
+  it("updates a historical turn to the latest runtime name and provider mark", () => {
+    render(
+      <RuntimeChat
+        runId="chat-runtime-identity-refresh"
+        runtime={hers2Runtime}
+        profile="default"
+        runtimeCatalog={{
+          "hermes-home2": { ...hers2Runtime, name: "家中 Hers" },
+        }}
+        initialMessages={[
+          {
+            id: "historical-reply",
+            role: "agent",
+            content: "历史回复。",
+            createdAt: Date.now(),
+            agentRuntimeId: "hermes-home2",
+            agentName: "旧名称",
+          },
+        ]}
+      />,
+    );
+
+    expect(screen.getByText("家中 Hers")).toBeInTheDocument();
+    expect(screen.queryByText("旧名称")).not.toBeInTheDocument();
+  });
+
+  it("sends a runtime question choice as the next user turn", async () => {
+    const { rerender } = render(
+      <RuntimeChat
+        runId="chat-runtime-question"
+        runtime={piRuntime}
+        profile="default"
+        initialMessages={[
+          {
+            id: "question-user",
+            role: "user",
+            content: "帮我修改项目。",
+            createdAt: Date.now(),
+          },
+          {
+            id: "question-agent",
+            role: "agent",
+            content: [
+              "需要确认范围。",
+              "[Agents One 提问]",
+              '{"question":"先改哪个？","choices":["代码","文档"],"allowFreeText":true}',
+              "[/Agents One 提问]",
+            ].join("\n"),
+            createdAt: Date.now() + 1,
+          },
+        ]}
+      />,
+    );
+
+    expect(screen.queryByText("需要确认范围。")).toBeInTheDocument();
+    expect(screen.queryByText("[Agents One 提问]")).not.toBeInTheDocument();
+    // A stable question callback must dispatch with the currently committed
+    // runtime, not the runtime captured when the question was first rendered.
+    rerender(
+      <RuntimeChat
+        runId="chat-runtime-question"
+        runtime={codexRuntime}
+        profile="default"
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "代码" }));
+    await waitFor(() =>
+      expect(startAgentRuntimeTask).toHaveBeenCalledWith(
+        codexRuntime.id,
+        expect.objectContaining({
+          prompt: expect.stringContaining("代码"),
+        }),
+      ),
+    );
+  });
+
   it("keeps collaboration planning out of the compact composer toolbar", () => {
     const onRequestCollaboration = vi.fn();
     render(
@@ -2863,7 +3204,9 @@ describe("RuntimeChat inputs and persistence", () => {
 
     const prompt = startAgentRuntimeTask.mock.calls[0][1].prompt as string;
     expect(prompt).toContain("检查输入");
-    expect(prompt).toContain("普通任务");
+    // Identity/environment/task-boundary text is owned by Main so it cannot
+    // drift between Renderer surfaces.
+    expect(prompt).toContain("当前用户请求：");
     expect(prompt).not.toContain("agents-one-collaboration-proposal");
   });
 
@@ -2884,12 +3227,12 @@ describe("RuntimeChat inputs and persistence", () => {
     await waitFor(() => expect(startAgentRuntimeTask).toHaveBeenCalledTimes(1));
 
     const prompt = startAgentRuntimeTask.mock.calls[0][1].prompt as string;
-    expect(prompt).toContain("普通任务");
+    expect(prompt).toContain("当前用户请求：");
     expect(prompt).not.toContain("<agents-one-collaboration-proposal>");
     expect(prompt).toContain("请使用多智能体协作完成这个任务");
   });
 
-  it("describes remote native tools separately from an Agents One project grant", async () => {
+  it("keeps environment and identity text out of the Renderer prompt", async () => {
     render(
       <RuntimeChat
         runId="chat-remote-environment-boundary"
@@ -2903,8 +3246,11 @@ describe("RuntimeChat inputs and persistence", () => {
     await waitFor(() => expect(startAgentRuntimeTask).toHaveBeenCalledTimes(1));
 
     const prompt = startAgentRuntimeTask.mock.calls[0][1].prompt as string;
-    expect(prompt).toContain("你的原生工具、终端和绝对路径属于智能体所在设备");
-    expect(prompt).toContain("只有本轮明确附带 Workspace Grant");
+    expect(prompt).toContain("当前用户请求：");
+    expect(prompt).not.toContain(
+      "你的原生工具、终端和绝对路径属于智能体所在设备",
+    );
+    expect(prompt).not.toContain("只有本轮明确附带 Workspace Grant");
     expect(prompt).not.toContain("agents-one-collaboration-proposal");
   });
 
@@ -3490,6 +3836,8 @@ describe("RuntimeChat inputs and persistence", () => {
       }),
     );
 
+    const traces = await screen.findAllByRole("button", { name: /执行过程/ });
+    for (const trace of traces) fireEvent.click(trace);
     expect(await screen.findByText("正在检查交付文件。")).toBeInTheDocument();
     expect(screen.getAllByText("Read File").length).toBeGreaterThan(0);
     expect(document.querySelector(".chat-agent-name")?.textContent).toBe("Pi");
@@ -4225,7 +4573,7 @@ describe("RuntimeChat inputs and persistence", () => {
       />,
     );
     expect(screen.queryByLabelText("协作进展")).not.toBeInTheDocument();
-    expect(screen.getByLabelText("任务模式")).toHaveTextContent("协作任务");
+    expect(screen.getByLabelText("任务类型")).toHaveTextContent("多智能体协作");
     expect(screen.queryByLabelText("智能体协作看板")).not.toBeInTheDocument();
   });
 
@@ -4478,6 +4826,84 @@ describe("RuntimeChat inputs and persistence", () => {
       .prompt as string;
     expect(remotePrompt).toContain("仅以平台转交的只读证据包为准");
     expect(remotePrompt).not.toContain("D:\\project");
+  });
+
+  it("passes the selected Office project into the collaboration configurator", () => {
+    const onRequestCollaboration = vi.fn();
+    render(
+      <RuntimeChat
+        runId="chat-collaboration-project"
+        runtime={piRuntime}
+        profile="default"
+        runtimeCatalog={{ "pi-local": piRuntime }}
+        initialWorkspace="office-fixture"
+        initialWorkspaceId="workspace-office"
+        onRequestCollaboration={onRequestCollaboration}
+      />,
+    );
+
+    fireEvent.click(screen.getByLabelText("任务类型"));
+    fireEvent.click(
+      screen.getByRole("menuitemradio", { name: "任务类型：多智能体协作" }),
+    );
+    expect(onRequestCollaboration).toHaveBeenCalledWith(
+      undefined,
+      { configureOnly: true },
+      { workspaceId: "workspace-office", name: "office-fixture" },
+    );
+  });
+
+  it("dispatches an Office-capable remote role against the selected project directly", async () => {
+    const assignments = [
+      {
+        id: "implement",
+        role: "实施",
+        responsibility: "修改办公项目",
+        runtimeId: "winpc-pi-office",
+      },
+    ];
+    render(
+      <RuntimeChat
+        runId="collaboration-office-bridge"
+        runtime={piRuntime}
+        profile="default"
+        collaboration={{ assignments }}
+        runtimeCatalog={{
+          "winpc-pi-office": officePiRuntime,
+          "pi-local": piRuntime,
+        }}
+      />,
+    );
+
+    selectFullAccess();
+    window.dispatchEvent(
+      new CustomEvent("agents-one:submit-task-message", {
+        detail: {
+          runId: "collaboration-office-bridge",
+          content: "远程修改办公项目",
+          collaboration: {
+            taskId: "collaboration-office-bridge-task",
+            projectFolder: "D:\\office-project",
+            assignments,
+          },
+        },
+      }),
+    );
+
+    await waitFor(() => expect(startAgentRuntimeTask).toHaveBeenCalledTimes(1));
+    const dispatch = startAgentRuntimeTask.mock.calls[0][1] as {
+      workspace?: string;
+      workspaceId?: string;
+      attachments?: unknown[];
+      prompt: string;
+    };
+    expect(dispatch.workspace).toBe("D:\\office-project");
+    expect(dispatch.workspaceId).toBeUndefined();
+    expect(dispatch.attachments).toBeUndefined();
+    expect(dispatch.prompt).toContain("Office 工作区（直接读写）");
+    expect(dispatch.prompt).toContain("/office-workspace");
+    expect(dispatch.prompt).not.toContain("仅以平台转交的只读证据包为准");
+    expect(prepareProjectContext).not.toHaveBeenCalled();
   });
 
   it("blocks a remote evidence role when no local project folder is selected", async () => {

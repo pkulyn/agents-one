@@ -101,6 +101,8 @@ test(
     assert.equal(response.status, 200);
     assert.deepEqual((await response.json()).capabilities.permissions.modes, [
       "analysis",
+      "safe_write",
+      "full_access",
     ]);
   },
 );

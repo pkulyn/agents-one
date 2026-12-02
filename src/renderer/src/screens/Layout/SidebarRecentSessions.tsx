@@ -22,7 +22,6 @@ import type { RuntimeConversationSummary } from "../../../../shared/runtime-conv
 import type { TaskCollaborationRecord } from "../../../../shared/task-collaboration";
 import type { ArchivedItem } from "../../../../shared/archives";
 import {
-  Bot,
   ChevronDown,
   ChevronRight,
   Folder,
@@ -39,6 +38,7 @@ import SidebarSessionMenu, {
 import SidebarProjectMenu, {
   type SidebarProjectMenuTarget,
 } from "./SidebarProjectMenu";
+import { AgentAvatar } from "../../components/common/AgentAvatar";
 import { consumeNativeSessionPage } from "./sidebarSessionPagination";
 import {
   assignSidebarProjectColors,
@@ -107,6 +107,7 @@ interface RuntimeAppearance {
   id: string;
   name: string;
   kind: AgentRuntimeKind;
+  location?: "local" | "remote";
   color?: string;
   avatar?: string | null;
 }
@@ -174,6 +175,7 @@ function runtimeAppearanceFrom(
       id: runtime.id,
       name: runtime.name,
       kind: runtime.kind,
+      location: runtime.location,
       color: runtime.color,
       avatar: runtime.avatar,
     };
@@ -644,6 +646,10 @@ const SidebarRecentSessions = memo(function SidebarRecentSessions({
       "agents-one:runtime-appearance-changed",
       refreshRuntimeAppearances,
     );
+    const removeRuntimeChangedListener = addMigratedEventListener(
+      "runtimeChanged",
+      refreshRuntimeAppearances,
+    );
     window.addEventListener(
       "agents-one:project-folders-changed",
       refreshProjectFolders,
@@ -654,6 +660,7 @@ const SidebarRecentSessions = memo(function SidebarRecentSessions({
     );
     window.addEventListener("agents-one:archives-changed", refreshArchives);
     return () => {
+      removeRuntimeChangedListener();
       window.removeEventListener(
         "agents-one:runtime-appearance-changed",
         refreshRuntimeAppearances,
@@ -1490,19 +1497,17 @@ const SidebarRecentSessions = memo(function SidebarRecentSessions({
             size={11}
           />
         ) : (
-          <span
-            className={`sidebar-recent-session-agent ${runtimeKind}`}
-            style={
-              runtimeColor
-                ? { background: runtimeColor, color: "#fff" }
-                : undefined
-            }
-          >
-            {runtimeAvatar ? (
-              <img src={runtimeAvatar} alt="" />
-            ) : (
-              <Bot size={16} />
-            )}
+          <span className={`sidebar-recent-session-agent ${runtimeKind}`}>
+            <AgentAvatar
+              runtime={{
+                kind: runtimeKind,
+                location: runtimeAppearance?.location ?? s.runtimeLocation,
+                name: runtimeLabel,
+                color: runtimeColor,
+                avatar: runtimeAvatar,
+              }}
+              size={16}
+            />
           </span>
         )}
         <span className="sidebar-recent-session-text">

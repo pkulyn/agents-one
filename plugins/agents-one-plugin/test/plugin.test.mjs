@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import {
   Agent as HttpAgent,
   createServer as createHttpServer,
@@ -7,7 +7,7 @@ import {
 } from "node:http";
 import { Readable } from "node:stream";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
 import test from "node:test";
 import { EventJournal, eventStreamCapability } from "../src/event-stream.mjs";
 import {
@@ -247,7 +247,7 @@ test("remote gateway plugin exposes a v1 run with event snapshots", async () => 
   );
   assert.deepEqual(capabilityBody.plugin, {
     id: "agents-one-plugin-sdk",
-    version: "0.1.6",
+    version: "0.1.10",
     kind: "remote-gateway",
   });
   assert.deepEqual(capabilityBody.capabilities.eventStream, {
@@ -1401,4 +1401,74 @@ test("OpenCode ACP Remote Adapter keeps answer, thought, tool, model and artifac
   assert.equal(continuedRun.status, "succeeded");
   assert.equal(continuedRun.sessionId, "remote-session");
   await host.close();
+});
+
+test("remote gateway materializes uploaded inputs for a Runtime without an upload helper", async () => {
+  let received;
+  const plugin = createRemoteGatewayPlugin({
+    agent: { id: "fixture", kind: "custom" },
+    token: "test-token",
+    adapter: {
+      async startRun(input) {
+        received = input;
+        return { status: "running", vendorRunId: "vendor_input" };
+      },
+      async getRun() {
+        return { status: "succeeded", output: "ok" };
+      },
+    },
+  });
+  await plugin.listen(0);
+  const port = plugin.server.address().port;
+  const headers = {
+    authorization: "Bearer test-token",
+    "content-type": "application/json",
+  };
+  const capabilityResponse = await fetch(
+    `http://127.0.0.1:${port}/capabilities`,
+    { headers: { authorization: "Bearer test-token" } },
+  );
+  const capabilities = await capabilityResponse.json();
+  assert.equal(capabilities.capabilities.artifacts.upload, true);
+
+  const upload = await fetch(`http://127.0.0.1:${port}/artifacts`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      name: "../brief.txt",
+      mime: "text/plain",
+      contentBase64: Buffer.from("hello input").toString("base64"),
+    }),
+  });
+  assert.equal(upload.status, 201);
+  const artifact = await upload.json();
+  assert.equal(artifact.name, "brief.txt");
+
+  const created = await fetch(`http://127.0.0.1:${port}/runs`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      input: { text: "read the input", artifactIds: [artifact.id] },
+    }),
+  });
+  assert.equal(created.status, 202);
+  const run = await created.json();
+  assert.match(received.input.text, /\[Agents One 附件\]/);
+  const materialized = /- ([^\n]+) \(text\/plain, 11 bytes\)/.exec(
+    received.input.text,
+  );
+  assert.ok(materialized, received.input.text);
+  const inputPath = materialized[1];
+  assert.equal(readFileSync(inputPath, "utf8"), "hello input");
+  assert.deepEqual(
+    received.input.inputArtifacts.map((item) => item.name),
+    ["brief.txt"],
+  );
+
+  const refreshed = await fetch(`http://127.0.0.1:${port}/runs/${run.id}`, {
+    headers,
+  });
+  assert.equal((await refreshed.json()).status, "succeeded");
+  assert.equal(existsSync(dirname(inputPath)), false);
+  await plugin.close();
 });

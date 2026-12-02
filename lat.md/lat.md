@@ -14,6 +14,7 @@ This directory defines the high-level concepts, business logic, and architecture
 - [[agent-onboarding]] — the three-step Renderer-only flow for adding local, remote, and browser-backed agents with only the connection data each route needs.
 - [[adapter-registry]] — the Registry, Manifest, local OpenCode ACP, and remote OpenClaw Gateway v1 boundaries.
 - [[remote-cli-host]] — the shared Remote CLI Host, multi-Runtime routing, and the first OpenCode ACP remote Adapter.
+- [[office-workspace]] — the Grant-scoped Office project bridge for atomic file operations and bounded Office processes.
 - [[code-blocks]] — collapsible long code blocks, and why expansion state is keyed on source position to survive react-markdown's streaming remounts.
 - [[window-chrome]] — the browser-style title bar where open-conversation tabs sit on top of the window drag region, clickable while empty space still drags.
 - [[desktop-updates]] — GitHub release checks, startup upgrade button behavior, and the Settings auto-upgrade preference.

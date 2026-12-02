@@ -13,6 +13,11 @@ interface ClarifyCardProps {
   msg: ClarifyMessage;
   /** Mark the card resolved in parent state once the user answers/skips. */
   onResolved: (requestId: string, answer: string) => void;
+  /** Runtime question cards submit as the next conversation turn. */
+  onSubmitAnswer?: (
+    requestId: string,
+    answer: string,
+  ) => Promise<boolean> | boolean;
 }
 
 /**
@@ -24,6 +29,7 @@ interface ClarifyCardProps {
 export const ClarifyCard = memo(function ClarifyCard({
   msg,
   onResolved,
+  onSubmitAnswer,
 }: ClarifyCardProps): React.JSX.Element {
   const { t } = useI18n();
   const [text, setText] = useState("");
@@ -37,10 +43,9 @@ export const ClarifyCard = memo(function ClarifyCard({
     setSubmitting(true);
     setError(false);
     try {
-      const ok = await window.agentsOneAPI.respondClarify(
-        msg.requestId,
-        answer,
-      );
+      const ok = onSubmitAnswer
+        ? await onSubmitAnswer(msg.requestId, answer)
+        : await window.agentsOneAPI.respondClarify(msg.requestId, answer);
       // The IPC handler returns false when no pending request matched (e.g. the
       // turn already ended). Only flip the card to resolved on a confirmed
       // delivery; otherwise surface an error and let the user retry.

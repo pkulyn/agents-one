@@ -1,12 +1,12 @@
 export default {
   taskMode: {
-    label: "任务模式",
-    single: "普通任务",
-    collaboration: "协作任务",
+    label: "任务类型",
+    single: "任务类型：单智能体",
+    collaboration: "任务类型：多智能体协作",
     participants: "{{count}} 个智能体",
     editTeam: "调整分工",
     busy: "当前任务执行中，结束后可切换。",
-    switchSingle: "切换为普通任务",
+    switchSingle: "切换为单智能体",
     preserveHistory: "只影响后续执行，历史消息和协作记录完整保留。",
     replyAgent: "后续答复智能体",
     saveFailed: "切换失败，请重试。",
@@ -123,6 +123,9 @@ export default {
     current: "当前用户消息：{{prompt}}",
     entry: "{{role}}：{{content}}",
   },
+  question: {
+    useBestJudgment: "按你的最佳判断继续。",
+  },
   events: {
     wordInputError:
       "无法读取 Word 文档，请确认文件有效、未加密，并使用 .docx 格式。",
@@ -158,7 +161,7 @@ export default {
     current: "{{model}}（当前会话）",
     empty: "当前 Runtime 没有返回可切换的模型。",
     confirm: "确认切换",
-    unavailable: "未提供模型",
+    unavailable: "由运行时决定",
     loading: "正在读取可用模型",
     switching: "正在切换模型：{{model}}",
     label: "模型：{{model}}",
@@ -189,6 +192,9 @@ export default {
     openCodeLabel: "思考等级：自动；OpenCode ACP 未提供可切换选项",
     openCodeTitle:
       "OpenCode ACP 当前未声明可切换的思考等级，思考过程由当前模型自动决定。",
+    automaticLabel: "思考等级：自动；当前运行时未提供可切换选项",
+    automaticTitle:
+      "当前运行时未声明可切换的思考等级，由模型或运行时自动决定。",
     levels: {
       off: "关闭",
       minimal: "极低",
@@ -219,6 +225,58 @@ export default {
     open: "打开 {{provider}} 窗口",
     continue: "我已完成，继续",
   },
+  executionTarget: {
+    label: "执行路径",
+    manage: "查看执行位置",
+    menuTitle: "本次任务的执行位置",
+    agent: "智能体",
+    executionDevice: "智能体执行",
+    localExecution: "本机执行",
+    builtinExecution: "Agents One 内置运行时",
+    remoteRuntimeHost: "远程 Runtime 设备",
+    managedConnect: "Agents One Connect 远程设备",
+    selfHostedGateway: "自托管 Gateway 远程设备",
+    workspaceDevice: "项目工作区",
+    localWorkspace: "本机 · {{workspace}}",
+    localWorkspaceGrant: "通过 Workspace Grant 共享给远程智能体",
+    noWorkspace: "未选择项目",
+    workspaceUnavailable: "当前 Runtime 未声明工作区访问能力",
+    health: "连接状态",
+    healthHealthy: "可用",
+    healthDegraded: "能力受限",
+    healthUnreachable: "不可达",
+    healthUnsupported: "不支持",
+    healthUnknown: "尚未检查",
+    nativeAuth: "服务商原生登录",
+    nativeAuthAuthenticated: "已登录",
+    nativeAuthUnauthenticated: "未登录",
+    nativeAuthUnknown: "未报告",
+    connectToken: "Connect 凭据",
+    connectTokenConfigured: "已配置",
+    connectTokenMissing: "缺失",
+    connectTokenNeedsReauth: "需要重新授权",
+    usage: "用量额度",
+    usageResets: "{{time}} 重置",
+    usageUnavailable: "服务商暂未提供额度窗口",
+    fileHistoryOpen: "办公项目文件历史",
+    fileHistoryTitle: "办公项目文件历史",
+    fileHistoryHint:
+      "远程智能体写入或删除项目文件前，办公电脑在本机保存的变更前副本。",
+    fileHistoryClose: "关闭文件历史",
+    fileHistoryLoading: "正在读取文件历史…",
+    fileHistoryEmpty: "尚未捕获办公项目文件变更。",
+    fileHistoryDeleted: "已删除",
+    fileHistoryRestore: "恢复此版本",
+    fileHistoryRestoring: "正在恢复…",
+    fileHistoryRestored: "已恢复 {{path}}。",
+    fileHistoryConfirm:
+      "恢复 {{path}}？恢复前的当前内容会先保存为快照，仍可再次撤回。",
+    fileHistoryOperation: {
+      write: "修改",
+      delete: "删除",
+      rollback: "恢复",
+    },
+  },
   permissions: {
     manage: "管理本轮任务权限",
     auto: "自动",
@@ -230,6 +288,22 @@ export default {
     unavailable: "当前 Runtime 未声明可用的写入权限",
     remoteFullHint:
       "可读取、创建和编辑，删除文档不需要再授权确认；操作在远端主机执行",
+    remoteNativeFullHint:
+      "在远端执行设备上使用原生完整权限，不需要关联项目；删除不再二次确认",
+    hostReadOnlyHint:
+      "当前远端 Host 只声明了只读能力；请更新 Host 或启用写入后再切换为可写模式",
+    hostFullUnavailable: "当前远端 Host 未声明完全访问能力",
+    hostFullNeedsProject:
+      "当前远端 Host 只支持关联项目后的完全访问；请先选择项目或更新 Host",
+    officeProcessHint:
+      "文件、终端、Git、测试与构建在办公电脑执行；命令可能访问办公端网络和本机凭据",
+    officeGrantScope:
+      "本轮授权：{{device}} 对项目 {{workspace}} 的读写与命令执行，对话结束后自动撤销。",
+    officeGrantDevice: "远程执行设备",
+    officeGrantWorkspace: "当前项目",
+    officeCommandApproval: "命令逐条确认",
+    officeCommandApprovalHint:
+      "每一条办公端终端命令执行前，都在办公电脑弹窗确认。",
     fullHint: "可读取、创建和编辑，删除文档不需要再授权确认",
   },
   isolation: {

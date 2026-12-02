@@ -122,7 +122,7 @@ Safe provider IDs retain their exact existing cursor and deduplication behavior.
 
 Each pending Gateway tunnel request belongs to its exact Desktop and Connector connections. Disconnect or replacement settles the affected requests and releases capacity without touching newer connections.
 
-The desktop queues requests sharing a Connect endpoint and Runtime so its short-lived sockets cannot replace one another. Other Runtime routes remain concurrent.
+The desktop reuses one persistent multiplexed socket per Connect endpoint, Runtime and gateway token, correlating concurrent responses by requestId. Workspace pulls and Run queries therefore no longer replace or serialize each other, while other Runtime routes remain independent.
 
 The Connector leg receives an opaque unique correlation ID; responses restore the original Desktop request ID. This prevents late responses from matching a reused ID after reconnection. Responses must match their pending Runtime, and requests for unadvertised Runtimes fail explicitly. Replacing a Desktop closes the old connection instead of transferring its pending work.
 

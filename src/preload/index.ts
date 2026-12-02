@@ -27,6 +27,7 @@ import type { GpuPreferenceMode, GpuStatus } from "../shared/gpu";
 import type {
   AgentRuntimeDefinition,
   AgentRuntimeDiagnostics,
+  AgentRuntimeDeviceList,
   AgentRuntimeDraft,
   AgentRuntimeAppearance,
   AgentRuntimeProbe,
@@ -34,10 +35,15 @@ import type {
   AgentRuntimeTaskInput,
 } from "../shared/agent-runtimes";
 import type {
+  OfficeWorkspaceFileSnapshot,
+  OfficeWorkspaceRollbackResult,
+} from "../shared/office-workspace";
+import type {
   RuntimeCommandCatalogSnapshot,
   RuntimeCommandProgress,
   RuntimeCommandRequest,
   RuntimeCommandResult,
+  RuntimeModelOption,
 } from "../shared/runtime-commands";
 import type {
   CreateTaskScheduleInput,
@@ -434,11 +440,13 @@ const agentsOneAPI = {
   previewAgentsOneConnectPairingCode: (
     pairingCode: string,
     runtimeId?: string,
+    connectEndpoint?: string,
   ): Promise<ConnectPairingPreview> =>
     ipcRenderer.invoke(
       "agents-one-connect-preview-pairing-code",
       pairingCode,
       runtimeId,
+      connectEndpoint,
     ),
   completeAgentsOneConnectPairingPreview: (
     sessionId: string,
@@ -458,8 +466,19 @@ const agentsOneAPI = {
       pairingCode,
       draft,
     ),
+  listConnectDevices: (): Promise<AgentRuntimeDeviceList> =>
+    ipcRenderer.invoke("connect-devices-list"),
+  revokeConnectDevice: (deviceId: string): Promise<void> =>
+    ipcRenderer.invoke("connect-device-revoke", deviceId),
+  renameConnectDevice: (deviceId: string, displayName: string): Promise<void> =>
+    ipcRenderer.invoke("connect-device-rename", deviceId, displayName),
   listAgentRuntimes: (): Promise<AgentRuntimeDefinition[]> =>
     ipcRenderer.invoke("list-agent-runtimes"),
+  listAgentRuntimeModels: (
+    runtimeId: string,
+    sessionId?: string,
+  ): Promise<RuntimeModelOption[]> =>
+    ipcRenderer.invoke("list-agent-runtime-models", runtimeId, sessionId),
   listAgentRuntimeAdapters: (): Promise<AgentRuntimeAdapterManifest[]> =>
     ipcRenderer.invoke("list-agent-runtime-adapters"),
   detectLocalCliPaths: (): Promise<Record<string, string | null>> =>
@@ -631,6 +650,22 @@ const agentsOneAPI = {
     input: AgentRuntimeTaskInput,
   ): Promise<AgentRuntimeRun> =>
     ipcRenderer.invoke("start-agent-runtime-task", runtimeId, input),
+  listOfficeWorkspaceSnapshots: (
+    workspace: string,
+    limit?: number,
+  ): Promise<OfficeWorkspaceFileSnapshot[]> =>
+    ipcRenderer.invoke("list-office-workspace-snapshots", workspace, limit),
+  rollbackOfficeWorkspaceSnapshot: (
+    workspace: string,
+    snapshotId: string,
+    expectedSha256?: string,
+  ): Promise<OfficeWorkspaceRollbackResult> =>
+    ipcRenderer.invoke(
+      "rollback-office-workspace-snapshot",
+      workspace,
+      snapshotId,
+      expectedSha256,
+    ),
   getAgentRuntimeCommandCatalog: (
     runtimeId: string,
     sessionId?: string,

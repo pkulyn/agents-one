@@ -1,15 +1,42 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { existsSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import {
   AcpClient,
+  configuredModel,
   contentText,
   model,
   record,
   toolEvent,
   usage as normalizeUsage,
 } from "./opencode-acp.mjs";
+import { fileURLToPath } from "node:url";
+import { basename } from "node:path";
 import { sanitizeEventText } from "../event-stream.mjs";
 import { resolveHostWorkspace } from "./remote-workspace.mjs";
+import { createPiOfficeBridge } from "./pi-office-bridge.mjs";
+import { publishDeclaredOfficeDeliveries } from "./delivery-artifacts.mjs";
+import { detectCommandVersion } from "../native-version.mjs";
+
+const OFFICE_MCP_SCRIPT = fileURLToPath(
+  new URL("./opencode-office-mcp.mjs", import.meta.url),
+);
+
+function antigravityOfficeMcp(officeUrl, token, virtualCwd) {
+  return {
+    type: "stdio",
+    name: "office",
+    command: process.execPath,
+    args: [OFFICE_MCP_SCRIPT],
+    env: [
+      { name: "AGENTS_ONE_OFFICE_BRIDGE_URL", value: officeUrl },
+      { name: "AGENTS_ONE_OFFICE_BRIDGE_TOKEN", value: token },
+      { name: "AGENTS_ONE_OFFICE_VIRTUAL_CWD", value: virtualCwd },
+    ],
+  };
+}
 
 const BASE_ENV_KEYS = [
   "PATH",
@@ -39,9 +66,14 @@ const MANIFEST = {
 const CAPABILITIES = {
   eventStream: { toolEvents: true, modelMetadata: true },
   tasks: { start: true, get: true, cancel: true },
-  permissions: { interactive: true, modes: ["analysis", "safe_write"] },
+  permissions: {
+    interactive: true,
+    modes: ["analysis", "safe_write", "full_access"],
+  },
   sessions: { create: true, resume: true },
-  artifacts: { publish: false, download: false },
+  artifacts: { publish: true, download: true },
+  officeWorkspace: true,
+  modelSelection: true,
 };
 const MAX_OUTPUT_CHARS = 512 * 1024;
 // T3 Code (MIT) ships the same isolation for the 1.5 CLI: it keeps Google
@@ -97,6 +129,84 @@ function localEnvironment(options) {
   return env;
 }
 
+function probeAntigravityAuth(command, options, cwd) {
+  const checkedAt = Date.now();
+  if (!/^agy(?:\.exe)?$/i.test(basename(command)))
+    return Promise.resolve({ checkedAt, state: "unknown" });
+  // The CLI stores the Google sign-in token under its own home. Checking the
+  // file avoids launching a second network CLI during every capability probe.
+  for (const candidate of [
+    join(homedir(), ".gemini", "antigravity-cli", "antigravity-oauth-token"),
+    join(homedir(), ".gemini", "antigravity", "antigravity-oauth-token"),
+  ]) {
+    if (!existsSync(candidate)) continue;
+    try {
+      if (statSync(candidate).size > 0)
+        return Promise.resolve({
+          checkedAt,
+          state: "authenticated",
+          method: "oauth",
+        });
+    } catch {
+      /* fall through to the CLI readiness check */
+    }
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    let stderr = "";
+    let child;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
+    const timer = setTimeout(() => {
+      child?.kill();
+      finish({ checkedAt, state: "unknown" });
+    }, 6_000);
+    try {
+      child = spawn(
+        command,
+        [
+          ...(Array.isArray(options.executableArgs)
+            ? options.executableArgs
+            : []),
+          "models",
+        ],
+        {
+          cwd,
+          env: localEnvironment(options),
+          stdio: ["ignore", "ignore", "pipe"],
+          windowsHide: true,
+        },
+      );
+      child.stderr?.on("data", (chunk) => {
+        if (stderr.length < 2_048) stderr += String(chunk);
+      });
+      child.on("error", () => finish({ checkedAt, state: "unknown" }));
+      child.on("close", (code) =>
+        finish({
+          checkedAt,
+          state:
+            code === 0
+              ? "authenticated"
+              : /sign.?in|log.?in|auth|credential|oauth/i.test(stderr)
+                ? "unauthenticated"
+                : "unknown",
+          ...(code === 0
+            ? { method: "oauth" }
+            : stderr
+              ? { detail: sanitizeEventText(stderr.trim(), 160) }
+              : {}),
+        }),
+      );
+    } catch {
+      finish({ checkedAt, state: "unknown" });
+    }
+  });
+}
+
 function requestedMode(input) {
   return (
     input.execution?.permissionMode ||
@@ -118,12 +228,34 @@ function antigravityLaunchArgs() {
 
 async function execute(run, input, context, options) {
   let terminalStatus = "failed";
+  let officeBridge;
+  let officeMcpServers = [];
   // The AcpClient gates tool calls through the Host permission policy for
   // this mode; the CLI session itself stays on its own advertised mode.
   const mode = requestedMode(input);
   const text = input.input?.text || input.text || "";
   try {
     const cwd = resolveHostWorkspace(options.workspaceRoot);
+    const office = input.officeWorkspace || input.input?.officeWorkspace;
+    if (office) {
+      if (
+        typeof office.grantId !== "string" ||
+        !Array.isArray(office.scopes) ||
+        !context.workspaceBridge
+      )
+        throw new Error("Antigravity Office bridge requires a valid Grant.");
+      officeBridge = createPiOfficeBridge({
+        workspaceBridge: context.workspaceBridge,
+        grantId: office.grantId,
+        hostCwd: cwd,
+        virtualCwd: office.virtualCwd,
+        scopes: office.scopes,
+      });
+      const officeUrl = await officeBridge.listen();
+      officeMcpServers = [
+        antigravityOfficeMcp(officeUrl, officeBridge.token, office.virtualCwd),
+      ];
+    }
     const command =
       typeof options.executablePath === "string" &&
       options.executablePath.trim()
@@ -161,6 +293,7 @@ async function execute(run, input, context, options) {
     const promptTimeoutMs = Number(options.promptTimeoutMs);
     run.client = new AcpClient(child, {
       mode,
+      ...(officeMcpServers.length ? { mcpServers: officeMcpServers } : {}),
       authorizeTool: context.authorizeTool,
       onPermissionDenied: (reason) => {
         run.permissionDenied = reason;
@@ -192,6 +325,7 @@ async function execute(run, input, context, options) {
           });
         const tool = toolEvent(update);
         if (tool) {
+          if (officeMcpServers.length) tool.data.tool.office = true;
           const callId = tool.data?.tool?.callId;
           const previous = callId ? run.toolStates.get(callId) : undefined;
           if (!callId || previous !== tool.type) {
@@ -219,10 +353,39 @@ async function execute(run, input, context, options) {
     // needed for the turn lifecycle.
     const session = await run.client.newSession(cwd, requestedSessionId);
     run.sessionId = session.sessionId;
+    const sessionConfigOptions = Array.isArray(session.result?.configOptions)
+      ? session.result.configOptions
+      : Array.isArray(session.init?.configOptions)
+        ? session.init.configOptions
+        : [];
+    const modelConfig = sessionConfigOptions.find(
+      (item) =>
+        item &&
+        typeof item === "object" &&
+        (item.id === "model" || item.category === "model"),
+    );
+    const currentModel =
+      typeof modelConfig?.currentValue === "string"
+        ? modelConfig.currentValue.trim()
+        : typeof modelConfig?.value === "string"
+          ? modelConfig.value.trim()
+          : "";
+    if (currentModel && !run.model) run.model = { id: currentModel };
+    const requestedModel = input.model || input.input?.model;
+    if (requestedModel) {
+      const updated = await run.client.request("session/set_config_option", {
+        sessionId: run.sessionId,
+        configId: "model",
+        value: requestedModel,
+      });
+      run.model = configuredModel(updated, model(requestedModel));
+    }
     run.model = run.model || model(session.init?.model);
     const result = record(
       await run.client.prompt(
-        text,
+        office
+          ? `[Agents One Office Workspace]\nAll project file and terminal work must use the Office MCP tools (office_read, office_write, office_edit, office_ls, office_grep, office_bash). /office-workspace is the Office project root alias. Do not use WinPC-local paths or local shell for project work.\n\n${text}`
+          : text,
         Number.isFinite(promptTimeoutMs) && promptTimeoutMs > 0
           ? Math.min(promptTimeoutMs, 3_600_000)
           : 300_000,
@@ -237,6 +400,26 @@ async function execute(run, input, context, options) {
         ...(run.model ? { model: run.model } : {}),
         ...(run.usage ? { usage: run.usage } : {}),
       });
+    if (officeBridge) {
+      const written = officeBridge.writtenFiles();
+      for (const artifact of written) {
+        if (run.cancelRequested) break;
+        await context.publishArtifact?.({
+          name: artifact.path,
+          mime: "text/plain",
+          bytes: artifact.bytes,
+          ...(artifact.sha256 ? { sha256: artifact.sha256 } : {}),
+        });
+      }
+      await publishDeclaredOfficeDeliveries({
+        bridge: officeBridge,
+        output: run.output,
+        publishArtifact: context.publishArtifact,
+        published: new Set(written.map((artifact) => artifact.path)),
+        onError: (message) =>
+          emit(run, context, "progress", { summary: message }),
+      });
+    }
     terminalStatus = "succeeded";
   } catch (cause) {
     if (run.cancelRequested) {
@@ -258,6 +441,14 @@ async function execute(run, input, context, options) {
         run.error = "Antigravity shutdown could not be confirmed.";
       }
     }
+    try {
+      await officeBridge?.close();
+    } catch {
+      if (terminalStatus === "succeeded") {
+        terminalStatus = "failed";
+        run.error ||= "Antigravity Office bridge shutdown was not confirmed.";
+      }
+    }
     run.status = terminalStatus;
   }
 }
@@ -271,16 +462,102 @@ async function execute(run, input, context, options) {
  */
 export function createAntigravityAcpAdapter(options = {}) {
   const runs = new Map();
-  const capabilities =
-    options.allowWorkspaceWrites === true
-      ? {
-          ...CAPABILITIES,
-          permissions: { interactive: true, modes: ["analysis", "safe_write"] },
-        }
-      : CAPABILITIES;
+  // The ACP client gates each native tool call by the requested Host mode, so
+  // all three modes are executable. `allowWorkspaceWrites:false` is retained as
+  // an operator opt-out for automatic workspace edits.
+  const capabilities = {
+    ...CAPABILITIES,
+    permissions: {
+      interactive: true,
+      modes: [
+        "analysis",
+        ...(options.allowWorkspaceWrites === false ? [] : ["safe_write"]),
+        "full_access",
+      ],
+    },
+  };
   return {
     manifest: MANIFEST,
     capabilities,
+    nativeVersion: () =>
+      detectCommandVersion(
+        typeof options.executablePath === "string" &&
+          options.executablePath.trim()
+          ? options.executablePath.trim()
+          : "agy",
+        [
+          ...(Array.isArray(options.executableArgs)
+            ? options.executableArgs
+            : []),
+          "--version",
+        ],
+      ),
+    async listModels() {
+      let client;
+      try {
+        const cwd = resolveHostWorkspace(options.workspaceRoot);
+        const command =
+          typeof options.executablePath === "string" &&
+          options.executablePath.trim()
+            ? options.executablePath.trim()
+            : "agy";
+        if (/\.(cmd|bat|ps1)$/i.test(command))
+          throw new Error("Antigravity requires a native executable.");
+        const child = spawn(
+          command,
+          [
+            ...(Array.isArray(options.executableArgs)
+              ? options.executableArgs
+              : []),
+            ...antigravityLaunchArgs(),
+          ],
+          {
+            cwd,
+            env: localEnvironment(options),
+            stdio: ["pipe", "pipe", "pipe"],
+            windowsHide: true,
+          },
+        );
+        client = new AcpClient(child, {
+          mode: "analysis",
+          onUpdate: () => undefined,
+        });
+        const session = await client.newSession(cwd);
+        const configOptions = Array.isArray(session.result?.configOptions)
+          ? session.result.configOptions
+          : Array.isArray(session.init?.configOptions)
+            ? session.init.configOptions
+            : [];
+        const modelOption = configOptions.find(
+          (item) =>
+            item &&
+            typeof item === "object" &&
+            (item.id === "model" || item.category === "model"),
+        );
+        return Array.isArray(modelOption?.options)
+          ? modelOption.options.slice(0, 100).flatMap((item) => {
+              if (!item || typeof item.value !== "string" || !item.value.trim())
+                return [];
+              const label =
+                typeof item.name === "string" && item.name.trim()
+                  ? item.name.trim()
+                  : typeof item.label === "string" && item.label.trim()
+                    ? item.label.trim()
+                    : undefined;
+              return [
+                {
+                  id: item.value.trim(),
+                  ...(label ? { displayName: label } : {}),
+                },
+              ];
+            })
+          : [];
+      } catch {
+        return [];
+      } finally {
+        await client?.close().catch(() => undefined);
+      }
+    },
     async probe() {
       // Passive ACP handshake probe: initialize only — no session, no login
       // flow, no tool execution (the T3 Code health-check boundary).
@@ -318,6 +595,11 @@ export function createAntigravityAcpAdapter(options = {}) {
         const version = agentInfo.version
           ? sanitizeEventText(String(agentInfo.version), 128)
           : undefined;
+        capabilities.nativeAuth = await probeAntigravityAuth(
+          command,
+          options,
+          cwd,
+        );
         return {
           healthy: true,
           capabilities,

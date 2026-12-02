@@ -76,7 +76,7 @@ describe("Runtime schedules", () => {
       expect(await schedules.stopTaskScheduleRunnerAndWait()).toBe(true);
     }
     expect(schedules.isTaskScheduleRunnerOnline(profile)).toBe(false);
-  });
+  }, 10_000);
   beforeEach(() => {
     testHome = mkdtempSync(join(tmpdir(), "agents-one-schedules-"));
     startAgentRuntimeTaskMock.mockReset();

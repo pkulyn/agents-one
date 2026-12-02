@@ -3,6 +3,7 @@ import { t as translate } from "../../../../shared/i18n";
 import type { AgentRuntimeEvent } from "../../../../shared/agent-runtimes";
 import type { RuntimeConversationMessage } from "../../../../shared/runtime-conversations";
 import {
+  attachRuntimeQuestions,
   runtimeConversationToChatMessages,
   runtimeEventsToChatMessages,
   toolNameFromRuntimeSummary,
@@ -170,6 +171,36 @@ describe("runtimeChatMessageAdapter", () => {
     );
   });
 
+  it("marks Office-sourced tool rows without changing local tool rows", () => {
+    const result = runtimeEventsToChatMessages([
+      event("office-call", "tool_call", "正在调用工具：write", {
+        tool: {
+          callId: "office-write",
+          kind: "workspace",
+          name: "write",
+          office: true,
+        },
+      }),
+      event("office-result", "tool_result", "工具 write 已完成", {
+        tool: {
+          callId: "office-write",
+          kind: "workspace",
+          name: "write",
+          outputSummary: "Successfully wrote to collab-proof.txt",
+          office: true,
+        },
+      }),
+      event("local-call", "tool_call", "正在调用工具：read", {
+        tool: { callId: "local-read", kind: "workspace", name: "read" },
+      }),
+    ]);
+
+    expect(result[0]).toMatchObject({ kind: "tool_call", office: true });
+    expect(result[1]).toMatchObject({ kind: "tool_result", office: true });
+    expect(result[2]).toMatchObject({ kind: "tool_call" });
+    expect(result[2]).not.toHaveProperty("office");
+  });
+
   it("merges repeated ACP tool_call snapshots by call id", () => {
     const result = runtimeEventsToChatMessages([
       event("call-pending", "tool_call", "正在调用工具：read", {
@@ -229,6 +260,23 @@ describe("runtimeChatMessageAdapter", () => {
         text: "用户说这是 Agents One 联调测试，需要简单介绍。",
       }),
     ]);
+  });
+
+  it("coalesces Pi token-sized thinking deltas until a tool interrupts", () => {
+    const result = runtimeEventsToChatMessages([
+      event("pi-thought-1", "progress", "I have"),
+      event("pi-thought-2", "progress", "a shell tool"),
+      event("pi-thought-3", "progress", "and permission is full."),
+      event("pi-tool", "tool_call", "受控工作区 bash：pwd"),
+      event("pi-thought-4", "progress", "Now verify the result."),
+    ]);
+
+    const reasoning = result.filter((item) => item.kind === "reasoning");
+    expect(reasoning).toHaveLength(2);
+    expect(reasoning[0]).toMatchObject({
+      text: "I have a shell tool and permission is full.",
+    });
+    expect(reasoning[1]).toMatchObject({ text: "Now verify the result." });
   });
 
   it("keeps each collaboration reply and its event trace on the producing Runtime identity", () => {
@@ -378,6 +426,29 @@ describe("runtimeChatMessageAdapter", () => {
       expect.objectContaining({
         kind: "reasoning",
         text: "先分析任务并准备协作方案。",
+      }),
+    ]);
+  });
+
+  it("does not present Gateway/Office transport retries as model reasoning", () => {
+    const result = runtimeEventsToChatMessages([
+      event(
+        "gateway-retry",
+        "progress",
+        "Gateway 状态查询暂时失败，正在重试（1）。",
+      ),
+      event(
+        "office-retry",
+        "progress",
+        "办公端工作区连接暂时失败：Workspace result failed (HTTP 503).",
+      ),
+      event("real-reasoning", "progress", "先分析任务并准备方案。"),
+    ]);
+
+    expect(result).toEqual([
+      expect.objectContaining({
+        kind: "reasoning",
+        text: "先分析任务并准备方案。",
       }),
     ]);
   });
@@ -997,4 +1068,58 @@ it("replays accepted user corrections after completed tools and before native co
   ]);
   expect(result[1]).toMatchObject({ role: "user", content: "请按国内外分类" });
   expect(result[2]).toMatchObject({ content: "我会按国内外分类。" });
+});
+
+describe("runtime question cards", () => {
+  it("turns the latest unanswered question block into one clarify card", () => {
+    const messages = attachRuntimeQuestions([
+      {
+        id: "u1",
+        kind: "user",
+        role: "user",
+        content: "开始",
+      },
+      {
+        id: "a1",
+        kind: "assistant",
+        role: "agent",
+        content: [
+          "需要确认范围。",
+          "[Agents One 提问]",
+          '{"question":"先改哪个？","choices":["代码","文档"],"allowFreeText":true}',
+          "[/Agents One 提问]",
+        ].join("\n"),
+        agentRuntimeId: "pi-local",
+        agentName: "Pi",
+      },
+    ]);
+    expect(messages).toHaveLength(3);
+    expect(messages[1]).toMatchObject({
+      kind: "assistant",
+      content: "需要确认范围。",
+    });
+    expect(messages[2]).toMatchObject({
+      kind: "clarify",
+      requestId: "runtime-question:a1",
+      question: "先改哪个？",
+      choices: ["代码", "文档"],
+      agentRuntimeId: "pi-local",
+    });
+  });
+
+  it("strips historical blocks without re-opening answered cards", () => {
+    const messages = attachRuntimeQuestions([
+      {
+        id: "a1",
+        kind: "assistant",
+        role: "agent",
+        content:
+          '旧问题\n[Agents One 提问]\n{"question":"旧问题？"}\n[/Agents One 提问]',
+      },
+      { id: "u1", kind: "user", role: "user", content: "按 A 处理" },
+      { id: "a2", kind: "assistant", role: "agent", content: "已完成。" },
+    ]);
+    expect(messages.some((message) => message.kind === "clarify")).toBe(false);
+    expect(messages[0]).toMatchObject({ content: "旧问题" });
+  });
 });

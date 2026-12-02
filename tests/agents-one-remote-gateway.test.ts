@@ -11,6 +11,7 @@ import {
   probeAgentsOneRemoteGateway,
   startAgentsOneRemoteGatewayRun,
   uploadAgentsOneRemoteGatewayArtifact,
+  listAgentsOneRemoteGatewayModels,
 } from "../src/main/agents-one-remote-gateway";
 
 describe("Agents One Remote Gateway run contract", () => {
@@ -56,7 +57,7 @@ describe("Agents One Remote Gateway run contract", () => {
     },
   );
 
-  it("serializes competing sockets on one Connect route without blocking peers", async () => {
+  it("multiplexes competing requests on one persistent Connect route", async () => {
     const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
     const sockets = new Map<string, WebSocket>();
     const requests: string[] = [];
@@ -71,7 +72,10 @@ describe("Agents One Remote Gateway run contract", () => {
         const frame = JSON.parse(raw.toString());
         if (frame.type === "hello") {
           runtimeId = frame.runtimeId;
-          sockets.get(runtimeId)?.close(4002);
+          if (sockets.has(runtimeId)) {
+            // A persistent client must not open a replacement socket.
+            requests.push("replacement-socket");
+          }
           sockets.set(runtimeId, socket);
           socket.send(JSON.stringify({ type: "hello_ack" }));
           return;
@@ -115,19 +119,13 @@ describe("Agents One Remote Gateway run contract", () => {
         );
       const first = expect(query("pi", "first")).rejects.toThrow("HTTP 503");
       await observedFirst;
-      const second = expect(query("pi", "second")).resolves.toMatchObject({
-        id: "second",
-      });
-      try {
-        await expect(query("opencode", "peer")).resolves.toMatchObject({
-          id: "peer",
-        });
-        expect(requests).toEqual(["/runs/first", "/runs/peer"]);
-      } finally {
-        releaseFirst();
-        await Promise.all([first, second]);
-      }
-      expect(requests).toEqual(["/runs/first", "/runs/peer", "/runs/second"]);
+      const second = query("pi", "second");
+      const peer = query("opencode", "peer");
+      await expect(second).resolves.toMatchObject({ id: "second" });
+      await expect(peer).resolves.toMatchObject({ id: "peer" });
+      expect(requests).toEqual(["/runs/first", "/runs/second", "/runs/peer"]);
+      releaseFirst();
+      await first;
     } finally {
       vi.unstubAllEnvs();
       for (const socket of server.clients) socket.terminate();
@@ -328,6 +326,29 @@ describe("Agents One Remote Gateway run contract", () => {
               reasoningSummaries: true,
               toolEvents: true,
             },
+            usageLimits: {
+              checkedAt: 1_795_000_000_000,
+              windows: [
+                {
+                  id: "five_hour",
+                  kind: "session",
+                  label: "5-hour",
+                  usedPercent: 42,
+                },
+                {
+                  id: "seven_day",
+                  kind: "weekly",
+                  label: "Weekly",
+                  usedPercent: 18,
+                  resetsAt: "2026-12-01T00:00:00.000Z",
+                },
+              ],
+            },
+            nativeAuth: {
+              checkedAt: 1_795_000_000_000,
+              state: "authenticated",
+              method: "api_key",
+            },
           },
         }),
         { status: 200, headers: { "content-type": "application/json" } },
@@ -352,6 +373,83 @@ describe("Agents One Remote Gateway run contract", () => {
       transport: "poll",
       reasoningSummaries: true,
       toolEvents: true,
+    });
+    expect(probe.capabilities.usageLimits?.windows).toEqual([
+      {
+        id: "five_hour",
+        kind: "session",
+        label: "5-hour",
+        usedPercent: 42,
+      },
+      {
+        id: "seven_day",
+        kind: "weekly",
+        label: "Weekly",
+        usedPercent: 18,
+        resetsAt: "2026-12-01T00:00:00.000Z",
+      },
+    ]);
+    expect(probe.capabilities.nativeAuth).toEqual({
+      checkedAt: 1_795_000_000_000,
+      state: "authenticated",
+      method: "api_key",
+    });
+  });
+
+  it("merges live probe auth and usage into the static capability report", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/probe")) {
+        return new Response(
+          JSON.stringify({
+            protocolVersion: "1.0",
+            runtimeId: "rt-1",
+            healthy: true,
+            capabilities: {
+              nativeAuth: {
+                checkedAt: 1_795_000_000_000,
+                state: "authenticated",
+                method: "oauth",
+              },
+              usageLimits: {
+                checkedAt: 1_795_000_000_000,
+                windows: [
+                  {
+                    id: "five_hour",
+                    kind: "session",
+                    label: "5-hour",
+                    usedPercent: 37,
+                  },
+                ],
+              },
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          protocolVersion: "1.0",
+          runtimes: [{ runtimeId: "rt-1", displayName: "Runtime 1" }],
+          capabilities: {
+            conversation: { stream: "sse" },
+            tasks: { start: true, cancel: true },
+            modelSelection: true,
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+
+    const probe = await probeAgentsOneRemoteGateway({
+      endpoint: "https://relay.example/agents-one/v1",
+      runtimeId: "rt-1",
+    });
+    expect(probe.healthy).toBe(true);
+    expect(probe.capabilities.nativeAuth?.state).toBe("authenticated");
+    expect(probe.capabilities.usageLimits?.windows[0]).toMatchObject({
+      id: "five_hour",
+      usedPercent: 37,
     });
   });
 
@@ -435,6 +533,46 @@ describe("Agents One Remote Gateway run contract", () => {
       kind: "remote-gateway",
     });
     expect(probe.capabilities.workspaceAccess).toBe(true);
+  });
+
+  it("recognizes the Office Workspace Bridge capability", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          protocolVersion: "1.1",
+          capabilities: {
+            conversation: { stream: "sse" },
+            tasks: { start: true, cancel: true },
+            officeWorkspaceBridge: {
+              enabled: true,
+              protocolVersion: 1,
+              operations: [
+                "workspace.read",
+                "workspace.write",
+                "workspace.process.start",
+              ],
+              maxOperationBytes: 262144,
+              maxConcurrentExecutions: 1,
+            },
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    const probe = await probeAgentsOneRemoteGateway(
+      { endpoint: "https://relay.example/agents-one/v1" },
+      { bearerToken: "gateway-token" },
+    );
+    expect(probe.capabilities.officeWorkspace).toEqual({
+      protocolVersion: 1,
+      operations: [
+        "workspace.read",
+        "workspace.write",
+        "workspace.process.start",
+      ],
+      maxOperationBytes: 262144,
+      maxConcurrentExecutions: 1,
+    });
   });
 
   it("recognizes SDK metadata and run usage nested in response envelopes", async () => {
@@ -646,6 +784,34 @@ describe("Agents One Remote Gateway run contract", () => {
       input?: { model?: string };
     };
     expect(body.input?.model).toBe("custom:deepseek/deepseek-v4-flash");
+  });
+
+  it("forwards the selected reasoning effort to the remote adapter input", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(
+        new Response(
+          JSON.stringify({ id: "run-selected-effort", status: "running" }),
+          { status: 202, headers: { "content-type": "application/json" } },
+        ),
+      );
+
+    await startAgentsOneRemoteGatewayRun(
+      { endpoint: "https://relay.example/agents-one/v1" },
+      {
+        mode: "conversation",
+        text: "使用高强度思考继续。",
+        thinkingLevel: "high",
+        timeoutSeconds: 60,
+        permission: "read",
+      },
+      { bearerToken: "gateway-token" },
+    );
+
+    const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)) as {
+      input?: { thinkingLevel?: string };
+    };
+    expect(body.input?.thinkingLevel).toBe("high");
   });
 
   it("sends uploaded artifact ids inside the v1 run input", async () => {
@@ -1159,5 +1325,44 @@ describe("Agents One Remote Gateway run contract", () => {
     expect(run.error).toContain("agent_offline");
     expect(run.error).toContain("Connector");
     expect(run.events?.[0]?.data.code).toBe("agent_offline");
+  });
+});
+
+describe("Agents One Remote Gateway model catalogue", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("normalizes the Host model list and drops invalid rows", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          models: [
+            {
+              id: "provider/model-a",
+              provider: "provider",
+              displayName: "Model A",
+              reasoningEfforts: ["low", "high"],
+              imageInput: true,
+            },
+            { id: "" },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    const models = await listAgentsOneRemoteGatewayModels(
+      { endpoint: "https://relay.example/agents-one/v1" },
+      { bearerToken: "gateway-token" },
+    );
+    expect(models).toEqual([
+      {
+        id: "provider/model-a",
+        provider: "provider",
+        displayName: "Model A",
+        reasoningEfforts: ["low", "high"],
+        imageInput: true,
+      },
+    ]);
   });
 });

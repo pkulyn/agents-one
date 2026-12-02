@@ -1,3 +1,22 @@
+import { spawnSync } from "node:child_process";
+
+function terminate(child, signal) {
+  if (process.platform === "win32" && Number.isSafeInteger(child.pid)) {
+    // Codex/OpenCode native launchers can spawn their own child process. A
+    // plain TerminateProcess on the wrapper leaves that child holding stdio.
+    spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+      windowsHide: true,
+      stdio: "ignore",
+    });
+    return;
+  }
+  try {
+    child.kill(signal);
+  } catch {
+    /* The deadline reports unconfirmed teardown. */
+  }
+}
+
 /** A kill request is not evidence that process handles have closed. */
 export function createChildShutdown(
   child,
@@ -19,21 +38,16 @@ export function createChildShutdown(
       if (closed) return;
       let escalation, deadline;
       try {
-        if (child.exitCode === null && child.signalCode === null) child.kill();
+        if (child.exitCode === null && child.signalCode === null)
+          terminate(child);
         escalation = setTimeout(() => {
-          if (!closed) {
-            try {
-              child.kill("SIGKILL");
-            } catch {
-              /* The deadline reports unconfirmed teardown. */
-            }
-          }
+          if (!closed) terminate(child, "SIGKILL");
         }, killAfterMs);
         await Promise.race([
           completion,
           new Promise((_, reject) => {
             deadline = setTimeout(
-              () => reject(Error("OpenCode ACP process shutdown timed out.")),
+              () => reject(Error("Native process shutdown timed out.")),
               timeoutMs,
             );
           }),

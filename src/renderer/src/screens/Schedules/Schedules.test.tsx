@@ -139,6 +139,36 @@ describe("Runtime schedules", () => {
     });
   });
 
+  // @lat: [[chat-performance#Hidden schedule pages stop display polling]]
+  it("stops display refresh while hidden and catches up when selected again", async () => {
+    vi.useFakeTimers();
+    const view = render(<Schedules active={false} />);
+    try {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20_000);
+      });
+      expect(listTaskSchedules).not.toHaveBeenCalled();
+      view.rerender(<Schedules active />);
+      await act(async () => {});
+      expect(listTaskSchedules).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(listTaskSchedules).toHaveBeenCalledTimes(2);
+      view.rerender(<Schedules active={false} />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(listTaskSchedules).toHaveBeenCalledTimes(2);
+      view.rerender(<Schedules active />);
+      await act(async () => {});
+      expect(listTaskSchedules).toHaveBeenCalledTimes(3);
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
+  });
+
   it("manages local, web, and remote Runtime schedules together", async () => {
     listTaskSchedules.mockResolvedValueOnce([
       {

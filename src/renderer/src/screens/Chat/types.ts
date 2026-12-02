@@ -4,12 +4,19 @@ export type {
 } from "../../../../shared/attachments";
 
 import type { Attachment } from "../../../../shared/attachments";
+import type {
+  AgentRuntimeKind,
+  AgentRuntimeLocation,
+} from "../../../../shared/agent-runtimes";
 
 export interface ChatMessageAgentIdentity {
   agentRuntimeId?: string;
   agentName?: string;
   agentAvatar?: string | null;
   agentColor?: string | null;
+  /** Provider kind/location drive the default official mark in chat rows. */
+  agentKind?: AgentRuntimeKind;
+  agentLocation?: AgentRuntimeLocation;
   collaborationRole?: string;
   collaborationAssignmentId?: string;
 }
@@ -53,6 +60,8 @@ export interface ChatBubbleMessage {
   agentName?: string;
   agentAvatar?: string | null;
   agentColor?: string | null;
+  agentKind?: AgentRuntimeKind;
+  agentLocation?: AgentRuntimeLocation;
   collaborationRole?: string;
   collaborationAssignmentId?: string;
 }
@@ -72,6 +81,8 @@ export interface ReasoningMessage {
   agentName?: string;
   agentAvatar?: string | null;
   agentColor?: string | null;
+  agentKind?: AgentRuntimeKind;
+  agentLocation?: AgentRuntimeLocation;
   collaborationRole?: string;
 }
 
@@ -83,10 +94,14 @@ export interface ToolCallMessage {
   name: string;
   args: string;
   status?: "running" | "completed" | "failed";
+  /** The tool executed on the Office workspace device, not the Runtime host. */
+  office?: boolean;
   agentRuntimeId?: string;
   agentName?: string;
   agentAvatar?: string | null;
   agentColor?: string | null;
+  agentKind?: AgentRuntimeKind;
+  agentLocation?: AgentRuntimeLocation;
   collaborationRole?: string;
 }
 
@@ -97,11 +112,15 @@ export interface ToolResultMessage {
   callId: string;
   name: string;
   content: string;
+  /** The tool executed on the Office workspace device, not the Runtime host. */
+  office?: boolean;
   attachments?: Attachment[];
   agentRuntimeId?: string;
   agentName?: string;
   agentAvatar?: string | null;
   agentColor?: string | null;
+  agentKind?: AgentRuntimeKind;
+  agentLocation?: AgentRuntimeLocation;
   collaborationRole?: string;
 }
 

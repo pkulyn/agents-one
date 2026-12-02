@@ -90,6 +90,25 @@ export interface ConnectDeviceStatus {
   runtimes?: ConnectRuntimeDescriptor[];
 }
 
+/** Non-secret device identity returned to the desktop device page. */
+export interface ConnectDeviceSummary {
+  deviceId: string;
+  state: ConnectDeviceState;
+  protocolVersion?: string;
+  displayName?: string;
+  lastSeenAt?: number;
+  connectorVersion?: string;
+  deviceFingerprint?: string;
+  createdAt?: number;
+  revokedAt?: number;
+  runtimes?: ConnectRuntimeDescriptor[];
+}
+
+export interface ConnectDeviceList {
+  devices: ConnectDeviceSummary[];
+  checkedAt: number;
+}
+
 export interface ConnectTunnelRequest {
   type: "request";
   requestId: string;
@@ -277,7 +296,7 @@ export function isGatewayV1TunnelPath(path: string): boolean {
   if (!path.startsWith("/") || path.length > 2_048 || path.includes("..")) {
     return false;
   }
-  return /^\/(capabilities|commands\/(?:catalog|execute)|runs(?:\/[A-Za-z0-9._:-]+(?:\/events|\/cancel)?)?|artifacts(?:\/[A-Za-z0-9._:-]+)?|workspace-grants(?:\/[A-Za-z0-9._:-]+(?:\/requests|\/results|\/revoke)?)?)$/.test(
+  return /^\/(capabilities|probe|models|commands\/(?:catalog|execute)|runs(?:\/[A-Za-z0-9._:-]+(?:\/events|\/cancel)?)?|artifacts(?:\/[A-Za-z0-9._:-]+)?|workspace-grants(?:\/[A-Za-z0-9._:-]+(?:\/pull|\/requests|\/results(?:\/[A-Za-z0-9._:-]+)?|\/revoke)?)?)$/.test(
     path,
   );
 }

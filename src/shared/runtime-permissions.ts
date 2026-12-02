@@ -16,9 +16,18 @@ export type RuntimeTaskMode = NonNullable<AgentRuntimeTaskInput["mode"]>;
 export function automaticRuntimeTaskMode(
   runtime: Pick<AgentRuntimeDefinition, "kind" | "location" | "adapterId">,
   _hasWorkspace = false,
+  /** Modes a live probe or cached capability snapshot actually advertises. */
+  permissionModes?: readonly string[],
 ): "analysis" | "safe_write" {
-  if (runtime.kind === "web-agent" || isRemoteCliPilot(runtime))
-    return "analysis";
+  if (runtime.kind === "web-agent") return "analysis";
+  // A remote Agent defaults to automatic only when its Host can actually
+  // execute workspace-confined writes. Older Hosts keep read-only instead of
+  // receiving a mode they will reject at dispatch.
+  if (runtime.location === "remote" || isRemoteCliPilot(runtime)) {
+    if (permissionModes)
+      return permissionModes.includes("safe_write") ? "safe_write" : "analysis";
+    return isRemoteCliPilot(runtime) ? "analysis" : "safe_write";
+  }
   return "safe_write";
 }
 

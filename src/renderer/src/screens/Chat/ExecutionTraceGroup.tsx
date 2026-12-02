@@ -41,7 +41,10 @@ export function ExecutionTraceGroup({
   onAvatarClick?: () => void;
 }): React.JSX.Element {
   const { t } = useI18n();
-  const [open, setOpen] = useState(false);
+  const [state, setState] = useState<"unopened" | "open" | "closed">(
+    "unopened",
+  );
+  const open = state === "open";
   const thoughtCount = items.filter((item) => item.kind === "reasoning").length;
   const callCount = new Set(
     items
@@ -49,7 +52,9 @@ export function ExecutionTraceGroup({
       .map((item) => item.callId),
   ).size;
   const rows: React.JSX.Element[] = [];
-  for (let i = 0; i < items.length; i += 1) {
+  // Do not build hidden tool/reasoning DOM on initial transcript mount.
+  // Keep it mounted after first expansion to preserve the nested open state.
+  for (let i = 0; state !== "unopened" && i < items.length; i += 1) {
     const item = items[i];
     if (item.kind === "reasoning") {
       rows.push(<ReasoningRow key={item.id} msg={item} showAvatar={false} />);
@@ -72,6 +77,8 @@ export function ExecutionTraceGroup({
           name={identity.agentName}
           avatar={identity.agentAvatar}
           color={identity.agentColor}
+          kind={identity.agentKind}
+          location={identity.agentLocation}
           onClick={onAvatarClick}
         />
       ) : (
@@ -85,7 +92,9 @@ export function ExecutionTraceGroup({
           type="button"
           className="chat-execution-trace-summary"
           aria-expanded={open}
-          onClick={() => setOpen((value) => !value)}
+          onClick={() =>
+            setState((value) => (value === "open" ? "closed" : "open"))
+          }
         >
           <span className="chat-execution-trace-title">
             {t("chat.executionTrace.title")}

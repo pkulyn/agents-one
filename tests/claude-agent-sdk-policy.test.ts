@@ -13,6 +13,7 @@ const state = vi.hoisted(() => ({
   }>,
   environment: "one",
   modelSelections: [] as Array<string | undefined>,
+  efforts: [] as string[],
   modelFails: false,
   holdTurn: false,
   compactCount: 0,
@@ -78,6 +79,9 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
       setModel: vi.fn(async (model?: string) => {
         state.modelSelections.push(model);
         if (state.modelFails) throw Error("owned model failure");
+      }),
+      applyFlagSettings: vi.fn(async (settings: { effortLevel?: string }) => {
+        if (settings.effortLevel) state.efforts.push(settings.effortLevel);
       }),
       interrupt: vi.fn(async () => {
         close();
@@ -156,6 +160,7 @@ beforeEach(() => {
   state.eof = false;
   state.environment = "one";
   state.modelSelections = [];
+  state.efforts = [];
   state.modelFails = false;
   state.holdTurn = false;
   state.compactCount = 0;
@@ -221,6 +226,23 @@ it("revalidates configuration on persistent reuse without changing the native se
       () => {},
     ),
   ).rejects.toThrow("owned config refused");
+});
+it("applies a selected reasoning effort to the live SDK session", async () => {
+  const started = await startClaudeAgentSdkProcess(
+    config,
+    { prompt: "first", thinkingLevel: "high" },
+    () => {},
+  );
+  await started.completion;
+  expect(state.efforts).toEqual(["high"]);
+  const next = await startClaudeAgentSdkProcess(
+    config,
+    { prompt: "next", sessionId: "owned-session", thinkingLevel: "low" },
+    () => {},
+  );
+  await next.completion;
+  expect(state.efforts).toEqual(["high", "low"]);
+  expect(state.queries).toHaveLength(1);
 });
 it("does not reuse another project or profile Query with the same provider session id", async () => {
   const first = await startClaudeAgentSdkProcess(

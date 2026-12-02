@@ -104,7 +104,10 @@ describe("ActiveSessionsBar", () => {
     );
 
     expect(screen.getByRole("tab")).toHaveTextContent("读取项目文档");
-    expect(screen.getByTestId("profile-avatar")).toHaveTextContent("Pi 助手");
+    expect(screen.getByAltText("Pi 助手")).toHaveAttribute(
+      "src",
+      "data:image/png;base64,avatar",
+    );
     expect(getAppearance).toHaveBeenCalledWith(
       expect.objectContaining({ runtimeId: "pi" }),
     );
