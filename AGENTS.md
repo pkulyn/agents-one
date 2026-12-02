@@ -1,6 +1,8 @@
-# Harness design principle
+# Product goal and guardrails
 
-Keep the Agents One harness thin. Prefer native agent capabilities, execution and presentation; do not inject generic workflows, mandatory deliverable formats or broad behavioral restrictions into ordinary conversations. Supply only necessary runtime facts and task context. Dangerous operations such as deletion still require clear notice and authorization at the execution boundary.
+Agents One organizes different agents through the thinnest practical integration layer while preserving each agent's native capabilities. Use a shared visual language and consistent interaction feedback to keep the workspace responsive, simple, and visually polished in a way that fits the user's established habits. Standardize common interactions, show real capability differences, and do not replace native execution for visual consistency.
+
+Prefer native agent execution and presentation; do not inject generic workflows, mandatory deliverable formats or broad behavioral restrictions into ordinary conversations. Supply only necessary runtime facts and task context. Dangerous operations such as deletion still require clear notice and authorization at the execution boundary.
 
 # Before starting work
 
@@ -12,6 +14,7 @@ Keep the Agents One harness thin. Prefer native agent capabilities, execution an
 Agents One is a user-facing multi-agent workspace. A small visual adjustment must never silently alter runtime registration, persisted configuration, history data, or agent appearance. Before editing, classify the requested change and follow [the change-safety protocol](./docs/AGENTS_ONE_CHANGE_SAFETY_PROTOCOL.md).
 
 - Prefer the smallest local patch. Reuse existing components and data contracts; do not refactor adjacent layers merely for consistency.
+- For changes to shared components, state, or data contracts, identify their actual consumers and verify affected existing user flows alongside the target flow.
 - For UI-only work, do not edit `src/main/agent-runtimes.ts`, persisted config writers, migrations, IPC contracts, or history reconciliation code unless the request genuinely requires it.
 - If a protected boundary must change, first document its affected data, consumers, regression risks, rollback path, and focused automated/manual checks.
 - Read existing configuration before writing it. Preserve unknown keys and user-managed runtime data; never replace a whole configuration document for a narrow UI change.
