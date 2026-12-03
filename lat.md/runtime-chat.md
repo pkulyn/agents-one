@@ -136,6 +136,14 @@ Lightweight conversations use the active application locale for controls, progre
 
 Collaboration permission and workspace preflight failures are user-visible RuntimeChat system messages. [[src/renderer/src/screens/RuntimeChat/RuntimeChat.tsx]] passes the active UI translator into those preflight helpers and into timeline workspace labels. Their exported fallback behavior remains Chinese for legacy/non-rendered callers; role-name matchers and structured collaboration markers remain bilingual compatibility logic rather than UI copy.
 
+## Task discussion drafts and running time
+
+Quick chat opens on the current task agent. History replaces the message panel, and one completed reply can be appended to a task draft without sending it.
+
+Saved threads retain their own agent identity. Adding a reply neither replaces existing draft text nor alters a running task.
+
+RuntimeChat uses [[src/renderer/src/screens/Chat/TaskExecutionIndicator.tsx#TaskExecutionIndicator]] to show a labeled pulse and the time since the actual run started. Collaboration uses the start of its first started role. The clock updates locally without changing renderer polling; reduced motion disables the pulse, not the time. Terminal runs stop ticking and keep their existing trace duration display.
+
 ## Localized chat entry points
 
 The main conversation's empty-state actions and compact context controls use the active locale for both visible labels and platform-authored prompts.
@@ -704,6 +712,8 @@ Gateway final answers remain separate from provider diagnostics and tool-turn co
 
 ## Permission details and archived agent marks
 
-Runtime permission rows share the same descriptions where capability allows. Remote-only scope and Office command confirmation are separate from the mode rows, with execution permissions unchanged.
+Runtime permission cards show the three standard choices where capabilities allow. Office command confirmation is separate from the permission card.
+
+Applicable full-access tasks put the checkbox in collapsed Office options. Execution permissions and request fields are unchanged.
 
 The archive uses [[src/renderer/src/components/common/AgentAvatar.tsx#AgentAvatar]] for registry and conversation snapshot identities, including remote Pi and provider marks when no custom avatar was supplied. This does not migrate archives or write appearance settings.

@@ -9,12 +9,14 @@ export default function CollaborationAgentPicker({
   runtimes,
   placeholder,
   onChange,
+  optionDetail,
 }: {
   label: string;
   value?: string;
   runtimes: AgentRuntimeDefinition[];
   placeholder: string;
   onChange: (value?: string) => void;
+  optionDetail?: (runtime: AgentRuntimeDefinition) => string;
 }): React.JSX.Element {
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null),
@@ -155,7 +157,14 @@ export default function CollaborationAgentPicker({
                   }}
                 >
                   {avatar(runtime)}
-                  <span>{runtime?.name || placeholder}</span>
+                  <span>
+                    {runtime?.name || placeholder}
+                    {runtime && optionDetail ? (
+                      <small className="agent-picker-option-detail">
+                        {optionDetail(runtime)}
+                      </small>
+                    ) : null}
+                  </span>
                   {runtime?.id === value || (!runtime && !value) ? (
                     <Check size={14} />
                   ) : null}

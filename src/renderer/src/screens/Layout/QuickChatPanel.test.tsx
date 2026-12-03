@@ -121,6 +121,54 @@ describe("QuickChatPanel", () => {
       "Current user message: Continue the review",
     );
   });
+  it("shows a single history view and adds only the chosen reply to the task draft", async () => {
+    const add = vi.fn();
+    render(
+      <QuickChatPanel
+        open
+        runtimes={[runtime]}
+        defaultRuntimeId={runtime.id}
+        profile="default"
+        currentTaskTitle="Target task"
+        onClose={() => undefined}
+        onAddToTask={add}
+      />,
+    );
+    await screen.findByText("Ready");
+    expect(screen.queryByText("Release review")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Recent chats" }));
+    expect(screen.getByText("Release review")).toBeVisible();
+    expect(screen.queryByText("Ready")).not.toBeInTheDocument();
+    expect(
+      screen.queryByPlaceholderText("Message Codex"),
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Release review/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Add to task draft" }));
+    expect(add).toHaveBeenCalledWith(expect.stringContaining("Ready"));
+    expect(add.mock.calls[0][0]).not.toContain("Review it");
+    expect(startAgentRuntimeTask).not.toHaveBeenCalled();
+  });
+  it("defaults a re-opened discussion to the current task agent without showing a different agent's history", async () => {
+    const pi = { ...runtime, id: "pi", kind: "pi" as const, name: "Pi" };
+    const props = {
+      runtimes: [runtime, pi],
+      profile: "default",
+      onClose: vi.fn(),
+      onAddToTask: vi.fn(),
+    };
+    const { rerender } = render(
+      <QuickChatPanel {...props} open={false} defaultRuntimeId={runtime.id} />,
+    );
+    rerender(<QuickChatPanel {...props} open defaultRuntimeId={pi.id} />);
+    expect(await screen.findByPlaceholderText("Message Pi")).toBeVisible();
+    expect(screen.queryByText("Ready")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Recent chats" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Release review/ }),
+    );
+    expect(screen.getByPlaceholderText("Message Codex")).toBeVisible();
+    expect(screen.getByText("Ready")).toBeVisible();
+  });
   it("uses saved order and dispatches to the agent selected from the shared menu", async () => {
     const pi = { ...runtime, id: "pi", kind: "pi" as const, name: "Pi" };
     localStorage.setItem(
@@ -137,7 +185,7 @@ describe("QuickChatPanel", () => {
         onAddToTask={() => undefined}
       />,
     );
-    await screen.findByText("Release review");
+    await screen.findByText("Ready");
     fireEvent.click(screen.getByRole("button", { name: "Select agent" }));
     expect(screen.getAllByRole("menuitemradio")[0]).toHaveTextContent("Pi");
     fireEvent.click(screen.getByRole("menuitemradio", { name: /Pi/ }));

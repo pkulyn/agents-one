@@ -1,16 +1,8 @@
+import { AgentAvatar } from "../../components/common/AgentAvatar";
 import { RuntimeMenuItems, RuntimeAvatar } from "../../components/RuntimeMenu";
 import { automaticRuntimeTaskMode } from "../../../../shared/runtime-permissions";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  Bot,
-  History,
-  LoaderCircle,
-  MessageSquarePlus,
-  Plus,
-  Send,
-  Square,
-  X,
-} from "lucide-react";
+import { History, LoaderCircle, Plus, Send, Square, X } from "lucide-react";
 import toast from "react-hot-toast";
 import { AgentMarkdown } from "../../components/AgentMarkdown";
 import type {
@@ -168,21 +160,6 @@ function eventText(run: AgentRuntimeRun | null, t: Translate): string {
   return t("chat.quickChat.preparingResult");
 }
 
-function transcriptForTask(chat: QuickChatConversation, t: Translate): string {
-  const lines = chat.messages
-    .filter((item) => item.role === "user" || item.role === "agent")
-    .slice(-12)
-    .map((item) => {
-      const who =
-        item.role === "user"
-          ? t("chat.quickChat.transcriptMe")
-          : chat.runtimeName;
-      return `${who}: ${item.content}`;
-    })
-    .join("\n\n");
-  return `${t("chat.quickChat.taskTranscriptIntro")}\n\n${lines}`;
-}
-
 function QuickRuntimeAvatar({
   runtime,
   size = 16,
@@ -191,15 +168,8 @@ function QuickRuntimeAvatar({
   size?: number;
 }): React.JSX.Element {
   return (
-    <span
-      className="quick-chat-avatar"
-      style={runtime?.color ? { background: runtime.color } : undefined}
-    >
-      {runtime?.avatar ? (
-        <img src={runtime.avatar} alt="" />
-      ) : (
-        <Bot size={size} />
-      )}
+    <span className="quick-chat-avatar" aria-hidden="true">
+      <AgentAvatar runtime={runtime ?? { name: "Agent" }} size={size} />
     </span>
   );
 }
@@ -259,7 +229,13 @@ export default function QuickChatPanel({
   const selectedRuntime = runtimeOptions.find(
     (runtime) => runtime.id === selectedRuntimeId,
   );
-  const activeChat = chats.find((chat) => chat.id === activeChatId) ?? null;
+  const activeChat =
+    chats.find(
+      (chat) =>
+        chat.id === activeChatId && chat.runtimeId === selectedRuntimeId,
+    ) ??
+    chats.find((chat) => chat.runtimeId === selectedRuntimeId) ??
+    null;
 
   useEffect(() => {
     if (!selectedRuntimeId && runtimeOptions[0]) {
@@ -269,8 +245,11 @@ export default function QuickChatPanel({
 
   useEffect(() => {
     if (!open) return;
-    requestAnimationFrame(() => textareaRef.current?.focus());
-  }, [open]);
+    if (defaultRuntimeId) setSelectedRuntimeId(defaultRuntimeId);
+    setHistoryOpen(false);
+    const frame = requestAnimationFrame(() => textareaRef.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [open, defaultRuntimeId]);
 
   useEffect(() => {
     if (loadedProfileRef.current !== profile) return;
@@ -667,14 +646,6 @@ export default function QuickChatPanel({
     updateChatMessages,
   ]);
 
-  const addToTask = useCallback(() => {
-    if (!activeChat || activeChat.messages.length === 0) {
-      toast.error(t("chat.quickChat.addToTaskEmpty"));
-      return;
-    }
-    onAddToTask(transcriptForTask(activeChat, t));
-  }, [activeChat, onAddToTask, t]);
-
   if (!open) return null;
 
   return (
@@ -685,7 +656,7 @@ export default function QuickChatPanel({
       <header className="quick-chat-header">
         <div className="quick-chat-title">
           <span className="quick-chat-title-main">
-            {activeChat?.title || t("chat.quickChat.newChat")}
+            {t("chat.quickChat.discussionTitle")}
           </span>
           <span className="quick-chat-title-sub">
             {currentTaskTitle
@@ -698,6 +669,7 @@ export default function QuickChatPanel({
             type="button"
             className="quick-chat-icon-btn"
             onClick={startNewChat}
+            disabled={loading}
             title={t("chat.quickChat.newChat")}
             aria-label={t("chat.quickChat.newChat")}
           >
@@ -706,20 +678,13 @@ export default function QuickChatPanel({
           <button
             type="button"
             className={`quick-chat-icon-btn ${historyOpen ? "active" : ""}`}
+            disabled={loading}
+            aria-pressed={historyOpen}
             onClick={() => setHistoryOpen((value) => !value)}
             title={t("chat.quickChat.recentChats")}
             aria-label={t("chat.quickChat.recentChats")}
           >
             <History size={16} />
-          </button>
-          <button
-            type="button"
-            className="quick-chat-icon-btn"
-            onClick={addToTask}
-            title={t("chat.quickChat.addToTask")}
-            aria-label={t("chat.quickChat.addToTask")}
-          >
-            <MessageSquarePlus size={16} />
           </button>
           <button
             type="button"
@@ -740,6 +705,7 @@ export default function QuickChatPanel({
           aria-label={t("chat.quickChat.selectRuntime")}
           aria-haspopup="menu"
           aria-expanded={pickerOpen}
+          disabled={loading}
           onClick={() => setPickerOpen((value) => !value)}
         >
           <RuntimeAvatar runtime={selectedRuntime} />
@@ -764,7 +730,7 @@ export default function QuickChatPanel({
         )}
       </div>
 
-      {historyOpen && (
+      {historyOpen ? (
         <div className="quick-chat-history" role="list">
           {chats.length === 0 ? (
             <div className="quick-chat-empty-history">
@@ -790,100 +756,107 @@ export default function QuickChatPanel({
             ))
           )}
         </div>
+      ) : (
+        <div className="quick-chat-messages" ref={scrollRef}>
+          {!activeChat || activeChat.messages.length === 0 ? (
+            <div className="quick-chat-empty">
+              <QuickRuntimeAvatar runtime={selectedRuntime} size={18} />
+              <strong>{t("chat.quickChat.newChat")}</strong>
+              <span>{t("chat.quickChat.emptyDescription")}</span>
+            </div>
+          ) : (
+            activeChat.messages.map((item) => (
+              <div
+                key={item.id}
+                className={`quick-chat-message quick-chat-message-${item.role}`}
+              >
+                {item.role !== "user" && (
+                  <QuickRuntimeAvatar runtime={selectedRuntime} size={14} />
+                )}
+                <div className="quick-chat-bubble">
+                  <AgentMarkdown>{item.content}</AgentMarkdown>
+                  {currentTaskTitle &&
+                  item.role === "agent" &&
+                  item.content.trim() ? (
+                    <button
+                      type="button"
+                      className="quick-chat-add-draft"
+                      onClick={() =>
+                        onAddToTask(`${t("chat.quickChat.taskTranscriptIntro")}
+
+${item.content}`)
+                      }
+                    >
+                      {t("chat.quickChat.addToTask")}
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            ))
+          )}
+          {loading && (
+            <div
+              className="quick-chat-progress"
+              role="status"
+              aria-live="polite"
+            >
+              <LoaderCircle size={15} />
+              <span>{progress || t("chat.quickChat.processing")}</span>
+            </div>
+          )}
+        </div>
       )}
 
-      <div className="quick-chat-messages" ref={scrollRef}>
-        {!activeChat || activeChat.messages.length === 0 ? (
-          <div className="quick-chat-empty">
-            <QuickRuntimeAvatar runtime={selectedRuntime} size={18} />
-            <strong>{t("chat.quickChat.newChat")}</strong>
-            <span>{t("chat.quickChat.emptyDescription")}</span>
-            {chats.length > 0 && (
-              <div className="quick-chat-recent">
-                <span>{t("chat.quickChat.recentChats")}</span>
-                {chats.slice(0, 3).map((chat) => (
-                  <button
-                    type="button"
-                    key={chat.id}
-                    onClick={() => {
-                      setActiveChatId(chat.id);
-                      setSelectedRuntimeId(chat.runtimeId);
-                    }}
-                  >
-                    <span>{chat.title}</span>
-                    <small>{chat.runtimeName}</small>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        ) : (
-          activeChat.messages.map((item) => (
-            <div
-              key={item.id}
-              className={`quick-chat-message quick-chat-message-${item.role}`}
-            >
-              {item.role !== "user" && (
-                <QuickRuntimeAvatar runtime={selectedRuntime} size={14} />
-              )}
-              <div className="quick-chat-bubble">
-                <AgentMarkdown>{item.content}</AgentMarkdown>
-              </div>
-            </div>
-          ))
-        )}
-        {loading && (
-          <div className="quick-chat-progress" role="status" aria-live="polite">
-            <LoaderCircle size={15} />
-            <span>{progress || t("chat.quickChat.processing")}</span>
-          </div>
-        )}
-      </div>
-
-      <footer className="quick-chat-composer">
-        <textarea
-          ref={textareaRef}
-          value={input}
-          rows={1}
-          placeholder={
-            selectedRuntime
-              ? t("chat.quickChat.messagePlaceholder", {
-                  name: selectedRuntime.name,
-                })
-              : t("chat.quickChat.selectRuntimePlaceholder")
-          }
-          onChange={(event) => setInput(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey) {
-              event.preventDefault();
-              void send();
+      {!historyOpen && (
+        <footer className="quick-chat-composer">
+          <textarea
+            ref={textareaRef}
+            value={input}
+            rows={1}
+            placeholder={
+              selectedRuntime
+                ? t("chat.quickChat.messagePlaceholder", {
+                    name: selectedRuntime.name,
+                  })
+                : t("chat.quickChat.selectRuntimePlaceholder")
             }
-          }}
-          disabled={!selectedRuntime}
-        />
-        {loading ? (
-          <button
-            type="button"
-            className="quick-chat-send"
-            onClick={() => void stop()}
-            title={t("chat.quickChat.stop")}
-            aria-label={t("chat.quickChat.stop")}
-          >
-            <Square size={15} />
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="quick-chat-send"
-            onClick={() => void send()}
-            disabled={!input.trim() || !selectedRuntime}
-            title={t("chat.quickChat.send")}
-            aria-label={t("chat.quickChat.send")}
-          >
-            <Send size={16} />
-          </button>
-        )}
-      </footer>
+            onChange={(event) => setInput(event.target.value)}
+            onKeyDown={(event) => {
+              if (
+                event.key === "Enter" &&
+                !event.shiftKey &&
+                !event.nativeEvent.isComposing
+              ) {
+                event.preventDefault();
+                void send();
+              }
+            }}
+            disabled={!selectedRuntime}
+          />
+          {loading ? (
+            <button
+              type="button"
+              className="quick-chat-send"
+              onClick={() => void stop()}
+              title={t("chat.quickChat.stop")}
+              aria-label={t("chat.quickChat.stop")}
+            >
+              <Square size={15} />
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="quick-chat-send"
+              onClick={() => void send()}
+              disabled={!input.trim() || !selectedRuntime}
+              title={t("chat.quickChat.send")}
+              aria-label={t("chat.quickChat.send")}
+            >
+              <Send size={16} />
+            </button>
+          )}
+        </footer>
+      )}
     </section>
   );
 }

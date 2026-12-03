@@ -338,6 +338,7 @@ export default {
       "This run grants {{device}} read/write and command execution on {{workspace}}; it is revoked when the conversation ends.",
     officeGrantDevice: "the remote execution device",
     officeGrantWorkspace: "the current project",
+    officeOptions: "Office options",
     officeCommandApproval: "Confirm every command",
     officeCommandApprovalHint:
       "Approve each terminal command on the Office computer before it runs.",

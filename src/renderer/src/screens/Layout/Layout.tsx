@@ -77,13 +77,13 @@ const PINNED_NAV_ITEMS: {
   quickChat?: boolean;
 }[] = [
   { view: "schedules", icon: Clock, labelKey: "navigation.schedules" },
+  { view: "agents", icon: Users, labelKey: "navigation.agents" },
   {
     view: "chat",
     icon: ChatBubble,
     labelKey: "navigation.chat",
     quickChat: true,
   },
-  { view: "agents", icon: Users, labelKey: "navigation.agents" },
 ];
 
 const SIDEBAR_COLLAPSED_KEY = "agents-one.sidebar.collapsed.v1";

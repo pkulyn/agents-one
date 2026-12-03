@@ -140,6 +140,25 @@ describe("Runtime schedules", () => {
   });
 
   // @lat: [[chat-performance#Hidden schedule pages stop display polling]]
+  it("uses configured agent names and provider marks in both places", async () => {
+    render(<Schedules profile="default" />);
+    const task = await screen.findByText("Nightly checks");
+    expect(
+      task
+        .closest('[role="row"]')
+        ?.querySelector(".agent-avatar-mask.is-codex"),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "schedules.newTask" }));
+    const picker = screen.getByRole("combobox", { name: "schedules.runtime" });
+    fireEvent.click(picker);
+    const codex = screen.getByRole("option", { name: /Local Codex/ });
+    expect(codex).toHaveTextContent("Local Codex");
+    expect(codex).not.toHaveTextContent(/\(codex\)/);
+    expect(codex.querySelector(".agent-avatar-mask.is-codex")).toBeTruthy();
+    fireEvent.click(codex);
+    expect(picker).toHaveTextContent("Local Codex");
+  });
+
   it("stops display refresh while hidden and catches up when selected again", async () => {
     vi.useFakeTimers();
     const view = render(<Schedules active={false} />);

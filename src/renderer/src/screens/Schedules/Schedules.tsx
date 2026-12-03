@@ -16,7 +16,8 @@ import {
   Alert,
 } from "../../assets/icons";
 import { useI18n } from "../../components/useI18n";
-import ProfileAvatar from "../../components/common/ProfileAvatar";
+import { AgentAvatar } from "../../components/common/AgentAvatar";
+import CollaborationAgentPicker from "../Layout/CollaborationAgentPicker";
 import type { AgentRuntimeDefinition } from "../../../../shared/agent-runtimes";
 import type { ProjectFolderRecord } from "../../../../shared/project-folders";
 import {
@@ -513,14 +514,6 @@ function Schedules({
     ? taskScheduleRuntimeCategory(selectedRuntime)
     : null;
   const selectedRuntimeIsWeb = selectedRuntimeCategory === "web";
-  const runtimeGroups = (
-    ["local", "web", "remote"] as TaskScheduleRuntimeCategory[]
-  ).map((category) => ({
-    category,
-    runtimes: schedulableRuntimes.filter(
-      (runtime) => taskScheduleRuntimeCategory(runtime) === category,
-    ),
-  }));
   const scheduleCounts = {
     total: schedules.length,
     enabled: schedules.filter((schedule) => schedule.enabled).length,
@@ -734,15 +727,32 @@ function Schedules({
                 <label className="schedules-field-label">
                   {t("schedules.runtime")}
                 </label>
-                <select
-                  className="input"
-                  aria-label={t("schedules.runtime")}
+                <CollaborationAgentPicker
+                  label={t("schedules.runtime")}
                   value={newRuntimeId}
-                  onChange={(e) => {
-                    const runtime = runtimes.find(
-                      (item) => item.id === e.target.value,
+                  placeholder={t("schedules.selectRuntime")}
+                  runtimes={
+                    selectedRuntime &&
+                    !isTaskScheduleRuntimeEligible(selectedRuntime)
+                      ? [
+                          ...schedulableRuntimes,
+                          { ...selectedRuntime, enabled: false },
+                        ]
+                      : schedulableRuntimes
+                  }
+                  optionDetail={(runtime) => {
+                    const category = taskScheduleRuntimeCategory(runtime);
+                    return runtime.kind === "one"
+                      ? t("schedules.categoryBuiltin")
+                      : category
+                        ? t(RUNTIME_CATEGORY_KEY[category])
+                        : "";
+                  }}
+                  onChange={(id) => {
+                    setNewRuntimeId(id || "");
+                    const runtime = schedulableRuntimes.find(
+                      (item) => item.id === id,
                     );
-                    setNewRuntimeId(e.target.value);
                     if (
                       runtime &&
                       taskScheduleRuntimeCategory(runtime) === "web"
@@ -752,36 +762,7 @@ function Schedules({
                       setNewMode("analysis");
                     }
                   }}
-                >
-                  <option value="">{t("schedules.selectRuntime")}</option>
-                  {editingScheduleId &&
-                    selectedRuntime &&
-                    !isTaskScheduleRuntimeEligible(selectedRuntime) && (
-                      <option value={selectedRuntime.id} disabled>
-                        {t("schedules.runtimeUnavailableOption", {
-                          name: selectedRuntime.name,
-                        })}
-                      </option>
-                    )}
-                  {runtimeGroups.map(
-                    (group) =>
-                      group.runtimes.length > 0 && (
-                        <optgroup
-                          key={group.category}
-                          label={t(RUNTIME_CATEGORY_KEY[group.category])}
-                        >
-                          {group.runtimes.map((runtime) => (
-                            <option key={runtime.id} value={runtime.id}>
-                              {t("schedules.runtimeOption", {
-                                name: runtime.name,
-                                kind: runtime.kind,
-                              })}
-                            </option>
-                          ))}
-                        </optgroup>
-                      ),
-                  )}
-                </select>
+                />
                 <div className="schedules-field-hint">
                   {t("schedules.runtimeHint")}
                 </div>
@@ -1134,19 +1115,19 @@ function Schedules({
                       <span>{formatSchedule(schedule.schedule)}</span>
                     </div>
                     <div className="schedules-agent-cell" role="cell">
-                      <ProfileAvatar
-                        name={runtimeName}
-                        color={runtime?.color}
-                        avatar={runtime?.avatar}
-                        defaultLogo={false}
+                      <AgentAvatar
+                        runtime={runtime ?? { name: runtimeName }}
                         size={32}
-                        className="schedules-agent-avatar"
                       />
                       <div className="schedules-agent-copy">
                         <strong>{runtimeName}</strong>
                         {runtimeCategory && (
                           <span>
-                            {t(RUNTIME_CATEGORY_KEY[runtimeCategory])}
+                            {t(
+                              runtime?.kind === "one"
+                                ? "schedules.categoryBuiltin"
+                                : RUNTIME_CATEGORY_KEY[runtimeCategory],
+                            )}
                           </span>
                         )}
                       </div>

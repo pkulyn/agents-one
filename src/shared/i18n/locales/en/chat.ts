@@ -302,7 +302,9 @@ export default {
     follow: "Follow",
     notNow: "Not Now",
   },
+  taskExecution: { running: "Task running", elapsed: "Elapsed" },
   quickChat: {
+    discussionTitle: "Task discussion",
     newChat: "New chat",
     contextIntro:
       "Here is the recent context from this quick chat. Continue the conversation using it.",
@@ -315,8 +317,7 @@ export default {
     submitting: "Submitting to the agent...",
     processing: "The agent is working...",
     preparingResult: "Preparing the result...",
-    taskTranscriptIntro:
-      "Use this quick chat as context and continue working on the current task:",
+    taskTranscriptIntro: "Please consider this note from the discussion:",
     transcriptMe: "Me",
     local: "Local",
     remote: "Remote",
@@ -337,12 +338,12 @@ export default {
     currentTask: "Current task: {{title}}",
     canAddToTask: "Can be added to the current task",
     recentChats: "Recent chats",
-    addToTask: "Add to current task",
+    addToTask: "Add to task draft",
     close: "Close",
     selectRuntime: "Select agent",
     noHistory: "No chat history",
     emptyDescription:
-      "Ask a quick question or have a short discussion, then add it to the current task when needed.",
+      "Discuss separately. Add a useful reply to the task draft when needed.",
     messagePlaceholder: "Message {{name}}",
     selectRuntimePlaceholder: "Select an agent to send a message",
     stop: "Stop",

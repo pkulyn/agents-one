@@ -5788,7 +5788,7 @@ ${reason}`,
       if (payload.runId !== runId || typeof payload.content !== "string") {
         return;
       }
-      chatInputRef.current?.setText(payload.content);
+      chatInputRef.current?.appendText(payload.content);
     };
     window.addEventListener("agents-one:add-chat-to-task", handleAddChatToTask);
     return () =>
@@ -6253,73 +6253,32 @@ ${reason}`,
                                   : t("runtimeChat.permissions.fullHint")}
                               </small>
                             </button>
-                            {remoteFullAccess &&
-                            runtime.location === "remote" ? (
-                              <div className="runtime-permission-context">
-                                {officeWorkspaceProcessAvailable &&
-                                hasSelectedProject ? (
-                                  <>
-                                    <small>
-                                      {t(
-                                        "runtimeChat.permissions.officeProcessHint",
-                                      )}
-                                    </small>
-                                    <small>
-                                      {t(
-                                        "runtimeChat.permissions.officeGrantScope",
-                                        {
-                                          device:
-                                            runtime.name ||
-                                            t(
-                                              "runtimeChat.permissions.officeGrantDevice",
-                                            ),
-                                          workspace:
-                                            workspace
-                                              ?.split(/[/\\]/)
-                                              .filter(Boolean)
-                                              .at(-1) ||
-                                            t(
-                                              "runtimeChat.permissions.officeGrantWorkspace",
-                                            ),
-                                        },
-                                      )}
-                                    </small>
-                                    <label className="runtime-permission-option">
-                                      <input
-                                        type="checkbox"
-                                        checked={officeCommandApproval}
-                                        onChange={(event) =>
-                                          setOfficeCommandApproval(
-                                            event.target.checked,
-                                          )
-                                        }
-                                      />
-                                      <span>
-                                        <strong>
-                                          {t(
-                                            "runtimeChat.permissions.officeCommandApproval",
-                                          )}
-                                        </strong>
-                                        <small>
-                                          {t(
-                                            "runtimeChat.permissions.officeCommandApprovalHint",
-                                          )}
-                                        </small>
-                                      </span>
-                                    </label>
-                                  </>
-                                ) : (
-                                  <small>
-                                    {t(
-                                      "runtimeChat.permissions.remoteNativeFullHint",
-                                    )}
-                                  </small>
-                                )}
-                              </div>
-                            ) : null}
                           </span>
                         ) : null}
                       </span>
+                    ) : null}
+                    {runtime.location === "remote" &&
+                    officeWorkspaceProcessAvailable &&
+                    hasSelectedProject &&
+                    accessMode === "full_access" ? (
+                      <details className="runtime-office-options">
+                        <summary
+                          className="runtime-permission-trigger"
+                          title={t("runtimeChat.permissions.officeOptions")}
+                        >
+                          {t("runtimeChat.permissions.officeOptions")}
+                        </summary>
+                        <label className="runtime-office-options-menu">
+                          <input
+                            type="checkbox"
+                            checked={officeCommandApproval}
+                            onChange={(event) =>
+                              setOfficeCommandApproval(event.target.checked)
+                            }
+                          />
+                          {t("runtimeChat.permissions.officeCommandApproval")}
+                        </label>
+                      </details>
                     ) : null}
                     <button
                       className="chat-model-trigger runtime-chat-model-trigger"
@@ -6902,6 +6861,15 @@ ${reason}`,
                 <MessageList
                   messages={nativeMessages}
                   isLoading={loading}
+                  executionStartedAt={
+                    collaborationExecution?.status === "running"
+                      ? (collaborationExecution.roleRuns.find(
+                          (role) => role.startedAt,
+                        )?.startedAt ?? null)
+                      : taskRun?.status === "running"
+                        ? taskRun.startedAt || null
+                        : null
+                  }
                   // Runtime events already provide the native thinking/tool
                   // rows. Do not add a second generic progress bubble.
                   toolProgress={null}

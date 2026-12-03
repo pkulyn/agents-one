@@ -942,7 +942,7 @@ function Chat({
       if (payload.runId !== runId || typeof payload.content !== "string") {
         return;
       }
-      chatInputRef.current?.setText(payload.content);
+      chatInputRef.current?.appendText(payload.content);
     };
     window.addEventListener("agents-one:add-chat-to-task", handleAddChatToTask);
     return () =>
