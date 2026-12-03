@@ -209,6 +209,11 @@ import { promptRemoteWorkspaceDelete } from "./workspace-delete-prompt";
 import { ConnectOfficeWorkspacePullTransport } from "./office-workspace/connect-transport";
 import { OfficeWorkspaceExecutor } from "./office-workspace/executor";
 import { OfficeWorkspaceFileService } from "./office-workspace/file-service";
+import {
+  matchOfficeDelivery,
+  verifiedOfficeDeliveries,
+  type OfficeDeliveryEvidence,
+} from "./office-workspace/delivery-evidence";
 import { officeWorkspaceSnapshots } from "./office-workspace/snapshot-service";
 import { OfficeWorkspaceGrantService } from "./office-workspace/grant-service";
 import { OfficeWorkspaceProcessService } from "./office-workspace/process-service";
@@ -397,6 +402,7 @@ interface RuntimeRunRecord {
     failures: number;
   };
   officeWorkspace?: {
+    rootPath: string;
     grant: OfficeWorkspaceGrant;
     scheduler: OfficeWorkspacePullScheduler;
     transport: ConnectOfficeWorkspacePullTransport;
@@ -5996,6 +6002,24 @@ function applyAgentsOneRemoteGatewayRun(
  * a provider object into the same local path consumed by native media/artifact
  * components.
  */
+function officeDeliveryArtifact(
+  file: OfficeDeliveryEvidence,
+  remote?: AgentRuntimeArtifact,
+): AgentRuntimeArtifact {
+  const { unavailableReason: _unavailableReason, ...metadata } = remote ?? {};
+  return {
+    ...metadata,
+    kind: "file",
+    label: file.label,
+    path: file.absolutePath,
+    relativePath: file.relativePath,
+    size: file.size,
+    sha256: file.sha256,
+    sourceMachine: "本机项目工作区",
+    changeSummary: `已核验项目中的写入：${file.relativePath}`,
+  };
+}
+
 async function hydrateAgentsOneRemoteGatewayArtifacts(
   config: AgentsOneRemoteGatewayConfig,
   auth: { bearerToken?: string } | undefined,
@@ -6005,10 +6029,32 @@ async function hydrateAgentsOneRemoteGatewayArtifacts(
   artifacts: AgentRuntimeArtifact[] | undefined;
   failures: string[];
 }> {
-  if (!artifacts?.length) return { artifacts, failures: [] };
+  const office = record?.officeWorkspace;
+  const officeFiles =
+    office &&
+    record &&
+    !record.cancelRequested &&
+    record.run.status === "running" &&
+    isAuthorizedWorkspaceRoot(office.rootPath)
+      ? verifiedOfficeDeliveries(
+          office.rootPath,
+          officeWorkspaceSnapshots().list(office.rootPath, 100),
+          record.run.id,
+          office.grant.grantId,
+        )
+      : [];
+  if (!artifacts?.length && !officeFiles.length)
+    return { artifacts, failures: [] };
+  const matched = new Set<string>();
   const hydrated: AgentRuntimeArtifact[] = [];
   const failures: string[] = [];
-  for (const artifact of artifacts) {
+  for (const artifact of artifacts || []) {
+    const original = matchOfficeDelivery(officeFiles, artifact);
+    if (original) {
+      matched.add(original.relativePath);
+      hydrated.push(officeDeliveryArtifact(original, artifact));
+      continue;
+    }
     if (!artifact.id) {
       hydrated.push(artifact);
       continue;
@@ -6023,6 +6069,7 @@ async function hydrateAgentsOneRemoteGatewayArtifacts(
       const collaboration = record?.remoteGateway?.collaboration;
       if (
         collaboration &&
+        !office &&
         !record.cancelRequested &&
         record.run.status === "running"
       ) {
@@ -6082,6 +6129,17 @@ async function hydrateAgentsOneRemoteGatewayArtifacts(
       }`;
       hydrated.push({ ...artifact, unavailableReason: failure });
       failures.push(failure);
+    }
+  }
+  for (const file of officeFiles) {
+    if (!matched.has(file.relativePath)) {
+      hydrated.push(
+        officeDeliveryArtifact(file, {
+          kind: "file",
+          label: file.label,
+          id: `office-delivery-${record!.run.id}-${hydrated.length}`,
+        }),
+      );
     }
   }
   return { artifacts: hydrated, failures };
@@ -6880,7 +6938,13 @@ export async function startAgentRuntimeTask(
               )}`,
             ),
           );
-        record.officeWorkspace = { grant, scheduler, transport, processes };
+        record.officeWorkspace = {
+          rootPath: task.workspace,
+          grant,
+          scheduler,
+          transport,
+          processes,
+        };
         dispatchWorkspaceRef = `office-workspace:${grant.grantId}`;
         dispatchPrompt = `${dispatchPrompt}\n\n[Agents One 办公工作区]\n本轮文件与终端工具通过 Workspace Bridge 在用户办公电脑的当前项目执行。Grant ${grant.grantId}。虚拟根目录 /office-workspace 就是办公项目根目录的别名，/office-workspace/name 与 name 指向同一个项目文件；写入 /office-workspace/name 落到项目根目录是正确行为。终端命令在办公电脑执行，pwd 可能显示真实的办公项目路径，这不是挂载失败。不要把 WinPC 本机文件系统或原生绝对路径当作用户项目。`;
       } else {

@@ -10,7 +10,10 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { stageRemoteCollaborationArtifact } from "./remote-collaboration-artifact";
+import {
+  resolveStagedCollaborationArtifact,
+  stageRemoteCollaborationArtifact,
+} from "./remote-collaboration-artifact";
 
 const roots: string[] = [];
 function root(): string {
@@ -41,6 +44,27 @@ describe("remote collaboration artifact staging", () => {
     expect(readFileSync(join(workspace, one.relativePath))).toEqual(bytes);
     expect(stageRemoteCollaborationArtifact(input(workspace))).toEqual(one);
     expect(one.sha256).toBe(sha256);
+  });
+  it("only reopens the originally staged project path for its owning run", () => {
+    const workspace = root();
+    const staged = stageRemoteCollaborationArtifact(input(workspace));
+    const artifact = {
+      kind: "file" as const,
+      id: "remote-1",
+      label: "result.txt",
+      ...staged,
+    };
+    const file = join(workspace, staged.relativePath);
+    expect(
+      resolveStagedCollaborationArtifact(workspace, "run-1", artifact),
+    ).toBe(file);
+    expect(
+      resolveStagedCollaborationArtifact(workspace, "another-run", artifact),
+    ).toBeUndefined();
+    rmSync(file);
+    expect(
+      resolveStagedCollaborationArtifact(workspace, "run-1", artifact),
+    ).toBeUndefined();
   });
   it("rejects unverified contents and unsafe names", () => {
     const workspace = root();

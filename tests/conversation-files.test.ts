@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   mkdtemp,
@@ -32,6 +33,8 @@ const state = vi.hoisted(() => ({
   profile: "default",
   active: null as { path: string; label: string } | null,
   restore: vi.fn(),
+  officeReceipts: vi.fn(() => []),
+  mediaFile: "",
 }));
 vi.mock("../src/main/runtime-conversation-store", () => ({
   getRuntimeConversation: (id: string) =>
@@ -50,7 +53,13 @@ vi.mock("../src/main/utils", () => ({
 vi.mock("../src/main/agents-one-data-root", () => ({
   agentsOneProfileHome: (profile: string) => join(dir, profile),
 }));
-vi.mock("../src/main/media", () => ({ isAuthorizedMediaPath: () => false }));
+vi.mock("../src/main/media", () => ({
+  isAuthorizedMediaPath: (file: string) =>
+    Boolean(state.mediaFile && file === state.mediaFile),
+}));
+vi.mock("../src/main/office-workspace/snapshot-service", () => ({
+  officeWorkspaceSnapshots: () => ({ list: state.officeReceipts }),
+}));
 vi.mock("../src/main/workspace-authority", () => ({
   resolveAuthorizedWorkspaceId: (id: string) => (id === "project" ? dir : null),
   isAuthorizedWorkspaceRoot: (path: string) => path === dir,
@@ -63,6 +72,8 @@ beforeEach(async () => {
   state.profile = "default";
   state.active = null;
   state.restore.mockReset();
+  state.officeReceipts.mockReset().mockReturnValue([]);
+  state.mediaFile = "";
   state.conversation = {
     id: "c",
     runtimeId: "agent",
@@ -345,4 +356,61 @@ it("restores a saved local artifact inside the authorized project after in-memor
     }),
   ).resolves.toBeNull();
   expect(state.restore).not.toHaveBeenCalled();
+});
+
+// @lat: [[runtime-chat#Runtime Chat Rendering#Office workspace delivery identity]]
+it("opens the verified Office project original and never substitutes its copy after deletion", async () => {
+  const text = "Office proof";
+  const sha256 = createHash("sha256").update(text).digest("hex");
+  const path = join(dir, "report.txt");
+  const copy = join(dir, "cached-report.txt");
+  await writeFile(path, text);
+  await writeFile(copy, text);
+  state.location = "remote";
+  state.conversation.workspaceId = "project";
+  state.active = { path: copy, label: "report.txt" };
+  state.mediaFile = await realpath(copy);
+  state.active.path = state.mediaFile;
+  state.conversation.messages[0].execution = {
+    runId: "office-run",
+    events: [],
+    artifacts: [
+      {
+        kind: "file",
+        label: "report.txt",
+        id: "remote-copy",
+        sha256,
+        size: Buffer.byteLength(text),
+      },
+    ],
+  };
+  state.officeReceipts.mockImplementation(
+    () =>
+      [
+        {
+          path: "report.txt",
+          operation: "write",
+          taskId: "office-run",
+          afterSha256: sha256,
+        },
+      ] as never[],
+  );
+  const ref = {
+    conversationId: "c",
+    messageId: "m",
+    artifactId: "remote-copy",
+  };
+  await expect(resolveConversationFile(ref)).resolves.toMatchObject({
+    path: await realpath(path),
+    deliveryOrigin: "project",
+  });
+  await rm(path);
+  await expect(resolveConversationFile(ref)).resolves.toBeNull();
+  expect(state.restore).not.toHaveBeenCalled();
+  state.conversation.workspaceId = undefined;
+  await expect(resolveConversationFile(ref)).resolves.toMatchObject({
+    path: await realpath(copy),
+    deliveryOrigin: "snapshot",
+  });
+  expect(existsSync(path)).toBe(false);
 });

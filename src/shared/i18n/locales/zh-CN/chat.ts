@@ -10,6 +10,8 @@ export default {
     copyAbsolute: "复制绝对路径",
     copyRelative: "复制相对路径",
     actions: "文件操作",
+    projectOriginal: "项目原件",
+    deliveryCopy: "交付副本",
     document: "文件",
     unavailable: "文件暂不可用，可能已移动或尚未下载。",
   },

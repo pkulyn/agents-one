@@ -6750,6 +6750,14 @@ describe("agent runtime registry", () => {
 
   it("creates and registers an Office Grant for a grant-bound remote Pi run", async () => {
     vi.stubEnv("AGENTS_ONE_ALLOW_INSECURE_LOOPBACK", "1");
+    vi.stubEnv(
+      "AGENTS_ONE_OFFICE_SNAPSHOT_DIR",
+      join(testHome, "office-fixture-snapshots"),
+    );
+    const { officeWorkspaceSnapshots } =
+      await import("../src/main/office-workspace/snapshot-service");
+    const bytes = Buffer.from("office fixture write");
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
     const requests: Array<{ method?: string; url: string; body?: unknown }> =
       [];
     const server = http.createServer((request, response) => {
@@ -6798,6 +6806,19 @@ describe("agent runtime registry", () => {
           return;
         }
         if (url.endsWith("/runs")) {
+          const grant = requests.find((item) =>
+            item.url.endsWith("/workspace-grants"),
+          )?.body as { grantId: string; runId: string };
+          writeFileSync(join(testHome, "office-proof.txt"), bytes);
+          officeWorkspaceSnapshots().recordChange({
+            rootPath: testHome,
+            path: "office-proof.txt",
+            operation: "write",
+            before: null,
+            after: bytes,
+            grantId: grant.grantId,
+            taskId: grant.runId,
+          });
           response.end(
             JSON.stringify({
               id: "office-pi-run",
@@ -6841,7 +6862,18 @@ describe("agent runtime registry", () => {
         fullAccessConfirmed: true,
         workspace: testHome,
       });
-      expect(run).toMatchObject({ status: "succeeded" });
+      expect(run).toMatchObject({
+        status: "succeeded",
+        artifacts: [
+          expect.objectContaining({
+            relativePath: "office-proof.txt",
+            sha256,
+            size: bytes.length,
+          }),
+        ],
+      });
+      const safe = runtimes.toRendererAgentRuntimeRun(run);
+      expect(safe?.artifacts?.[0]).not.toHaveProperty("path");
       const registration = requests.find((item) =>
         item.url.endsWith("/workspace-grants"),
       );

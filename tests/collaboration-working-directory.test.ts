@@ -132,6 +132,10 @@ describe("Main-owned collaboration directory", () => {
     expect(remoteCollaborationStagingDirectory(options)).toBe(
       collaborationWorkingDirectory(bind("pi")),
     );
+    state.record.execution.roleRuns[0].status = "retrying";
+    expect(remoteCollaborationStagingDirectory(options)).toBe(
+      collaborationWorkingDirectory(bind("pi")),
+    );
     state.record.execution.roleRuns[0].status = "succeeded";
     expect(remoteCollaborationStagingDirectory(options)).toBeUndefined();
     state.record.execution.roleRuns[0].status = "running";

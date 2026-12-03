@@ -356,6 +356,10 @@ export default {
     saveInstruction: "保存指令",
     communicating: "正在沟通…",
     sendToAgent: "发送给此智能体",
+    blockedBy:
+      "前置角色「{{role}}」({{agent}}) 尚未完成。发送不会改投其他智能体。",
+    openBlocker: "查看阻塞角色",
+    interventionFailed: "本次介入未完成，请检查当前角色状态后重试。",
     continueTasks: "继续后续任务",
     briefRequired: "请先发送首条任务说明，平台才能安全恢复角色执行。",
   },

@@ -13,6 +13,8 @@ export default {
     copyAbsolute: "Copy absolute path",
     copyRelative: "Copy relative path",
     actions: "File actions",
+    projectOriginal: "Project file",
+    deliveryCopy: "Delivery copy",
     document: "File",
     unavailable:
       "File unavailable. It may have moved or not been downloaded yet.",

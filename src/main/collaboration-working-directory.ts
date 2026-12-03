@@ -114,7 +114,7 @@ export function remoteCollaborationStagingDirectory(options: {
       (item) =>
         item.assignmentId === options.assignmentId &&
         item.runtimeId === options.runtimeId &&
-        item.status === "running",
+        (item.status === "running" || item.status === "retrying"),
     ) ||
     !(
       execution.activeAssignmentId === options.assignmentId ||

@@ -400,6 +400,11 @@ export default {
     saveInstruction: "Save instruction",
     communicating: "Communicating…",
     sendToAgent: "Send to this agent",
+    blockedBy:
+      "Waiting for {{role}} ({{agent}}). This message will not be sent to another agent.",
+    openBlocker: "Open the blocking role",
+    interventionFailed:
+      "The intervention did not complete. Check the current role before retrying.",
     continueTasks: "Continue downstream tasks",
     briefRequired:
       "Send and save the initial task brief before the platform can safely resume this role.",
