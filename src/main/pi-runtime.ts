@@ -12,6 +12,7 @@ import {
   inspectPiVersion,
   verifyPiStrictCapabilities,
 } from "./pi-capabilities";
+import { isReviewedPiVersion } from "./pi-supported-versions";
 import { createPiWriteBoundary } from "./pi-write-boundary";
 import { runtimeRemovalBlockedMessage } from "../shared/runtime-permissions";
 import { spawn, execFile as execFileCallback } from "child_process";
@@ -1318,9 +1319,7 @@ export async function startPiProcess(
   if (configRoot) assertPiNonExecutingConfig(configRoot);
   assertCanStart();
   const liveRpc =
-    Boolean(strict) ||
-    nativeMetadata?.version === "1.4.0" ||
-    nativeMetadata?.version === "1.5.0";
+    Boolean(strict) || isReviewedPiVersion(nativeMetadata?.version);
   const executionArgs = piExecArgs(
     bridgedAuto ? "full_access" : mode,
     runtimePrompt,
@@ -1399,7 +1398,29 @@ export async function startPiProcess(
       stdio: [liveRpc ? "pipe" : "ignore", "pipe", "pipe"],
     },
   );
-  const liveInput = liveRpc ? createPiLiveInput(child) : undefined;
+  const nativeVersion = strict?.version ?? nativeMetadata?.version;
+  // Pi 1.7 acknowledges after prompt preflight. Loading native resources
+  // for bridged automatic or full access can outlast the normal 10s budget.
+  const liveInput = liveRpc
+    ? createPiLiveInput(
+        child,
+        nativeVersion === "1.7.0" && !strict ? 30_000 : undefined,
+      )
+    : undefined;
+  let settleDrain: NodeJS.Timeout | undefined;
+  let rpcInputSettled = false;
+  const finishRpcInput = (): void => {
+    if (rpcInputSettled) return;
+    rpcInputSettled = true;
+    if (process.platform === "win32" && nativeVersion === "1.7.0") {
+      // Pi 1.7 with Node 25 on Windows can abort in libuv on immediate EOF
+      // after agent_settled. Let native settlement drain before closing stdin.
+      settleDrain = setTimeout(() => child.stdin?.end(), 200);
+      return;
+    }
+    child.stdin?.end();
+  };
+  child.once("close", () => clearTimeout(settleDrain));
   let nativeInputError: string | undefined;
   let output = "";
   const recordOutput = (chunk: string): void => {
@@ -1419,7 +1440,7 @@ export async function startPiProcess(
         try {
           const frame = JSON.parse(line);
           liveInput.accept(frame);
-          if (frame.type === "agent_settled") child.stdin?.end();
+          if (frame.type === "agent_settled") finishRpcInput();
         } catch {
           /* Diagnostics remain in the normal event stream. */
         }
@@ -1539,7 +1560,12 @@ export async function startPiProcess(
   }
   return {
     ...(liveInput
-      ? { steer: (text: string) => liveInput.send("steer", text) }
+      ? {
+          steer: (text: string) =>
+            rpcInputSettled
+              ? Promise.reject(Error("Pi input channel is closed."))
+              : liveInput.send("steer", text),
+        }
       : {}),
     worktreePath,
     inputArtifacts: preparedInputs.artifacts,

@@ -551,7 +551,9 @@ export function createRemoteGatewayPlugin({
     const publishArtifact = artifactPublisher(record);
     const applyUpdate = (update) => {
       if (!update || typeof update !== "object") return false;
-      if (update.output) record.output = update.output;
+      // Omitted output leaves a snapshot unchanged; an explicit empty string
+      // clears provisional text after a provider commits a tool turn.
+      if (typeof update.output === "string") record.output = update.output;
       if (update.sessionId) record.sessionId = String(update.sessionId);
       if (update.error) record.error = String(update.error);
       if (Array.isArray(update.artifacts)) {

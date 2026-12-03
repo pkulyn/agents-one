@@ -4154,72 +4154,78 @@ describe("agent runtime registry", () => {
     }
   });
 
-  it("preserves long Hers reasoning text carried in a Gateway reasoning event", async () => {
-    const answer = "Hers 已完成分析。";
-    const reasoning = Array.from(
-      { length: 80 },
-      (_, index) => `第 ${index + 1} 段：逐项核对任务上下文并保留推理细节。`,
-    ).join("\n");
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          id: "remote-run-hers-reasoning",
-          status: "succeeded",
-          output: answer,
-          events: [
-            {
-              id: "evt-hers-reasoning",
-              sequence: 1,
-              type: "reasoning.summary",
-              data: { text: reasoning },
-            },
-            {
-              id: "evt-hers-answer",
-              sequence: 2,
-              type: "assistant.completed",
-              data: { text: answer },
-            },
-          ],
-        }),
-        { status: 202, headers: { "content-type": "application/json" } },
-      ),
-    );
-    try {
-      const { runtimes } = await loadModules();
-      runtimes.saveAgentRuntime({
-        id: "hers-reasoning",
-        name: "Hers",
-        kind: "hermes",
-        location: "remote",
-        enabled: true,
-        config: {
-          endpoint: "https://family-relay.example/agents-one/v1",
-          remoteGateway: { protocol: "agents-one-v1" },
-          transport: "http",
-          timeoutMs: 10_000,
-        },
-      });
-      runtimes.setAgentRuntimeBearerToken("hers-reasoning", "hers-token");
-
-      const run = await runtimes.startAgentRuntimeTask("hers-reasoning", {
-        prompt: "请完整保留思考记录。",
-        mode: "analysis",
-        conversation: true,
-      });
-
-      expect(run.status).toBe("succeeded");
-      expect(run.events).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            type: "progress",
-            detail: reasoning,
+  it.each(["plain", "diagnostic JSONL"])(
+    "preserves the completed Gateway answer and independent reasoning with a %s snapshot",
+    async (snapshot) => {
+      const answer = "Hers 已完成分析。";
+      const reasoning = Array.from(
+        { length: 80 },
+        (_, index) => `第 ${index + 1} 段：逐项核对任务上下文并保留推理细节。`,
+      ).join("\n");
+      const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            id: "remote-run-hers-reasoning",
+            status: "succeeded",
+            output:
+              snapshot === "plain"
+                ? answer
+                : JSON.stringify({ type: "result", result: "" }),
+            events: [
+              {
+                id: "evt-hers-reasoning",
+                sequence: 1,
+                type: "reasoning.summary",
+                data: { text: reasoning },
+              },
+              {
+                id: "evt-hers-answer",
+                sequence: 2,
+                type: "assistant.completed",
+                data: { text: answer },
+              },
+            ],
           }),
-        ]),
+          { status: 202, headers: { "content-type": "application/json" } },
+        ),
       );
-    } finally {
-      fetchMock.mockRestore();
-    }
-  });
+      try {
+        const { runtimes } = await loadModules();
+        runtimes.saveAgentRuntime({
+          id: "hers-reasoning",
+          name: "Hers",
+          kind: "hermes",
+          location: "remote",
+          enabled: true,
+          config: {
+            endpoint: "https://family-relay.example/agents-one/v1",
+            remoteGateway: { protocol: "agents-one-v1" },
+            transport: "http",
+            timeoutMs: 10_000,
+          },
+        });
+        runtimes.setAgentRuntimeBearerToken("hers-reasoning", "hers-token");
+
+        const run = await runtimes.startAgentRuntimeTask("hers-reasoning", {
+          prompt: "请完整保留思考记录。",
+          mode: "analysis",
+          conversation: true,
+        });
+
+        expect(run).toMatchObject({ status: "succeeded", output: answer });
+        expect(run.events).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              type: "progress",
+              detail: reasoning,
+            }),
+          ]),
+        );
+      } finally {
+        fetchMock.mockRestore();
+      }
+    },
+  );
 
   it("accepts delivered media or artifacts without a workspace audit entry", async () => {
     const { runtimes } = await loadModules();
@@ -6571,7 +6577,25 @@ describe("agent runtime registry", () => {
               ],
             },
           }),
-          JSON.stringify({ type: "message_end" }),
+          JSON.stringify({
+            type: "message_end",
+            message: {
+              role: "assistant",
+              stopReason: "toolUse",
+              content: [
+                { type: "text", text: "已完成初查，接下来核对文件。" },
+                { type: "toolCall", id: "next-read", name: "read" },
+              ],
+            },
+          }),
+          JSON.stringify({
+            type: "message_end",
+            message: {
+              role: "assistant",
+              stopReason: "stop",
+              content: [{ type: "text", text: "最终答复" }],
+            },
+          }),
         ].join("\n") + "\n",
       );
       return Promise.resolve({
@@ -6594,6 +6618,16 @@ describe("agent runtime registry", () => {
     expect(run).toMatchObject({ status: "running", sessionId: "pi-session-1" });
     await new Promise((resolve) => setTimeout(resolve, 0));
     const completedPi = await runtimes.getAgentRuntimeRun(run.id);
+    expect(
+      completedPi?.events?.filter(
+        (event) => event.code === "assistant_progress",
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        type: "message",
+        detail: "已完成初查，接下来核对文件。",
+      }),
+    ]);
     expect(completedPi).toMatchObject({
       status: "succeeded",
       sessionId: "pi-session-1",

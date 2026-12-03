@@ -272,7 +272,13 @@ Version health discovery runs without user loader controls, credentials or nativ
 
 Restricted Pi tasks require a reviewed native CLI version before any task content, attachments or workspace preparation reaches the executor. Unknown versions fail with a fixed diagnostic.
 
-[[src/main/pi-capabilities.ts#verifyPiStrictCapabilities]] resolves and binds the actual command and wrapper entry, queries version in a temporary isolated home/config with minimal OS environment and offline resource-disabled flags, and accepts only reviewed Pi 1.4.0 or 1.5.0. Each task rechecks file identity after metadata and before dispatch without a cached approval. Main checks task cancellation across startup waits so Stop cannot be followed by delayed prompt dispatch. Full access retains its explicit project requirement for the local Pi executor; the remote Host adapter does not share this local gate. Version metadata is compatibility evidence for a trusted user-selected CLI; it cannot sandbox a malicious binary or concurrent same-user filesystem changes.
+[[src/main/pi-capabilities.ts#verifyPiStrictCapabilities]] resolves and binds the actual command and wrapper entry, queries version in a temporary isolated home/config with minimal OS environment and offline resource-disabled flags, and accepts only exact reviewed Pi 1.4.0, 1.5.0 or 1.7.0. Each task rechecks file identity after metadata and before dispatch without a cached approval. Main checks task cancellation across startup waits so Stop cannot be followed by delayed prompt dispatch. Full access retains its explicit project requirement for the local Pi executor; the remote Host adapter does not share this local gate. Version metadata is compatibility evidence for a trusted user-selected CLI; it cannot sandbox a malicious binary or concurrent same-user filesystem changes.
+
+## Pi 1.7.0 native compatibility
+
+Pi 1.7.0 uses the existing restricted CLI and live RPC paths, with no permission expansion. Windows task RPC briefly drains settlement before closing stdin to avoid the observed Pi 1.7.0/Node 25 libuv exit fault.
+
+[[src/main/pi-supported-versions.ts#isReviewedPiVersion]] keeps strict verification and task RPC selection aligned. When Pi 1.7.0 loads native resources in bridged automatic or full access, [[src/main/pi-live-input.ts#createPiLiveInput]] allows up to 30 seconds for the initial RPC acknowledgement, without extending steering or overall task deadlines. The opt-in native test (`AGENTS_ONE_TEST_PI_1_7` set to an actual Pi 1.7.0 CLI path) uses loopback model responses and isolated native configuration. It checks baseline tool exposure, read-only writes refused, automatic local edit allowed, out-of-scope write and terminal calls denied, disabled ambient extensions, model discovery, final settlement, and cancellation. Unknown versions, including prereleases, still fail closed in restricted modes.
 
 ## Pi restricted task environment
 
@@ -689,3 +695,15 @@ A smooth jump re-anchors at scroll end if revealed rows changed the scroll heigh
 When reading above the live tail, fresh Runtime output starts a slowly rotating cyan edge. Terminal states or three seconds of unchanged output settle to a closed ring; reduced-motion settings keep it static.
 
 Only visible output and trace activity can restart the effect. Polling unchanged state or removing a finished sibling cannot restart it. Arrival at the end and existing scroll anchoring still control button visibility.
+
+## Completed review answers and native progress
+
+Gateway final answers remain separate from provider diagnostics and tool-turn commentary. Collaboration pauses at an acceptance role with no final answer instead of forwarding a synthetic handoff to final sign-off.
+
+[[src/shared/runtime-output.ts#summarizeTaskOutput]] distinguishes supported provider frames from plain responses containing JSON evidence. Gateway reconciliation keeps a full plain snapshot, but uses `assistant.completed` when a diagnostic snapshot would hide the answer. Local Pi and One publish committed assistant text from tool turns as `assistant_progress`; remote Pi Hosts send the same progress through `run.status`, which [[src/shared/agent-event-stream.ts#agentEventTimelineEntry]] renders as an assistant message. A progress entry is never a final answer. If a native agent emits no user-facing text, Agents One does not invent progress from reasoning or tools.
+
+## Permission details and archived agent marks
+
+Runtime permission rows share the same descriptions where capability allows. Remote-only scope and Office command confirmation are separate from the mode rows, with execution permissions unchanged.
+
+The archive uses [[src/renderer/src/components/common/AgentAvatar.tsx#AgentAvatar]] for registry and conversation snapshot identities, including remote Pi and provider marks when no custom avatar was supplied. This does not migrate archives or write appearance settings.

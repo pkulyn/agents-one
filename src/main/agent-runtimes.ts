@@ -1,3 +1,7 @@
+import {
+  cleanPiAssistantText,
+  summarizeTaskOutput,
+} from "../shared/runtime-output";
 import { DEFAULT_ONE_THINKING_LEVEL } from "../shared/one-thinking";
 import {
   runtimeSkillPrompt,
@@ -1837,6 +1841,24 @@ function appendOutputEvent(
           );
         }
         if (message?.role === "assistant") {
+          if (
+            frame.type === "message_end" &&
+            message.stopReason !== "error" &&
+            message.stopReason !== "aborted" &&
+            items.some((block) => block.type === "toolCall")
+          ) {
+            const text = cleanPiAssistantText(
+              items
+                .filter((item) => item.type === "text")
+                .map(piText)
+                .join(""),
+            );
+            if (text)
+              appendRuntimeEvent(record, "message", compactText(text), {
+                code: "assistant_progress",
+                detail: text,
+              });
+          }
           for (const item of items) {
             if (item.type === "toolCall") {
               const name = toolName(item.name);
@@ -1852,18 +1874,6 @@ function appendOutputEvent(
                   tool: toolEvidence(name, item.arguments, undefined, id),
                 },
               );
-            } else if (
-              kind === "one" &&
-              frame.type === "message_end" &&
-              item.type === "text" &&
-              items.some((block) => block.type === "toolCall")
-            ) {
-              const text = piText(item);
-              if (text.trim())
-                appendRuntimeEvent(record, "message", compactText(text), {
-                  code: "assistant_progress",
-                  detail: text,
-                });
             } else if (item.type === "thinking") {
               const thought = piText(item);
               if (thought.trim()) {
@@ -5843,12 +5853,11 @@ function applyAgentsOneRemoteGatewayRun(
       })().catch(() => requests.delete(request.id));
     }
   }
-  const assistantOutput = remoteRun.events?.length
-    ? [...remoteRun.events]
-        .reverse()
-        .find((event) => event.type === "assistant.completed")
-        ?.data?.text?.trim()
-    : undefined;
+  const assistantOutput = remoteRun.events?.findLast(
+    (event) =>
+      event.type === "assistant.completed" &&
+      Boolean(event.data?.text?.trim() || event.data?.summary?.trim()),
+  )?.data;
   // Some older Hers adapters put the final response in a reasoning.summary
   // event's `text` field. Only recover that malformed shape for a terminal
   // run with no canonical assistant.completed event; ordinary reasoning
@@ -5867,13 +5876,24 @@ function applyAgentsOneRemoteGatewayRun(
         : undefined
       : undefined;
   const reportedOutput = remoteRun.output?.trim();
+  const reportedSummary = reportedOutput
+    ? summarizeTaskOutput(reportedOutput)
+    : undefined;
+  // Prefer the full plain snapshot, but don't let a JSONL/diagnostic snapshot
+  // hide the canonical final answer. Event text may be shorter than the snapshot.
   const finalOutput =
-    (reportedOutput && !isGenericRuntimeFailureText(reportedOutput)
+    (reportedOutput &&
+    !isGenericRuntimeFailureText(reportedOutput) &&
+    !reportedSummary?.hasStructuredEvents
       ? reportedOutput
       : undefined) ||
-    assistantOutput ||
+    assistantOutput?.text?.trim() ||
+    assistantOutput?.summary?.trim() ||
+    reportedSummary?.finalText ||
     legacyAnswer ||
-    reportedOutput;
+    (reportedOutput && isGenericRuntimeFailureText(reportedOutput)
+      ? reportedOutput
+      : undefined);
   if (remoteRun.events?.length) {
     appendRemoteGatewayEvents(record, remoteRun.events, finalOutput);
   }
@@ -5922,6 +5942,7 @@ function applyAgentsOneRemoteGatewayRun(
     return finishRuntimeRun(record, "failed", {
       sessionId:
         remoteRun.conversationId ?? remoteRun.sessionId ?? record.run.sessionId,
+      output: undefined,
       error:
         "Gateway 已报告运行完成，但未返回 assistant.completed 或最终答复。请让插件先持久化 assistant.completed（data.text），并在终态快照中保留 output。",
       model: mergedModel,
@@ -5934,7 +5955,7 @@ function applyAgentsOneRemoteGatewayRun(
   if (remoteRun.status !== "running") {
     if (record.terminationStatus === "timed_out") {
       return finishRuntimeRun(record, "timed_out", {
-        output: remoteRun.output ?? finalOutput ?? record.run.output,
+        output: finalOutput ?? record.run.output,
         sessionId:
           remoteRun.conversationId ??
           remoteRun.sessionId ??
@@ -5952,7 +5973,7 @@ function applyAgentsOneRemoteGatewayRun(
       record.workspaceGateway &&
       record.workspaceGateway.gateway.audit.length === 0 &&
       !hasRemoteWorkspaceOutcome(
-        remoteRun.output ?? finalOutput,
+        finalOutput,
         remoteRun.events,
         remoteRun.artifacts,
         listAgentRuntimes()
@@ -5961,7 +5982,7 @@ function applyAgentsOneRemoteGatewayRun(
       )
     ) {
       return finishRuntimeRun(record, "failed", {
-        output: remoteRun.output ?? finalOutput ?? record.run.output,
+        output: finalOutput ?? record.run.output,
         sessionId:
           remoteRun.conversationId ??
           remoteRun.sessionId ??
@@ -5974,7 +5995,12 @@ function applyAgentsOneRemoteGatewayRun(
       });
     }
     return finishRuntimeRun(record, remoteRun.status, {
-      output: remoteRun.output ?? finalOutput ?? record.run.output,
+      // A running snapshot can contain provisional text. Success can carry
+      // artifacts with no final answer, but must not promote that text.
+      output:
+        remoteRun.status === "succeeded"
+          ? finalOutput
+          : (finalOutput ?? record.run.output),
       sessionId:
         remoteRun.conversationId ?? remoteRun.sessionId ?? record.run.sessionId,
       error: remoteRun.error ?? record.run.error,
@@ -5986,7 +6012,7 @@ function applyAgentsOneRemoteGatewayRun(
   const next: AgentRuntimeRun = {
     ...record.run,
     status: remoteRun.status,
-    output: remoteRun.output ?? finalOutput ?? record.run.output,
+    output: finalOutput ?? record.run.output,
     sessionId:
       remoteRun.conversationId ?? remoteRun.sessionId ?? record.run.sessionId,
     error: remoteRun.error ?? record.run.error,

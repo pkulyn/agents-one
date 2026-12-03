@@ -166,7 +166,7 @@ Archived task rows and expanded project children retain their agent avatars, usi
 
 Registry identity is resolved by the archived runtime ID or conversation metadata; historical snapshots survive removed runtimes and registry read failures. Native conversations use the Hermes identity.
 
-[[src/renderer/src/components/settings/ArchivePane.tsx]] loads appearance metadata through existing read APIs, including tasks without a workspace. Project cards retain folder icons; missing task avatars fall back to a bot icon. Archive markers, conversation data and restore/delete behavior are unchanged.
+[[src/renderer/src/components/settings/ArchivePane.tsx]] loads appearance metadata through existing read APIs, including tasks without a workspace. Project cards retain folder icons. Task rows use the shared [[src/renderer/src/components/common/AgentAvatar.tsx#AgentAvatar]] so an identified provider without a custom image still has its mark; only unresolved task identity uses the generic bot. Archive markers, conversation data and restore/delete behavior are unchanged.
 
 ## Parallel Runtime selection
 

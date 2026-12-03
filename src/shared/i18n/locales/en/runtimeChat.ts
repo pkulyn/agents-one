@@ -318,8 +318,6 @@ export default {
     auto: "Auto",
     readOnly: "Read only",
     fullAccess: "Full access",
-    workspaceAutoHint:
-      "Use this agent’s supported read and write tools in its remote workspace.",
     autoHint:
       "Read, query, create and edit; document deletion requires confirmation",
     readOnlyHint:
@@ -327,8 +325,7 @@ export default {
     unavailable: "This Runtime did not declare usable write permissions",
     remoteFullHint:
       "Read, create and edit on the remote host; deletion needs no further confirmation",
-    remoteNativeFullHint:
-      "Native full capabilities on the remote execution host; no linked project is required and deletion needs no second confirmation",
+    remoteNativeFullHint: "Full access runs on the remote device.",
     hostReadOnlyHint:
       "This remote Host only declares read-only access. Update the Host or enable writes before using Auto or Full access.",
     hostFullUnavailable:

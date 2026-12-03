@@ -77,6 +77,17 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line", async 
         send({ type: "agent_end", messages: [{ role: "assistant", stopReason: "stop", usage: { input: 5, output: 3, totalTokens: 8 } }] });
         break;
       }
+      if (request.message === "progress" || request.message === "progress-only") {
+        send({ type: "message_start", message: { role: "assistant" } });
+        send({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "正在核对" } });
+        send({ type: "message_end", message: { role: "assistant", stopReason: "toolUse", content: [{ type: "text", text: "正在核对" }, { type: "toolCall" }] } });
+        if (request.message === "progress") {
+          send({ type: "message_start", message: { role: "assistant" } });
+          send({ type: "message_end", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "已核对" }] } });
+        }
+        send({ type: "agent_end", messages: [{ role: "assistant", stopReason: "stop" }] });
+        break;
+      }
       const output = (request.message === "pending" ? "waiting" : resume ? "续聊" : "你好") + (thought ? ":" + thought : "");
       send({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: output } });
       if (request.message === "pending") break;
@@ -382,3 +393,30 @@ test("Pi full_access runs natively without an Office Grant", async () => {
   );
   assert.equal(completed?.data?.usage?.contextWindowTokens, 1000);
 });
+
+for (const [prompt, final] of [
+  ["progress", "已核对"],
+  ["progress-only", ""],
+]) {
+  test(`Pi keeps ${prompt} commentary separate from the final answer`, async () => {
+    const f = fixture();
+    const started = await f.start(prompt);
+    const finished = await waitFor(
+      f,
+      started.vendorRunId,
+      (run) => run.status !== "running",
+    );
+    assert.equal(finished.output || "", final);
+    assert.deepEqual(
+      f.events
+        .filter((event) => event.data?.code === "assistant_progress")
+        .map((event) => event.data.text),
+      ["正在核对"],
+    );
+    assert.equal(
+      f.events.find((event) => event.type === "assistant.completed")?.data
+        .text || "",
+      final,
+    );
+  });
+}

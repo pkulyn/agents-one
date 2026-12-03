@@ -501,6 +501,8 @@ export function agentEventTimelineEntry(
             event.data?.summary
           : event.data?.summary || event.data?.text;
   if (!summary || event.type === "assistant.delta") return undefined;
+  const assistantProgress =
+    event.type === "run.status" && event.data?.code === "assistant_progress";
   const type =
     event.type === "run.started"
       ? "started"
@@ -518,11 +520,12 @@ export function agentEventTimelineEntry(
               ? "tool_result"
               : event.type === "artifact.created"
                 ? "artifact_published"
-                : event.type === "assistant.completed"
+                : event.type === "assistant.completed" || assistantProgress
                   ? "message"
                   : "progress";
   const detail =
     (event.type === "reasoning.summary" ? reasoningText : undefined) ||
+    (assistantProgress ? event.data?.text : undefined) ||
     event.data?.detail ||
     event.data?.error ||
     event.data?.code ||

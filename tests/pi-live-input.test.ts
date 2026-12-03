@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import type { ChildProcess } from "node:child_process";
 import { describe, it, expect, vi } from "vitest";
 import { createPiLiveInput } from "../src/main/pi-live-input";
-function fixture(): {
+function fixture(promptAcknowledgementMs?: number): {
   child: ChildProcess;
   frames: Array<Record<string, unknown>>;
   channel: ReturnType<typeof createPiLiveInput>;
@@ -18,7 +18,11 @@ function fixture(): {
       }),
     },
   });
-  return { child, frames, channel: createPiLiveInput(child) };
+  return {
+    child,
+    frames,
+    channel: createPiLiveInput(child, promptAcknowledgementMs),
+  };
 }
 describe("live Pi input acknowledgement", () => {
   it("keeps consecutive input requests independent and waits for the matching acknowledgement", async () => {
@@ -48,6 +52,27 @@ describe("live Pi input acknowledgement", () => {
       error: "rejected by runtime",
     });
     await check;
+  });
+  it("allows native prompt preflight more time without extending steering deadlines", async () => {
+    vi.useFakeTimers();
+    try {
+      const { channel, frames } = fixture(30_000);
+      const prompt = channel.send("prompt", "slow startup");
+      const steer = expect(channel.send("steer", "change")).rejects.toThrow(
+        "timed out",
+      );
+      await vi.advanceTimersByTimeAsync(12_000);
+      await steer;
+      channel.accept({ type: "response", id: frames[0].id, success: true });
+      await expect(prompt).resolves.toBeUndefined();
+      const never = expect(
+        channel.send("prompt", "stalled startup"),
+      ).rejects.toThrow("timed out");
+      await vi.advanceTimersByTimeAsync(30_000);
+      await never;
+    } finally {
+      vi.useRealTimers();
+    }
   });
   it("rejects pending input when the process ends", async () => {
     const { channel, child } = fixture();
