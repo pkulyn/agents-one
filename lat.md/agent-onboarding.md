@@ -1,6 +1,6 @@
 # Agent Onboarding
 
-新增智能体采用仅影响 Renderer 的三步向导，将 One 模型 API 配置与本地、远程、网页智能体接入并列呈现，而不改变既有 Runtime 保存、凭据存储或连接探测契约。
+新增智能体采用仅影响 Renderer 的三步向导，将 One 模型 API 配置与本地和远程智能体接入并列呈现，而不改变既有 Runtime 保存、凭据存储或连接探测契约。
 
 ## Agent management modes
 
@@ -18,13 +18,13 @@ The main workspace is master-detail for paired devices only. The sidebar lists `
 
 ## Three-step flow
 
-第一步可选择配置内置 One 智能体，或按运行位置选择本地、远程、网页智能体；第二步配置头像、颜色、可自定义名称、智能体 ID 和接入类型；第三步才展示连接所需字段。One 已随应用内置，配置模型供应商、API 地址、模型 ID 和 API Key 后即可使用内置工具与执行能力。多个 One Runtime 使用独立 ID 和凭据；默认 ID 会避让已有项，重复 ID 会在探测与保存前阻止。已接入智能体仍使用原有管理表单，不进入该向导。
+第一步可选择配置内置 One 智能体，或按运行位置选择本地和远程智能体；第二步配置头像、颜色、可自定义名称、智能体 ID 和接入类型；第三步才展示连接所需字段。One 已随应用内置，配置模型供应商、API 地址、模型 ID 和 API Key 后即可使用内置工具与执行能力。多个 One Runtime 使用独立 ID 和凭据；默认 ID 会避让已有项，重复 ID 会在探测与保存前阻止。已接入智能体仍使用原有管理表单，不进入该向导。
 
 One 在独立的智能体配置页中管理；接入工作台仍把 One 列在本机分组，单击后直接进入配置页，不把 One 当作可撤销的已连接设备。任务对话时，One 与已接入 Runtime 仍是由用户选择的平行对象，One 不默认调度其他 Runtime，见 [[sidebar-navigation#Parallel Runtime selection]]。One 类型使用独立 SVG 标识，本地接入项使用带终端与状态提示的 SVG 标识。
 
 ## Minimal connection data
 
-本地智能体只要求可执行文件；新建本地智能体流程不展示模型覆盖、旧版默认 Agent 和 ACP 参数，已有配置仍可兼容读取。网页智能体只要求 Provider 和隔离登录档案；远程智能体统一使用 Gateway v1。受控工作区网关地址和 Token 属于高级兼容配置，不属于推荐配对流程的必填项。
+本地智能体只要求可执行文件；新建本地智能体流程不展示模型覆盖、旧版默认 Agent 和 ACP 参数，已有配置仍可兼容读取。远程智能体统一使用 Gateway v1。受控工作区网关地址和 Token 属于高级兼容配置，不属于推荐配对流程的必填项。
 
 ## Remote connection profiles
 
@@ -78,10 +78,6 @@ Connected remote Runtimes are grouped by the non-secret Connect device identity 
 
 ## Timeout presentation
 
-底层 Runtime 继续以 `timeoutMs` 保存，界面以秒显示和编辑，本地、远程、网页类型默认均为 300 秒。该值限制连接检测与对话请求的等待时间，超过后向用户呈现连接异常。
+底层 Runtime 继续以 `timeoutMs` 保存，界面以秒显示和编辑，本地和远程类型默认均为 300 秒。该值限制连接检测与对话请求的等待时间，超过后向用户呈现连接异常。
 
-## Web agent opt-in
-
-网页类型始终可选并可进入配置步骤；新增和管理页顶部不展示 Provider 横幅。配置区使用“网页智能体（实验性）”总开关，默认关闭，显式确认启用后展开 Provider 和登录档案；关闭时收起字段并保留当前草稿与向导步骤。
-
-开关复用已有策略 IPC 和持久化，用户无需设置开发环境变量。取消确认或保存失败保持关闭；紧急停用和策略读取失败仍禁止开启。已启用状态在重开时保持，只有关闭后才停止网页执行，见 [[web-agent-runtime#Release policy]]。
+已退役的网页智能体不再作为接入类型，见 [[web-agent-runtime]]。

@@ -41,7 +41,7 @@ Agents One Connector runs separately from the desktop. On Windows, its device to
 
 ### WebView and external content
 
-Web Agent pages and previews contain untrusted remote content. Navigation allowlists, hardened web preferences, isolated sessions, permission denial, and the preload IPC allowlist are security controls. Logging in to a third-party site grants that site the data and permissions visible in its isolated session. Agents One does not bypass third-party access controls, CAPTCHAs, subscriptions, or terms of service.
+Embedded previews contain untrusted remote content. Navigation allowlists, hardened web preferences, isolated sessions, permission denial, and the preload IPC allowlist are security controls. Logging in to a third-party site grants that site the data and permissions visible in its isolated session. Agents One does not bypass third-party access controls, CAPTCHAs, subscriptions, or terms of service.
 
 ### Updates and build artifacts
 

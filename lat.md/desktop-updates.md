@@ -32,7 +32,7 @@ Every required scenario records Pass, Fail, Blocked, N/A, or an explicitly appro
 
 A replacement desktop must retain accepted mobile access and agent onboarding behavior. A clean branch and passing tests are insufficient when that branch omits cumulative features.
 
-The Windows after-pack hook invokes `scripts/verify-desktop-resource.mjs` against the actual ASAR. It checks the Main chunk imported by the bootstrap, independent Owner workers, projectless permission policies, and the Renderer chunks reachable from HTML. Mobile settings navigation, the web agent opt-in switch, and attachment cards must all be present; unused leftover chunks cannot satisfy the gate. Settings navigation and onboarding component tests bind the feature markers to working controls. This static gate supplements isolated packaged UI checks and real-device acceptance; it does not certify cloud connectivity.
+The Windows after-pack hook invokes `scripts/verify-desktop-resource.mjs` against the actual ASAR. It checks the Main chunk imported by the bootstrap, independent Owner workers, projectless permission policies, and the Renderer chunks reachable from HTML. Mobile settings navigation and attachment cards must all be present; unused leftover chunks cannot satisfy the gate. Settings navigation and onboarding component tests bind the feature markers to working controls. This static gate supplements isolated packaged UI checks and real-device acceptance; it does not certify cloud connectivity.
 
 Before promoting any candidate to current, run this verifier from the cumulative workspace, including when the candidate was built in another worktree. Record fresh artifact hashes and source provenance for that candidate. Historical results must not be inherited as current evidence.
 

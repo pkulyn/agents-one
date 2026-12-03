@@ -43,3 +43,7 @@ One remembers accepted thinking choices per desktop profile and runtime, default
 [[src/shared/one-thinking.ts#ONE_THINKING_LEVELS]] includes Max. [[src/main/one-runtime/session.ts#createOneSession]] preserves native catalogue thinking mappings for wrapped models and delegates unsupported effort clamping to the SDK. Max therefore requests the highest native mapped effort without inventing provider capabilities.
 
 [[src/renderer/src/screens/RuntimeChat/RuntimeModelPicker.tsx#RuntimeModelPicker]] positions and focuses once per anchor, preserving search and option focus across selection updates. The composer retains its opening labels until the picker closes; command errors still restore the last accepted selection. The compact six-level selection bar itself uses stronger colour/glow at higher effort, without a separate meter or scope note.
+
+## Runtime catalogue latency
+
+Remote model and thinking choices reuse the successfully retrieved Gateway catalogue for 15 seconds, without caching a failed fetch or replacing native validation. Remote Pi and Claude command discovery no longer starts a local provider process.

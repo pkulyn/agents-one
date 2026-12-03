@@ -5,7 +5,6 @@ import type {
   AgentRuntimeProbe,
 } from "../../../../shared/agent-runtimes";
 import { BUILTIN_AGENT_RUNTIME_ADAPTER_MANIFESTS } from "../../../../shared/runtime-adapters";
-import type { WebAgentPolicyStatus } from "../../../../shared/web-agent";
 
 const activeLocale = vi.hoisted(() => ({ value: "zh-CN" as "en" | "zh-CN" }));
 
@@ -41,11 +40,6 @@ const capabilities = {
 function installHermesAPI(
   runtimes: AgentRuntimeDefinition[],
   detected: Record<string, string | null> = {},
-  initialWebPolicy: WebAgentPolicyStatus = {
-    available: true,
-    enabled: true,
-    killSwitchActive: false,
-  },
 ): {
   listAgentRuntimes: ReturnType<typeof vi.fn>;
   saveAgentRuntime: ReturnType<typeof vi.fn>;
@@ -63,11 +57,8 @@ function installHermesAPI(
   adoptHermesHome: ReturnType<typeof vi.fn>;
   relaunchApp: ReturnType<typeof vi.fn>;
   listAgentRuntimeAdapters: ReturnType<typeof vi.fn>;
-  getWebAgentPolicyStatus: ReturnType<typeof vi.fn>;
-  setWebAgentPolicyEnabled: ReturnType<typeof vi.fn>;
 } {
   let current = [...runtimes];
-  let webPolicy = { ...initialWebPolicy };
   const listAgentRuntimes = vi.fn(async () => current);
   const saveAgentRuntime = vi.fn(async (draft) => {
     const saved = { ...draft, managed: "user" as const };
@@ -162,17 +153,6 @@ function installHermesAPI(
         : manifest,
     ),
   );
-  const getWebAgentPolicyStatus = vi.fn(async () => webPolicy);
-  const setWebAgentPolicyEnabled = vi.fn(
-    async (enabled: boolean, acknowledgedRisk = false) => {
-      if (enabled && !acknowledgedRisk) {
-        throw new Error("启用网页 Provider 前必须确认实验性风险。");
-      }
-      webPolicy = { ...webPolicy, enabled };
-      return webPolicy;
-    },
-  );
-
   Object.defineProperty(window, "agentsOneAPI", {
     configurable: true,
     value: {
@@ -213,8 +193,6 @@ function installHermesAPI(
           executionBoundary: "documentation-only",
         },
       ]),
-      getWebAgentPolicyStatus,
-      setWebAgentPolicyEnabled,
     },
   });
 
@@ -235,8 +213,6 @@ function installHermesAPI(
     adoptHermesHome,
     relaunchApp,
     listAgentRuntimeAdapters,
-    getWebAgentPolicyStatus,
-    setWebAgentPolicyEnabled,
   };
 }
 
@@ -464,7 +440,7 @@ describe("AgentRuntimesPane", () => {
     expect(screen.getByLabelText("连接超时（秒）")).toHaveValue(300);
   });
 
-  it("only offers external local, remote, and web agent onboarding", async () => {
+  it("only offers external local and remote agent onboarding", async () => {
     installHermesAPI([]);
     render(<AgentRuntimesPane />);
 
@@ -477,9 +453,7 @@ describe("AgentRuntimesPane", () => {
     expect(
       screen.getByText("远程智能体").closest("button"),
     ).toBeInTheDocument();
-    expect(
-      screen.getByText("网页智能体").closest("button"),
-    ).toBeInTheDocument();
+    expect(screen.queryByText("网页智能体")).not.toBeInTheDocument();
     fireEvent.click(screen.getByText("远程智能体").closest("button")!);
     fireEvent.click(screen.getByRole("button", { name: "下一步" }));
     fireEvent.click(screen.getByRole("button", { name: "下一步" }));
@@ -493,171 +467,6 @@ describe("AgentRuntimesPane", () => {
     ).not.toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "兼容模式" }),
-    ).not.toBeInTheDocument();
-  });
-
-  // @lat: [[agent-onboarding#Agent Onboarding#Web agent opt-in]]
-  it("allows web onboarding while off, then enables configuration and saves without losing the draft", async () => {
-    const api = installHermesAPI(
-      [],
-      {},
-      { available: true, enabled: false, killSwitchActive: false },
-    );
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
-    render(<AgentRuntimesPane startNew embedded />);
-    await waitFor(() => expect(api.getWebAgentPolicyStatus).toHaveBeenCalled());
-    expect(
-      screen.queryByText("实验性网页 Provider（默认关闭）"),
-    ).not.toBeInTheDocument();
-    const web = screen.getByText("网页智能体").closest("button")!;
-    expect(web).toBeEnabled();
-    fireEvent.click(web);
-    expect(web).toHaveAttribute("aria-pressed", "true");
-    fireEvent.click(screen.getByRole("button", { name: "下一步" }));
-    fireEvent.change(screen.getByLabelText("智能体 ID"), {
-      target: { value: "my-web-agent" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "下一步" }));
-    const toggle = screen.getByRole("switch", { name: "网页智能体（实验性）" });
-    expect(toggle).toHaveAttribute("data-desktop-feature", "web-agent-opt-in");
-    expect(toggle).toHaveAttribute("aria-checked", "false");
-    expect(screen.queryByLabelText("网页 Provider")).not.toBeInTheDocument();
-    expect(api.setWebAgentPolicyEnabled).not.toHaveBeenCalled();
-    fireEvent.click(toggle);
-    await waitFor(() => expect(toggle).toHaveAttribute("aria-checked", "true"));
-    expect(api.setWebAgentPolicyEnabled).toHaveBeenCalledWith(true, true);
-    fireEvent.change(screen.getByLabelText("网页 Provider"), {
-      target: { value: "grok" },
-    });
-    fireEvent.change(screen.getByLabelText("本地网页登录档案"), {
-      target: { value: "my-profile" },
-    });
-    fireEvent.click(toggle);
-    await waitFor(() =>
-      expect(toggle).toHaveAttribute("aria-checked", "false"),
-    );
-    expect(screen.queryByLabelText("网页 Provider")).not.toBeInTheDocument();
-    expect(
-      screen.queryByText(/实验性网页 Provider 总开关已启用/),
-    ).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "上一步" })).toBeInTheDocument();
-    fireEvent.click(toggle);
-    await screen.findByLabelText("网页 Provider");
-    expect(screen.getByLabelText("网页 Provider")).toHaveValue("grok");
-    expect(screen.getByLabelText("本地网页登录档案")).toHaveValue("my-profile");
-    fireEvent.click(screen.getByRole("button", { name: "保存" }));
-    await waitFor(() =>
-      expect(api.saveAgentRuntime).toHaveBeenCalledWith(
-        expect.objectContaining({
-          id: "my-web-agent",
-          kind: "web-agent",
-          config: expect.objectContaining({
-            webAgent: expect.objectContaining({
-              provider: "grok",
-              profileId: "my-profile",
-            }),
-          }),
-        }),
-      ),
-    );
-    confirmSpy.mockRestore();
-  });
-
-  it("keeps the web draft off when confirmation is cancelled or enabling fails", async () => {
-    const api = installHermesAPI(
-      [],
-      {},
-      { available: true, enabled: false, killSwitchActive: false },
-    );
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
-    render(<AgentRuntimesPane />);
-    await openNewAgentWizard("web");
-    const toggle = screen.getByRole("switch", { name: "网页智能体（实验性）" });
-    fireEvent.click(toggle);
-    expect(api.setWebAgentPolicyEnabled).not.toHaveBeenCalled();
-    expect(toggle).toHaveAttribute("aria-checked", "false");
-    confirmSpy.mockReturnValue(true);
-    api.setWebAgentPolicyEnabled.mockRejectedValueOnce(
-      new Error("配置写入失败"),
-    );
-    fireEvent.click(toggle);
-    await screen.findByText("配置写入失败");
-    expect(toggle).toHaveAttribute("aria-checked", "false");
-    expect(screen.queryByLabelText("网页 Provider")).not.toBeInTheDocument();
-    confirmSpy.mockRestore();
-  });
-
-  it("keeps the web type selectable during emergency disable but blocks configuration", async () => {
-    const api = installHermesAPI(
-      [],
-      {},
-      {
-        available: false,
-        enabled: false,
-        killSwitchActive: true,
-        reasonCode: "emergency-disabled",
-      },
-    );
-    render(<AgentRuntimesPane />);
-    await openNewAgentWizard("web");
-    expect(
-      screen.getByRole("switch", { name: "网页智能体（实验性）" }),
-    ).toBeDisabled();
-    expect(screen.queryByLabelText("网页 Provider")).not.toBeInTheDocument();
-    expect(api.setWebAgentPolicyEnabled).not.toHaveBeenCalled();
-  });
-
-  it("shows the saved policy only inside web management and leaves local management free of the banner", async () => {
-    const runtime: AgentRuntimeDefinition = {
-      id: "saved-web",
-      name: "Saved Web",
-      kind: "web-agent",
-      location: "local",
-      enabled: true,
-      managed: "user",
-      config: {
-        agentTransport: "local-web",
-        webAgent: {
-          provider: "doubao",
-          profileId: "saved-profile",
-          adapterVersion: "1.0.0",
-          enabled: true,
-        },
-      },
-    };
-    installHermesAPI([runtime]);
-    const view = render(
-      <AgentRuntimesPane embedded initialRuntimeId="saved-web" />,
-    );
-    expect(
-      await screen.findByRole("switch", { name: "网页智能体（实验性）" }),
-    ).toHaveAttribute("aria-checked", "true");
-    expect(screen.getByLabelText("本地网页登录档案")).toHaveValue(
-      "saved-profile",
-    );
-    expect(
-      screen.queryByText("实验性网页 Provider（默认关闭）"),
-    ).not.toBeInTheDocument();
-    view.unmount();
-    installHermesAPI([
-      {
-        ...runtime,
-        id: "codex-local",
-        name: "Codex",
-        kind: "codex",
-        config: { transport: "cli", executablePath: "codex" },
-      },
-    ]);
-    render(<AgentRuntimesPane embedded initialRuntimeId="codex-local" />);
-    await waitFor(() =>
-      expect(screen.getByLabelText("名称")).toHaveValue("Codex"),
-    );
-    expect(
-      screen.queryByRole("switch", { name: "网页智能体（实验性）" }),
-    ).not.toBeInTheDocument();
-    expect(screen.queryByTestId("web-agent-policy")).not.toBeInTheDocument();
-    expect(
-      screen.queryByText("实验性网页 Provider（默认关闭）"),
     ).not.toBeInTheDocument();
   });
 
@@ -675,8 +484,8 @@ describe("AgentRuntimesPane", () => {
       screen.getByText("连接远端服务器或电脑上的智能体"),
     ).toBeInTheDocument();
     expect(
-      screen.getByText("在隔离浏览器中连接网页端智能体服务"),
-    ).toBeInTheDocument();
+      screen.queryByText("在隔离浏览器中连接网页端智能体服务"),
+    ).not.toBeInTheDocument();
     expect(
       screen.getByText("基础信息：头像、名称、智能体 ID"),
     ).toBeInTheDocument();
@@ -1237,30 +1046,6 @@ describe("AgentRuntimesPane", () => {
     // control is exposed in the new-agent flow.
     expect(screen.queryByLabelText("连接方式")).toBeNull();
     expect(api.detectLocalCliPaths).toHaveBeenCalled();
-  });
-
-  it("uses a 300-second timeout by default for web agents", async () => {
-    installHermesAPI([]);
-    render(<AgentRuntimesPane />);
-
-    await openNewAgentWizard("web");
-    expect(screen.getByLabelText("连接超时（秒）")).toHaveValue(300);
-  });
-
-  it("offers Grok as a web provider and applies its default display name", async () => {
-    installHermesAPI([]);
-    render(<AgentRuntimesPane />);
-
-    await openNewAgentWizard("web");
-    expect(screen.getByRole("option", { name: "Grok" })).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText("网页 Provider"), {
-      target: { value: "grok" },
-    });
-
-    expect(screen.getByText(/当前 Provider：Grok/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "上一步" }));
-    expect(screen.getByLabelText("名称")).toHaveValue("Grok 网页版");
-    expect(screen.getByLabelText("智能体 ID")).toHaveValue("grok-web");
   });
 
   it("saves a Gateway token through IPC without adding it to runtime config", async () => {

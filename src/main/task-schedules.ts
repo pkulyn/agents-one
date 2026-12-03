@@ -747,7 +747,7 @@ function requireScheduledRuntime(runtimeId: string): AgentRuntimeDefinition {
   const runtime = scheduledRuntime(runtimeId);
   if (!runtime) {
     throw new Error(
-      "Scheduled tasks require an enabled local CLI, Web Agent, or remote Gateway v1 Runtime.",
+      "Scheduled tasks require an enabled local CLI or remote Gateway v1 Runtime.",
     );
   }
   return runtime;

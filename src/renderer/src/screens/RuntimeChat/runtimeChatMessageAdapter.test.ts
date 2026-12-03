@@ -1085,9 +1085,9 @@ describe("runtime question cards", () => {
         role: "agent",
         content: [
           "需要确认范围。",
-          "[Agents One 提问]",
-          '{"question":"先改哪个？","choices":["代码","文档"],"allowFreeText":true}',
-          "[/Agents One 提问]",
+          "[交付物]",
+          "路径：report.md",
+          '[Agents One 提问] {"question":"先改哪个？","choices":["代码","文档"],"allowFreeText":true}',
         ].join("\n"),
         agentRuntimeId: "pi-local",
         agentName: "Pi",

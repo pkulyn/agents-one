@@ -18,7 +18,7 @@ One keeps its existing `oneTaskContext` identity. The preface is dispatch-only; 
 
 A provider-authored question block becomes the same inline clarification card used by the built-in Hermes path, without adding a blocking Gateway protocol.
 
-[[src/shared/runtime-question.ts#parseRuntimeQuestion]] extracts the last valid `[Agents One 提问]` JSON block, removes every valid block from the visible answer, and leaves malformed blocks untouched. [[src/renderer/src/screens/RuntimeChat/runtimeChatMessageAdapter.ts#attachRuntimeQuestions]] emits one `clarify` row only for the latest unanswered agent reply; answered or historical blocks are stripped without reopening a card. [[src/renderer/src/screens/Chat/ClarifyCard.tsx#ClarifyCard]] accepts an optional `onSubmitAnswer`, so a Runtime choice is sent as the next ordinary user turn while the built-in path keeps `clarify.respond`. The answer therefore appears as a normal user message and survives reload without a new persistence field.
+[[src/shared/runtime-question.ts#parseRuntimeQuestion]] extracts the last valid `[Agents One 提问]` JSON block, removes every valid block from the visible answer, and leaves malformed blocks untouched. A complete trailing JSON object with only its closing marker missing is still a question, including when it follows a delivery declaration. [[src/renderer/src/screens/RuntimeChat/runtimeChatMessageAdapter.ts#attachRuntimeQuestions]] emits one `clarify` row only for the latest unanswered agent reply; answered or historical blocks are stripped without reopening a card. [[src/renderer/src/screens/Chat/ClarifyCard.tsx#ClarifyCard]] accepts an optional `onSubmitAnswer`, so a Runtime choice is sent as the next ordinary user turn while the built-in path keeps `clarify.respond`. The answer therefore appears as a normal user message and survives reload without a new persistence field.
 
 The environment preface teaches every Runtime the exact block shape. One's native clarify event is unchanged.
 
@@ -671,3 +671,9 @@ The composer shows the execution boundary as an icon and text without an outline
 A remote artifact download must match the requested ID and any digest or length already recorded for the producing run or saved reply.
 
 The check runs before temporary or project staging and also on retries. History downloads with different expected digests or lengths do not share a cache entry. Legacy descriptors without those fields still use the download response validation.
+
+## Collaboration identity and return to latest
+
+Progress and orchestration pickers use the shared avatar resolver for configured images and native agent marks. The icon-only return-to-latest control keeps its accessible label and uses instant scrolling when reduced motion is requested.
+
+A smooth jump re-anchors at scroll end if revealed rows changed the scroll height.

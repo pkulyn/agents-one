@@ -342,62 +342,47 @@ describe("agent runtime registry", () => {
     },
   );
 
-  it.each([
-    "pi",
-    "codex",
-    "claude-code",
-    "opencode",
-    "hermes",
-    "openclaw",
-    "web-agent",
-  ])("ends unreadable Word input before dispatching %s", async (kind) => {
-    const { runtimes } = await loadModules();
-    const { stageAttachment } = await import("../src/main/attachment-staging");
-    const source = stageAttachment(
-      "bad-word",
-      "broken.docx",
-      Buffer.from("invalid zip").toString("base64"),
-    );
-    runtimes.saveAgentRuntime({
-      id: "broken-word",
-      name: "Agent",
-      kind,
-      location: "local",
-      enabled: true,
-      config:
-        kind === "web-agent"
-          ? {
-              agentTransport: "local-web",
-              webAgent: {
-                provider: "doubao",
-                profileId: "test",
-                adapterVersion: "1.0.0",
-                enabled: true,
-              },
-            }
-          : { transport: "cli", executablePath: kind },
-    });
-    const run = await runtimes.startAgentRuntimeTask("broken-word", {
-      prompt: "Read",
-      mode: "analysis",
-      attachments: [
-        {
-          id: "bad",
-          kind: "path-ref",
-          name: "broken.docx",
-          mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-          size: 11,
-          path: source,
-        },
-      ],
-    });
-    expect(run.status).toBe("failed");
-    expect(run.error).toContain("[Word input error]");
-    expect(startPiProcessMock).not.toHaveBeenCalled();
-    expect(startCodexProcessMock).not.toHaveBeenCalled();
-    expect(startClaudeCodeProcessMock).not.toHaveBeenCalled();
-    expect(sendMessageMock).not.toHaveBeenCalled();
-  });
+  it.each(["pi", "codex", "claude-code", "opencode", "hermes", "openclaw"])(
+    "ends unreadable Word input before dispatching %s",
+    async (kind) => {
+      const { runtimes } = await loadModules();
+      const { stageAttachment } =
+        await import("../src/main/attachment-staging");
+      const source = stageAttachment(
+        "bad-word",
+        "broken.docx",
+        Buffer.from("invalid zip").toString("base64"),
+      );
+      runtimes.saveAgentRuntime({
+        id: "broken-word",
+        name: "Agent",
+        kind,
+        location: "local",
+        enabled: true,
+        config: { transport: "cli", executablePath: kind },
+      });
+      const run = await runtimes.startAgentRuntimeTask("broken-word", {
+        prompt: "Read",
+        mode: "analysis",
+        attachments: [
+          {
+            id: "bad",
+            kind: "path-ref",
+            name: "broken.docx",
+            mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            size: 11,
+            path: source,
+          },
+        ],
+      });
+      expect(run.status).toBe("failed");
+      expect(run.error).toContain("[Word input error]");
+      expect(startPiProcessMock).not.toHaveBeenCalled();
+      expect(startCodexProcessMock).not.toHaveBeenCalled();
+      expect(startClaudeCodeProcessMock).not.toHaveBeenCalled();
+      expect(sendMessageMock).not.toHaveBeenCalled();
+    },
+  );
 
   // @lat: [[runtime-chat#Universal model failure convergence]]
   it.each(["pi", "codex", "claude-code"])(
@@ -869,6 +854,95 @@ describe("agent runtime registry", () => {
           }),
         }),
       );
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
+  it("reuses the remote Pi model catalogue and never starts the local Pi RPC", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (url) => {
+        if (String(url).endsWith("/models"))
+          return Response.json({
+            models: [
+              { id: "fixture/model", reasoningEfforts: ["low", "high"] },
+            ],
+          });
+        return Response.json({
+          protocolVersion: "1.1",
+          capabilities: {
+            conversation: { stream: "sse" },
+            tasks: { start: true },
+          },
+        });
+      });
+    try {
+      const { runtimes } = await loadModules();
+      const draft = {
+        id: "fixture-remote-pi",
+        name: "Remote Pi",
+        kind: "pi",
+        adapterId: "pi-rpc",
+        location: "remote" as const,
+        enabled: true,
+        config: {
+          endpoint: "https://gateway.example/agents-one/v1",
+          remoteGateway: { protocol: "agents-one-v1" as const },
+        },
+      };
+      runtimes.saveAgentRuntime(draft);
+      runtimes.setAgentRuntimeBearerToken(draft.id, "fixture-token");
+      const scope = { runtimeId: draft.id, sessionId: "fixture-session" };
+      await runtimes.getAgentRuntimeCommandCatalog(draft.id, scope.sessionId);
+      expect(
+        await runtimes.executeAgentRuntimeCommand({ ...scope, name: "model" }),
+      ).toMatchObject({
+        type: "needs-input",
+        models: [{ id: "fixture/model", reasoningEfforts: ["low", "high"] }],
+      });
+      expect(
+        await runtimes.executeAgentRuntimeCommand({
+          ...scope,
+          name: "model",
+          args: "fixture/model",
+        }),
+      ).toMatchObject({ type: "handled" });
+      expect(
+        await runtimes.executeAgentRuntimeCommand({
+          ...scope,
+          name: "thinking",
+          model: "fixture/model",
+          args: "high",
+        }),
+      ).toMatchObject({ type: "handled" });
+      expect(
+        await runtimes.executeAgentRuntimeCommand({
+          ...scope,
+          name: "thinking",
+          model: "fixture/model",
+          args: "unknown",
+        }),
+      ).toMatchObject({ type: "error" });
+      const reads = (): string[] =>
+        fetchMock.mock.calls
+          .map(([url]) => String(url))
+          .filter((url) => url.endsWith("/models"));
+      expect(reads()).toHaveLength(1);
+      expect(executePiRpcCommandMock).not.toHaveBeenCalled();
+      runtimes.saveAgentRuntime({
+        ...draft,
+        config: {
+          ...draft.config,
+          endpoint: "https://other-gateway.example/agents-one/v1",
+        },
+      });
+      runtimes.setAgentRuntimeBearerToken(draft.id, "other-fixture-token");
+      await runtimes.listAgentRuntimeModels(draft.id);
+      expect(reads()).toEqual([
+        "https://gateway.example/agents-one/v1/models",
+        "https://other-gateway.example/agents-one/v1/models",
+      ]);
     } finally {
       fetchMock.mockRestore();
     }
@@ -2716,136 +2790,57 @@ describe("agent runtime registry", () => {
   });
 
   // @lat: [[web-agent-runtime#Runtime boundary]]
-  it("stores a Web Agent runtime without persisting browser credentials", async () => {
+  it("retires all legacy Web Agents without rewriting their stored definitions", async () => {
     const { config, runtimes } = await loadModules();
     config.setConnectionConfig();
-    const saved = runtimes.saveAgentRuntime({
-      id: "doubao-web-test",
-      name: "豆包网页版",
+    const legacy = ["doubao", "chatgpt", "grok"].map((provider) => ({
+      id: `${provider}-web`,
+      name: provider,
       kind: "web-agent",
       location: "local",
       enabled: true,
       config: {
         agentTransport: "local-web",
         webAgent: {
-          provider: "doubao",
-          profileId: "test/account",
+          provider,
+          profileId: "legacy",
           adapterVersion: "1.0.0",
           enabled: true,
         },
+        futureAdapterKey: 42,
       },
+    }));
+    config.writeDesktopConfig({
+      ...config.readDesktopConfig(),
+      agentRuntimes: legacy,
     });
-    expect(saved.config.webAgent).toEqual({
-      provider: "doubao",
-      profileId: "test-account",
-      adapterVersion: "1.0.0",
-      enabled: true,
-    });
-    expect(deriveAgentTransport(saved)).toBe("local-web");
-    expect(JSON.stringify(config.readDesktopConfig())).not.toMatch(
-      /cookie|token/i,
-    );
-    await expect(
-      runtimes.startAgentRuntimeTask(saved.id, {
-        prompt: "请分析文件",
-        workspace: testHome,
-      }),
-    ).rejects.toThrow("不接受项目工作区");
-    await expect(
-      runtimes.startAgentRuntimeTask(saved.id, { prompt: "请直接回答" }),
-    ).resolves.toMatchObject({
-      status: "failed",
-      error: expect.stringContaining("总开关未启用"),
-    });
-  });
-
-  it("preserves forward-compatible Web Agent config while honoring the adapter switch", async () => {
-    const { config, runtimes } = await loadModules();
-    config.setConnectionConfig();
-    const saved = runtimes.saveAgentRuntime({
-      id: "doubao-web-disabled",
-      name: "豆包网页版（停用）",
-      kind: "web-agent",
-      location: "local",
-      enabled: true,
-      config: {
-        agentTransport: "local-web",
-        webAgent: {
-          provider: "doubao",
-          profileId: "second",
-          adapterVersion: "1.0.0",
-          enabled: false,
-        },
-        futureAdapterFlag: "keep-me",
-      } as typeof import("../src/shared/agent-runtimes").AgentRuntimeConfig & {
-        futureAdapterFlag: string;
-      },
-    });
-    expect(saved.config.webAgent?.enabled).toBe(false);
     expect(
-      (saved.config as typeof saved.config & { futureAdapterFlag?: string })
-        .futureAdapterFlag,
-    ).toBe("keep-me");
-    await expect(
-      runtimes.startAgentRuntimeTask(saved.id, { prompt: "测试" }),
-    ).resolves.toMatchObject({
-      status: "failed",
-      error: expect.stringContaining("适配器已被禁用"),
-    });
-  });
-
-  it("accepts ChatGPT Web Agent settings and normalizes its isolated profile", async () => {
-    const { config, runtimes } = await loadModules();
-    config.setConnectionConfig();
-    const saved = runtimes.saveAgentRuntime({
-      id: "chatgpt-web-test",
-      name: "ChatGPT 网页版",
-      kind: "web-agent",
+      runtimes.listAgentRuntimes().map((runtime) => runtime.id),
+    ).not.toContain("chatgpt-web");
+    for (const item of legacy) {
+      expect(() =>
+        runtimes.saveAgentRuntime({
+          ...item,
+          kind: "web-agent",
+          location: "local",
+          config: {},
+        }),
+      ).toThrow(/retired/);
+      await expect(
+        runtimes.startAgentRuntimeTask(item.id, { prompt: "Should not run" }),
+      ).rejects.toThrow(/not found/i);
+    }
+    runtimes.saveAgentRuntime({
+      id: "regular-pi",
+      name: "Pi",
+      kind: "pi",
       location: "local",
       enabled: true,
-      config: {
-        agentTransport: "local-web",
-        webAgent: {
-          provider: "chatgpt",
-          profileId: "Work/Account",
-          adapterVersion: "1.0.0",
-          enabled: true,
-        },
-      },
+      config: { transport: "cli" },
     });
-    expect(saved.config.webAgent).toEqual({
-      provider: "chatgpt",
-      profileId: "work-account",
-      adapterVersion: "1.0.0",
-      enabled: true,
-    });
-  });
-
-  it("accepts Grok Web Agent settings and normalizes its isolated profile", async () => {
-    const { config, runtimes } = await loadModules();
-    config.setConnectionConfig();
-    const saved = runtimes.saveAgentRuntime({
-      id: "grok-web-test",
-      name: "Grok 网页版",
-      kind: "web-agent",
-      location: "local",
-      enabled: true,
-      config: {
-        agentTransport: "local-web",
-        webAgent: {
-          provider: "grok",
-          profileId: "Grok/Account",
-          adapterVersion: "1.0.0",
-          enabled: true,
-        },
-      },
-    });
-    expect(saved.config.webAgent).toEqual({
-      provider: "grok",
-      profileId: "grok-account",
-      adapterVersion: "1.0.0",
-      enabled: true,
-    });
+    expect(config.readDesktopConfig().agentRuntimes).toEqual(
+      expect.arrayContaining(legacy),
+    );
   });
 
   it("maps Pi model, compact, and discovered commands to typed RPC controls", async () => {

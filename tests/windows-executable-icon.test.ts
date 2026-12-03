@@ -183,7 +183,7 @@ describe("Windows packaged executable icon", () => {
         );
         writeFileSync(
           join(rendererDirectory, "index.js"),
-          "mobile-owner-settings settings.mobile.title web-agent-opt-in attachment-chip-body",
+          "mobile-owner-settings settings.mobile.title attachment-chip-body",
         );
         mkdirSync(join(workspace, "resources"), { recursive: true });
         await createPackage(

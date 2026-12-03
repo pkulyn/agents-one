@@ -578,7 +578,7 @@ describe("Runtime schedules", () => {
     error.mockRestore();
   });
 
-  it("dispatches schedules through Web Agent and remote Gateway runtimes", async () => {
+  it("dispatches schedules through remote Gateway runtimes", async () => {
     const { runtimes, schedules } = await loadModules();
     const remote = runtimes.saveAgentRuntime({
       id: "hermes-gateway",
@@ -592,22 +592,6 @@ describe("Runtime schedules", () => {
         remoteGateway: { protocol: "agents-one-v1" },
       },
     });
-    const web = runtimes.saveAgentRuntime({
-      id: "chatgpt-web",
-      name: "ChatGPT Web",
-      kind: "web-agent",
-      location: "local",
-      enabled: true,
-      config: {
-        agentTransport: "local-web",
-        webAgent: {
-          provider: "chatgpt",
-          profileId: "scheduled-account",
-          adapterVersion: "1.0.0",
-          enabled: true,
-        },
-      },
-    });
     startAgentRuntimeTaskMock.mockImplementation(async (runtimeId: string) => ({
       id: `run-${runtimeId}`,
       runtimeId,
@@ -616,25 +600,6 @@ describe("Runtime schedules", () => {
       output: "",
       events: [],
     }));
-
-    const webSchedule = await schedules.createTaskSchedule({
-      name: "Web digest",
-      schedule: "5m",
-      prompt: "Summarize the latest items.",
-      runtimeId: web.id,
-    });
-    expect(webSchedule).toMatchObject({ mode: "analysis" });
-    await schedules.triggerTaskSchedule(webSchedule.id);
-    expect(startAgentRuntimeTaskMock).toHaveBeenCalledWith(
-      web.id,
-      expect.objectContaining({
-        mode: "analysis",
-        conversation: true,
-      }),
-    );
-    expect(startAgentRuntimeTaskMock.mock.calls[0][1]).not.toHaveProperty(
-      "workspace",
-    );
 
     const remoteSchedule = await schedules.createTaskSchedule({
       name: "Remote research",
@@ -653,7 +618,7 @@ describe("Runtime schedules", () => {
     );
   });
 
-  it("rejects disabled or browser-disabled runtimes", async () => {
+  it("rejects disabled or retired runtimes", async () => {
     const { runtimes, schedules } = await loadModules();
     runtimes.saveAgentRuntime({
       id: "pi-disabled",
@@ -663,23 +628,6 @@ describe("Runtime schedules", () => {
       enabled: false,
       config: { transport: "cli" },
     });
-    runtimes.saveAgentRuntime({
-      id: "chatgpt-web-disabled",
-      name: "Disabled Web Agent",
-      kind: "web-agent",
-      location: "local",
-      enabled: true,
-      config: {
-        agentTransport: "local-web",
-        webAgent: {
-          provider: "chatgpt",
-          profileId: "disabled-account",
-          adapterVersion: "1.0.0",
-          enabled: false,
-        },
-      },
-    });
-
     for (const runtimeId of ["pi-disabled", "chatgpt-web-disabled"]) {
       await expect(
         schedules.createTaskSchedule({
@@ -688,7 +636,7 @@ describe("Runtime schedules", () => {
           prompt: "Do not run.",
           runtimeId,
         }),
-      ).rejects.toThrow(/local CLI, Web Agent, or remote Gateway v1 Runtime/);
+      ).rejects.toThrow(/local CLI or remote Gateway v1 Runtime/);
     }
   });
 

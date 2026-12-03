@@ -39,6 +39,26 @@ describe("Runtime question blocks", () => {
     expect(parsed.displayContent).toBe("需要你选择：");
   });
 
+  it("recovers complete inline JSON missing its closing marker", () => {
+    const body = `结论如下。
+[Agents One 提问] {"question":"是否回填？","choices":["保留不动","回填"],"allowFreeText":true}`;
+    expect(parseRuntimeQuestion(body)).toEqual({
+      displayContent: "结论如下。",
+      question: {
+        question: "是否回填？",
+        choices: ["保留不动", "回填"],
+        allowFreeText: true,
+      },
+    });
+    const partial = body.slice(0, -1);
+    expect(parseRuntimeQuestion(partial)).toEqual({ displayContent: partial });
+    expect(
+      parseRuntimeQuestion(`${body}
+保留后续说明`).displayContent,
+    ).toBe(`${body}
+保留后续说明`);
+  });
+
   it("leaves an invalid block in the answer instead of deleting text", () => {
     const content =
       "结论如下。\n[Agents One 提问]\n{not-json}\n[/Agents One 提问]";
