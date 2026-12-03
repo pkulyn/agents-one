@@ -188,7 +188,14 @@ function FileCard({ entry }: { entry: FileEntry }): React.JSX.Element {
           <span className="chat-document-description">
             <strong>{entry.name}</strong>
             <small>
-              {t("chat.files.document")} · {ext} ·{" "}
+              {t(
+                entry.info.deliveryOrigin === "project"
+                  ? "chat.files.projectOriginal"
+                  : entry.info.deliveryOrigin === "snapshot"
+                    ? "chat.files.deliveryCopy"
+                    : "chat.files.document",
+              )}{" "}
+              · {ext} ·{" "}
               {entry.info.size < 1024
                 ? entry.info.size + " B"
                 : (entry.info.size / 1024).toFixed(1) + " KB"}

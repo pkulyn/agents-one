@@ -168,7 +168,7 @@ Human intervention is a multi-turn role conversation inside the shared transcrip
 
 [[src/renderer/src/components/TaskCollaborationRolePanel.tsx#TaskCollaborationRolePanel]] makes each configured role avatar a dialogue entry point. Runtime-owned avatars in [[src/renderer/src/screens/Chat/MessageList.tsx#MessageList]] carry the stable collaboration assignment id to the same entry point, so clicking either the role roster or a visible reply targets the producing role rather than merely its Runtime kind.
 
-[[src/renderer/src/screens/RuntimeChat/RuntimeChat.tsx]] cancels the currently active dependency-chain run when directed dialogue opens. Each sent instruction is persisted in the main conversation and reruns only the target assignment; its native reasoning, tools, artifacts, and final reply use the ordinary message renderer. A successful guided turn marks that role complete but keeps later roles blocked in `paused` state. `继续后续任务` resumes from the following assignment, while another message reruns the same role for an additional turn.
+[[src/renderer/src/screens/RuntimeChat/RuntimeChat.tsx]] pauses only the selected role when it is currently executing. A blocked join identifies its blocking predecessor and cannot send to it implicitly; the user can open the predecessor explicitly. A directed DAG turn runs only the requested eligible assignment. Each sent instruction is persisted in the main conversation and reruns only the target assignment; its native reasoning, tools, artifacts, and final reply use the ordinary message renderer. A successful guided turn marks that role complete but keeps later roles blocked in `paused` state. `继续后续任务` resumes from the following assignment, while another message reruns the same role for an additional turn.
 
 [[src/shared/task-collaboration.ts#TaskCollaborationIntervention]] stores a bounded user instruction and optional role response. `shared` turns are injected into subsequent role prompts as both sides of the exchange; `role` turns and their generated artifact summaries are not automatically forwarded to other roles. Files in the shared workspace remain accessible to authorized members. [[src/shared/task-collaboration.ts#TaskCollaborationRoleRun]] also retains an optional provider session id so repeated guided turns continue the same underlying agent conversation when the Runtime supports sessions. Rerunning a role invalidates its and downstream roles' stale artifact evidence before review resumes.
 
@@ -181,6 +181,12 @@ Real artifacts are rendered from execution metadata rather than from publication
 Saved assistant replies render verified file references as inline links and delivery cards, with native open, Open With, Save As and path-copy actions; verified images display directly.
 
 [[src/shared/conversation-files.ts#findDocumentReferences]] recognizes document paths in prose, inline code and Markdown links without converting fenced commands. [[src/main/conversation-files.ts#resolveConversationFile]] verifies the exact current-profile reply and regular file before granting a file-scoped action; local paths outside projects need no directory grant. Remote prose never authorizes a same-named local file. Persisted remote artifact ids can restore their downloaded copy after restart through the owning Runtime, with credentials remaining in Main. Replies saved before remote artifact kinds were normalized use `final`; the resolver and card renderer still accept that legacy kind so those cards remain actionable.
+
+## Office workspace delivery identity
+
+Office Workspace writes are verified with the producing run’s receipt and file hash. Project-linked cards never open a temporary download.
+
+File identity comes from an authorized project and a contained, verified path, not a model-authored path or a filename match. Remote-only downloads cannot substitute for proof of an Office write. Historical replies and project files are not rewritten. Missing or unverifiable originals stay unavailable; projectless remote deliveries may still use a downloaded copy.
 
 ## Projectless One delivered documents
 

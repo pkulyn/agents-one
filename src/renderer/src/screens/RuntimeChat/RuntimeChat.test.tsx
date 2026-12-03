@@ -5339,6 +5339,168 @@ describe("RuntimeChat inputs and persistence", () => {
     expect(screen.getAllByText("Pi").length).toBeGreaterThan(0);
   });
 
+  it("never sends a blocked directed request to its earlier DAG role", async () => {
+    const assignments = [
+      {
+        id: "implement",
+        role: "实施",
+        runtimeId: "codex-local",
+        dependsOn: [],
+      },
+      {
+        id: "review",
+        role: "复核",
+        runtimeId: "claude-local",
+        dependsOn: ["implement"],
+      },
+    ];
+    render(
+      <RuntimeChat
+        runId="blocked-dialogue"
+        runtime={piRuntime}
+        profile="default"
+        collaboration={{
+          taskId: "blocked-dialogue",
+          assignments,
+          execution: {
+            status: "waiting_for_user",
+            brief: "先实施，再复核",
+            updatedAt: 1,
+            roleRuns: [
+              {
+                assignmentId: "implement",
+                role: "实施",
+                runtimeId: "codex-local",
+                status: "waiting_for_user",
+              },
+              {
+                assignmentId: "review",
+                role: "复核",
+                runtimeId: "claude-local",
+                status: "blocked",
+              },
+            ],
+          },
+        }}
+        runtimeCatalog={{
+          "codex-local": codexRuntime,
+          "claude-local": claudeRuntime,
+        }}
+      />,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "与 Claude Code（复核）沟通" }),
+    );
+    fireEvent.change(screen.getByLabelText("给当前角色的人工指令"), {
+      target: { value: "请现在复核" },
+    });
+    expect(
+      screen.getByRole("button", { name: "发送给此智能体" }),
+    ).toBeDisabled();
+    expect(screen.getByText(/前置角色.*Codex/)).toBeInTheDocument();
+    expect(startAgentRuntimeTask).not.toHaveBeenCalled();
+    expect(window.agentsOneAPI.cancelAgentRuntimeTask).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "查看阻塞角色" }));
+    expect(
+      screen.getByRole("complementary", { name: "角色人工介入" }),
+    ).toHaveTextContent("介入：实施");
+    expect(startAgentRuntimeTask).not.toHaveBeenCalled();
+  });
+
+  it("only dispatches the selected ready DAG role even if another branch awaits recovery", async () => {
+    startAgentRuntimeTask.mockResolvedValue({
+      id: "review-only",
+      runtimeId: "claude-local",
+      status: "succeeded",
+      output: "复核答复",
+      events: [],
+    });
+    getAgentRuntimeRun.mockResolvedValue({
+      id: "review-only",
+      runtimeId: "claude-local",
+      status: "succeeded",
+      output: "复核答复",
+      events: [],
+    });
+    render(
+      <RuntimeChat
+        runId="targeted-dialogue"
+        runtime={piRuntime}
+        profile="default"
+        collaboration={{
+          taskId: "targeted-dialogue",
+          assignments: [
+            {
+              id: "unrelated",
+              role: "另一路",
+              runtimeId: "codex-local",
+              dependsOn: [],
+            },
+            {
+              id: "review",
+              role: "检查",
+              runtimeId: "claude-local",
+              dependsOn: [],
+            },
+          ],
+          execution: {
+            status: "waiting_for_user",
+            brief: "独立检查两路",
+            updatedAt: 1,
+            roleRuns: [
+              {
+                assignmentId: "unrelated",
+                role: "另一路",
+                runtimeId: "codex-local",
+                status: "waiting_for_user",
+              },
+              {
+                assignmentId: "review",
+                role: "检查",
+                runtimeId: "claude-local",
+                status: "blocked",
+              },
+            ],
+          },
+        }}
+        runtimeCatalog={{
+          "codex-local": codexRuntime,
+          "claude-local": claudeRuntime,
+        }}
+      />,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "与 Claude Code（检查）沟通" }),
+    );
+    fireEvent.change(screen.getByLabelText("给当前角色的人工指令"), {
+      target: { value: "只答本角色" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "发送给此智能体" }));
+    await waitFor(() =>
+      expect(updateTaskCollaborationExecution).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          execution: expect.objectContaining({
+            status: "paused",
+            roleRuns: [
+              expect.objectContaining({
+                assignmentId: "unrelated",
+                status: "waiting_for_user",
+              }),
+              expect.objectContaining({
+                assignmentId: "review",
+                status: "succeeded",
+              }),
+            ],
+          }),
+        }),
+        "default",
+      ),
+    );
+    expect(startAgentRuntimeTask.mock.calls.map(([id]) => id)).toEqual([
+      "claude-local",
+    ]);
+  });
+
   it("keeps avatar-directed role dialogue paused across turns and resumes downstream only on confirmation", async () => {
     let implementationAttempt = 0;
     startAgentRuntimeTask.mockImplementation(async (runtimeId: string) => ({

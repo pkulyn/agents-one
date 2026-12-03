@@ -7,6 +7,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
+import { resolveRemoteWorkspacePath } from "./remote-workspace-gateway";
+import type { AgentRuntimeArtifact } from "../shared/agent-runtimes";
 
 const maximumBytes = 25 * 1024 * 1024;
 const digest = (value: string | Buffer): string =>
@@ -83,4 +85,46 @@ export function stageRemoteCollaborationArtifact(options: {
     sha256: sha256.toLowerCase(),
     size: bytes.length,
   };
+}
+
+/** Reopen the original staged project delivery, not another download. */
+export function resolveStagedCollaborationArtifact(
+  root: string,
+  runId: string,
+  artifact: AgentRuntimeArtifact,
+): string | undefined {
+  if (
+    !artifact.id ||
+    !artifact.relativePath ||
+    !artifact.sha256 ||
+    basename(artifact.label) !== artifact.label ||
+    artifact.size === undefined ||
+    artifact.size > maximumBytes
+  )
+    return;
+  const expected = [
+    ".remote-deliveries",
+    digest(runId),
+    digest(artifact.id),
+    artifact.label,
+  ].join("/");
+  if (artifact.relativePath !== expected) return;
+  try {
+    const { absolutePath } = resolveRemoteWorkspacePath(
+      root,
+      expected,
+      "Project delivery",
+    );
+    const stat = lstatSync(absolutePath);
+    if (
+      stat.isFile() &&
+      !stat.isSymbolicLink() &&
+      stat.size === artifact.size &&
+      digest(readFileSync(absolutePath)) === artifact.sha256.toLowerCase()
+    )
+      return absolutePath;
+  } catch {
+    /* unavailable in the project's original destination */
+  }
+  return undefined;
 }

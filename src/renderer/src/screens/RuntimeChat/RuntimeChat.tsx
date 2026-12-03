@@ -175,6 +175,34 @@ interface CollaborationResume {
   interventionId?: string;
 }
 
+/** Resolve a real blocked predecessor, not an arbitrary active Runtime. */
+function interventionBlocker(
+  assignments: TaskCollaborationAssignment[],
+  execution: TaskCollaborationExecution | undefined,
+  targetId: string,
+): TaskCollaborationRoleRun | undefined {
+  if (!execution) return undefined;
+  const active = assignments.filter((item) => item.runtimeId);
+  const ordered = hasExplicitTaskCollaborationDependencies(active)
+    ? active
+    : orderTaskCollaborationAssignments(active);
+  const graph = buildTaskCollaborationGraph(ordered);
+  const runs = new Map(
+    execution.roleRuns.map((run) => [run.assignmentId, run]),
+  );
+  const visited = new Set<string>();
+  const first = (id: string): TaskCollaborationRoleRun | undefined => {
+    if (visited.has(id)) return undefined;
+    visited.add(id);
+    for (const dependency of graph.dependenciesById.get(id) || []) {
+      const run = runs.get(dependency);
+      if (run && run.status !== "succeeded") return first(dependency) || run;
+    }
+    return undefined;
+  };
+  return first(targetId);
+}
+
 function newId(): string {
   return typeof crypto !== "undefined" && "randomUUID" in crypto
     ? crypto.randomUUID()
@@ -1469,6 +1497,8 @@ export default function RuntimeChat({
     assignmentId: string;
   } | null>(null);
   const [interventionText, setInterventionText] = useState("");
+  const [interventionError, setInterventionError] = useState("");
+  const interventionSaving = useRef(false);
   const [interventionShared, setInterventionShared] = useState(false);
   const [interventionAccessMode, setInterventionAccessMode] = useState<
     "inherit" | "analysis" | "full_access"
@@ -2610,6 +2640,16 @@ export default function RuntimeChat({
       if (resume && resumeIndex < 0) {
         throw new Error(t("runtimeChat.collaborationRun.missingResumeRole"));
       }
+      const directedId = resume?.holdAfterAssignmentId;
+      if (directedId && directedId !== resume?.assignmentId)
+        throw new Error(t("runtimeChat.collaborationRun.missingResumeRole"));
+      if (
+        directedId &&
+        (collaborationGraph.dependenciesById.get(directedId) || []).some(
+          (dependency) => previousRuns.get(dependency)?.status !== "succeeded",
+        )
+      )
+        throw new Error(t("runtimeChat.collaborationRun.dependencyIncomplete"));
       const startIndex = resume?.startAfter ? resumeIndex + 1 : resumeIndex;
       const interventions = [...(resume?.execution.interventions ?? [])];
       const historicalVisible = visibleCollaborationHandoffs(
@@ -2783,8 +2823,13 @@ export default function RuntimeChat({
               remoteProbeModes,
             )
           : accessMode;
+      const affectedAssignments = directedId
+        ? configured.filter(
+            (_, index) => roleRuns[index].assignmentId === directedId,
+          )
+        : configuredBase;
       const permissionPreflightIssues = collaborationPermissionPreflight(
-        configuredBase,
+        affectedAssignments,
         collaborationAccessMode,
         interventions,
         t,
@@ -2859,7 +2904,7 @@ export default function RuntimeChat({
         );
       }
       const preflightIssues = collaborationWorkspacePreflight(
-        configuredBase,
+        affectedAssignments,
         runtimeCatalog,
         projectWorkspaceId
           ? projectFolder || t("runtimeChat.collaborationRun.linkedProject")
@@ -2898,7 +2943,7 @@ export default function RuntimeChat({
         );
         return;
       }
-      const evidenceRecipients = configuredBase.filter((assignment) => {
+      const evidenceRecipients = affectedAssignments.filter((assignment) => {
         const assignedRuntime = assignment.runtimeId
           ? runtimeCatalog[assignment.runtimeId]
           : undefined;
@@ -3004,6 +3049,7 @@ export default function RuntimeChat({
           if (cancelledRef.current) break;
           const runnableIndexes: number[] = [];
           for (const assignmentId of layer) {
+            if (directedId && assignmentId !== directedId) continue;
             const roleIndex = roleRuns.findIndex(
               (item) => item.assignmentId === assignmentId,
             );
@@ -3144,7 +3190,10 @@ export default function RuntimeChat({
                     mode: roleMode,
                     fullAccessConfirmed: roleMode === "full_access",
                     officeCommandApproval: officeCommandApproval || undefined,
-                    model: selectedRuntimeModel || undefined,
+                    model:
+                      assignedRuntime.id === runtime.id
+                        ? selectedRuntimeModel || undefined
+                        : undefined,
                     workspace:
                       assignedRuntime.location === "local"
                         ? selectedWorkspaceId
@@ -3662,7 +3711,10 @@ ${reason}`,
               mode: roleMode,
               fullAccessConfirmed: roleMode === "full_access",
               officeCommandApproval: officeCommandApproval || undefined,
-              model: selectedRuntimeModel || undefined,
+              model:
+                assignedRuntime.id === runtime.id
+                  ? selectedRuntimeModel || undefined
+                  : undefined,
               workspace:
                 assignedRuntime.location === "local"
                   ? selectedWorkspaceId
@@ -4127,6 +4179,8 @@ ${reason}`,
       remoteProbeModes,
       runtime,
       runtimeCatalog,
+      selectedRuntimeModel,
+      officeCommandApproval,
       t,
       updateActiveCollaborationRun,
       workspaceId,
@@ -4159,7 +4213,13 @@ ${reason}`,
 
   const persistIntervention = useCallback(
     async (runTarget: boolean, holdAfterReply = false): Promise<void> => {
-      if (!interventionTarget || !collaboration?.taskId) return;
+      if (
+        !interventionTarget ||
+        !collaboration?.taskId ||
+        interventionSaving.current ||
+        collaborationRunActiveRef.current
+      )
+        return;
       const content = interventionText.trim();
       if (!content) return;
       const existing = collaborationExecution;
@@ -4167,110 +4227,108 @@ ${reason}`,
         existing?.brief ||
         messagesRef.current.find((item) => item.role === "user")?.content;
       if (!brief) return;
-      const now = Date.now();
-      const intervention: TaskCollaborationIntervention = {
-        id: newId(),
-        assignmentId: interventionTarget.assignmentId,
-        content,
-        visibility: interventionShared ? "shared" : "role",
-        ...(interventionAccessMode === "inherit"
-          ? {}
-          : { accessMode: interventionAccessMode }),
-        createdAt: now,
-      };
-      const configured = collaborationAssignments.filter(
-        (assignment) => assignment.runtimeId,
-      );
-      const roleRuns = configured.map((assignment, index) => {
-        const assignmentId = assignmentKey(assignment, index);
-        const previous = existing?.roleRuns.find(
-          (item) => item.assignmentId === assignmentId,
+      setInterventionError("");
+      if (
+        runTarget &&
+        interventionBlocker(
+          collaborationAssignments,
+          existing,
+          interventionTarget.assignmentId,
+        )
+      )
+        return;
+      interventionSaving.current = true;
+      try {
+        const now = Date.now();
+        const intervention: TaskCollaborationIntervention = {
+          id: newId(),
+          assignmentId: interventionTarget.assignmentId,
+          content,
+          visibility: interventionShared ? "shared" : "role",
+          ...(interventionAccessMode === "inherit"
+            ? {}
+            : { accessMode: interventionAccessMode }),
+          createdAt: now,
+        };
+        const configured = collaborationAssignments.filter(
+          (assignment) => assignment.runtimeId,
         );
-        if (assignmentId !== interventionTarget.assignmentId)
-          return (
-            previous || {
-              assignmentId,
-              role: assignment.role,
-              runtimeId: assignment.runtimeId,
-              status: "pending" as const,
-            }
-          );
-        return {
-          ...(previous || {
-            assignmentId,
+        const roleRuns =
+          existing?.roleRuns ??
+          configured.map((assignment, index) => ({
+            assignmentId: assignmentKey(assignment, index),
             role: assignment.role,
             runtimeId: assignment.runtimeId,
             status: "pending" as const,
-          }),
-          status: runTarget
-            ? ("retrying" as const)
-            : ("waiting_for_user" as const),
-          error: runTarget ? undefined : previous?.error,
+          }));
+        const nextExecution: TaskCollaborationExecution = {
+          ...(existing || {}),
+          status: existing?.status || "waiting_for_user",
+          roleRuns,
+          brief: brief.slice(0, 12_000),
+          interventions: [
+            ...(existing?.interventions || []),
+            intervention,
+          ].slice(-100),
+          updatedAt: now,
         };
-      });
-      const nextExecution: TaskCollaborationExecution = {
-        ...(existing || {}),
-        status: runTarget ? "running" : "waiting_for_user",
-        roleRuns,
-        brief: brief.slice(0, 12_000),
-        interventions: [...(existing?.interventions || []), intervention].slice(
-          -100,
-        ),
-        activeAssignmentId: interventionTarget.assignmentId,
-        updatedAt: now,
-      };
-      setCollaborationExecution(nextExecution);
-      await window.agentsOneAPI.updateTaskCollaborationExecution(
-        { taskId: collaboration.taskId, execution: nextExecution },
-        profile,
-      );
-      const targetRuntime = interventionTarget.assignment.runtimeId
-        ? runtimeCatalog[interventionTarget.assignment.runtimeId]
-        : undefined;
-      const directedMessage = newMessage(
-        "user",
-        `@${targetRuntime?.name || interventionTarget.assignment.role}${
-          interventionShared
-            ? t("runtimeChat.collaborationRun.visibilityShared")
-            : t("runtimeChat.collaborationRun.visibilityPrivate")
-        }\n${content}`,
-      );
-      directedMessage.collaborationRole = interventionTarget.assignment.role;
-      directedMessage.collaborationAssignmentId =
-        interventionTarget.assignmentId;
-      const nextMessages = [...messagesRef.current, directedMessage];
-      messagesRef.current = nextMessages;
-      setMessages(nextMessages);
-      await persistConversation(nextMessages);
-      setInterventionText("");
-      setInterventionAccessMode("inherit");
-      if (!runTarget) return;
-      setLoading(true);
-      cancelledRef.current = false;
-      try {
-        await runCollaboration(
-          brief,
-          {
-            taskId: collaboration.taskId,
-            assignments: collaborationAssignments,
-            projectWorkspaceId: collaboration.projectWorkspaceId,
-            projectName: collaboration.projectName,
-            projectFolder: collaboration.projectFolder,
-          },
-          workspace || undefined,
-          {
-            assignmentId: interventionTarget.assignmentId,
-            execution: nextExecution,
-            ...(holdAfterReply
-              ? { holdAfterAssignmentId: interventionTarget.assignmentId }
-              : {}),
-            interventionId: intervention.id,
-          },
+        await window.agentsOneAPI.updateTaskCollaborationExecution(
+          { taskId: collaboration.taskId, execution: nextExecution },
+          profile,
         );
+        setCollaborationExecution(nextExecution);
+        const targetRuntime = interventionTarget.assignment.runtimeId
+          ? runtimeCatalog[interventionTarget.assignment.runtimeId]
+          : undefined;
+        const directedMessage = newMessage(
+          "user",
+          `@${targetRuntime?.name || interventionTarget.assignment.role}${
+            interventionShared
+              ? t("runtimeChat.collaborationRun.visibilityShared")
+              : t("runtimeChat.collaborationRun.visibilityPrivate")
+          }\n${content}`,
+        );
+        directedMessage.collaborationRole = interventionTarget.assignment.role;
+        directedMessage.collaborationAssignmentId =
+          interventionTarget.assignmentId;
+        const nextMessages = [...messagesRef.current, directedMessage];
+        messagesRef.current = nextMessages;
+        setMessages(nextMessages);
+        await persistConversation(nextMessages);
+        setInterventionText("");
+        setInterventionAccessMode("inherit");
+        if (!runTarget) return;
+        setLoading(true);
+        cancelledRef.current = false;
+        try {
+          await runCollaboration(
+            brief,
+            {
+              taskId: collaboration.taskId,
+              assignments: collaborationAssignments,
+              projectWorkspaceId: collaboration.projectWorkspaceId,
+              projectName: collaboration.projectName,
+              projectFolder: collaboration.projectFolder,
+            },
+            workspace || undefined,
+            {
+              assignmentId: interventionTarget.assignmentId,
+              execution: nextExecution,
+              ...(holdAfterReply
+                ? { holdAfterAssignmentId: interventionTarget.assignmentId }
+                : {}),
+              interventionId: intervention.id,
+            },
+          );
+        } finally {
+          setLoading(false);
+          setCurrentRunId(null);
+          if (!holdAfterReply) setInterventionTarget(null);
+        }
+      } catch {
+        setInterventionError(t("runtimeChat.collaboration.interventionFailed"));
       } finally {
-        setLoading(false);
-        setCurrentRunId(null);
-        if (!holdAfterReply) setInterventionTarget(null);
+        interventionSaving.current = false;
       }
     },
     [
@@ -4311,11 +4369,14 @@ ${reason}`,
     (assignment: TaskCollaborationAssignment, assignmentId: string): void => {
       setInterventionTarget({ assignment, assignmentId });
       setInterventionText("");
+      setInterventionError("");
       setInterventionShared(true);
       setInterventionAccessMode("inherit");
       setInterventionRuntimeId(assignment.runtimeId || "");
-      const roleRun = collaborationExecution?.roleRuns.find((item) =>
-        ["running", "retrying"].includes(item.status),
+      const roleRun = collaborationExecution?.roleRuns.find(
+        (item) =>
+          item.assignmentId === assignmentId &&
+          ["running", "retrying"].includes(item.status),
       );
       if (roleRun) {
         void pauseCollaborationRole(roleRun.assignmentId);
@@ -6462,12 +6523,26 @@ ${reason}`,
                       .at(-1)?.detail ||
                     targetRun?.handoff ||
                     interventionTarget.assignment.responsibility;
+                  const blocker = interventionBlocker(
+                    collaborationAssignments,
+                    collaborationExecution,
+                    interventionTarget.assignmentId,
+                  );
+                  const blockerAssignment =
+                    blocker &&
+                    collaborationAssignments.find(
+                      (assignment, index) =>
+                        assignmentKey(assignment, index) ===
+                        blocker.assignmentId,
+                    );
                   const canContinue = Boolean(
+                    !blocker &&
                     targetRun &&
                     [
                       "waiting_for_user",
                       "paused",
                       "failed",
+                      "blocked",
                       "succeeded",
                     ].includes(targetRun.status),
                   );
@@ -6515,19 +6590,58 @@ ${reason}`,
                             targetRun?.status || "",
                           )
                             ? t("runtimeChat.collaboration.status.running")
-                            : targetRun?.status === "paused"
-                              ? t("runtimeChat.collaboration.status.paused")
-                              : targetRun?.status === "waiting_for_user"
-                                ? t("runtimeChat.collaboration.status.waiting")
-                                : targetRun?.status === "succeeded"
+                            : targetRun?.status === "blocked"
+                              ? t(
+                                  "runtimeChat.collaborationProgress.status.blocked",
+                                )
+                              : targetRun?.status === "paused"
+                                ? t("runtimeChat.collaboration.status.paused")
+                                : targetRun?.status === "waiting_for_user"
                                   ? t(
-                                      "runtimeChat.collaboration.status.handedOff",
+                                      "runtimeChat.collaboration.status.waiting",
                                     )
-                                  : t(
-                                      "runtimeChat.collaboration.status.pending",
-                                    ),
+                                  : targetRun?.status === "succeeded"
+                                    ? t(
+                                        "runtimeChat.collaboration.status.handedOff",
+                                      )
+                                    : t(
+                                        "runtimeChat.collaboration.status.pending",
+                                      ),
                         })}
                       </p>
+                      {blocker ? (
+                        <div
+                          className="collaboration-intervention-context"
+                          role="status"
+                        >
+                          <p>
+                            {t("runtimeChat.collaboration.blockedBy", {
+                              role: blocker.role,
+                              agent:
+                                runtimeCatalog[blocker.runtimeId || ""]?.name ||
+                                blocker.runtimeId ||
+                                blocker.role,
+                            })}
+                          </p>
+                          {blockerAssignment ? (
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              onClick={() =>
+                                openRoleDialogue(
+                                  blockerAssignment,
+                                  blocker.assignmentId,
+                                )
+                              }
+                            >
+                              {t("runtimeChat.collaboration.openBlocker")}
+                            </button>
+                          ) : null}
+                        </div>
+                      ) : null}
+                      {interventionError ? (
+                        <p role="alert">{interventionError}</p>
+                      ) : null}
                       {roleContext ? (
                         <div className="collaboration-intervention-context">
                           <strong>

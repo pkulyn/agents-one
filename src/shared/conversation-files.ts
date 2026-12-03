@@ -11,6 +11,7 @@ export interface ConversationFileInfo {
   relativePath?: string;
   size: number;
   image: boolean;
+  deliveryOrigin?: "project" | "snapshot";
 }
 export type ConversationFileAction =
   | "open"

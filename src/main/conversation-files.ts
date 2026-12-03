@@ -1,3 +1,9 @@
+import { resolveStagedCollaborationArtifact } from "./remote-collaboration-artifact";
+import {
+  matchOfficeDelivery,
+  verifiedOfficeDeliveries,
+} from "./office-workspace/delivery-evidence";
+import { officeWorkspaceSnapshots } from "./office-workspace/snapshot-service";
 import { realpath, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
 import { homedir } from "node:os";
@@ -46,11 +52,19 @@ export async function resolveConversationFile(
   if (!conversation || !message) return null;
   let candidate: string | undefined;
   let name: string | undefined;
-  let projectRoot: string | undefined;
   let privateWorkspaceRoot: string | undefined;
+  let deliveryOrigin: ConversationFileInfo["deliveryOrigin"];
   const workspace = conversation.workspaceId
     ? resolveAuthorizedWorkspaceId(conversation.workspaceId)
     : conversation.workspace;
+  const projectBound = Boolean(
+    conversation.workspaceId || conversation.workspace,
+  );
+  const projectRoot =
+    workspace && isAuthorizedWorkspaceRoot(workspace)
+      ? await realpath(workspace).catch(() => undefined)
+      : undefined;
+  if (projectBound && !projectRoot) return null;
   if (ref.artifactId) {
     // Remote runs saved before artifact kinds were normalized used "final" for
     // the same delivered file. Keep resolving those durable replies.
@@ -61,11 +75,46 @@ export async function resolveConversationFile(
     );
     if (!artifact) return null;
     name = artifact.label;
-    candidate = resolveAgentRuntimeArtifactPath(
-      message.execution!.runId,
-      ref.artifactId,
-    )?.path;
-    if (!candidate && artifact.path && isAuthorizedMediaPath(artifact.path))
+    const runtimeId = message.agentRuntimeId || conversation.runtimeId;
+    const runtime = listAgentRuntimes().find((item) => item.id === runtimeId);
+    const remote =
+      (runtime?.location ?? conversation.runtimeLocation) === "remote";
+    const runId = message.execution!.runId;
+    if (
+      remote &&
+      workspace &&
+      isAuthorizedWorkspaceRoot(workspace) &&
+      artifact.sha256
+    ) {
+      const receipts = officeWorkspaceSnapshots().list(workspace, 100);
+      const original = matchOfficeDelivery(
+        verifiedOfficeDeliveries(workspace, receipts, runId),
+        artifact,
+      );
+      if (original) candidate = original.absolutePath;
+    }
+    if (!candidate && projectRoot && remote)
+      candidate = resolveStagedCollaborationArtifact(
+        projectRoot,
+        runId,
+        artifact,
+      );
+    if (
+      !candidate &&
+      (artifact.id?.startsWith("office-delivery-") || (projectBound && remote))
+    )
+      return null;
+    if (!candidate) {
+      const live = resolveAgentRuntimeArtifactPath(runId, ref.artifactId)?.path;
+      if (live && (!projectBound || !isAuthorizedMediaPath(live)))
+        candidate = live;
+    }
+    if (
+      !candidate &&
+      !projectBound &&
+      artifact.path &&
+      isAuthorizedMediaPath(artifact.path)
+    )
       candidate = artifact.path;
     if (!candidate) {
       const runtimeId = message.agentRuntimeId || conversation.runtimeId;
@@ -88,9 +137,7 @@ export async function resolveConversationFile(
           !isAbsolute(relativeFile) &&
           !/[:\0\r\n]/.test(relativeFile)
         ) {
-          if (workspace && isAuthorizedWorkspaceRoot(workspace))
-            projectRoot = await realpath(workspace).catch(() => undefined);
-          else if (
+          if (
             !conversation.workspaceId &&
             !conversation.workspace &&
             runtime?.kind === "one"
@@ -117,6 +164,7 @@ export async function resolveConversationFile(
         if (!candidate) return null;
       }
     }
+    if (!candidate && projectBound) return null;
     if (!candidate) {
       const runtimeId = message.agentRuntimeId || conversation.runtimeId;
       const expected = { sha256: artifact.sha256, size: artifact.size };
@@ -194,6 +242,7 @@ export async function resolveConversationFile(
       )
         return null;
     }
+    if (projectRoot) deliveryOrigin = "project";
     const info = await stat(path);
     if (
       !info.isFile() ||
@@ -204,9 +253,18 @@ export async function resolveConversationFile(
     return {
       name: name || basename(path),
       path,
+      ...(deliveryOrigin
+        ? { deliveryOrigin }
+        : isAuthorizedMediaPath(path)
+          ? { deliveryOrigin: "snapshot" as const }
+          : {}),
       relativePath:
-        relative(workspace || privateWorkspaceRoot || dirname(path), path) ||
-        basename(path),
+        relative(
+          (isAuthorizedMediaPath(path) ? undefined : workspace) ||
+            privateWorkspaceRoot ||
+            dirname(path),
+          path,
+        ) || basename(path),
       size: info.size,
       image: /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(path),
     };
