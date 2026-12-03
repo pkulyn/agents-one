@@ -6275,7 +6275,7 @@ ${reason}`,
                                             ),
                                           workspace:
                                             workspace
-                                              ?.split(/[\/]/)
+                                              ?.split(/[/\\]/)
                                               .filter(Boolean)
                                               .at(-1) ||
                                             t(

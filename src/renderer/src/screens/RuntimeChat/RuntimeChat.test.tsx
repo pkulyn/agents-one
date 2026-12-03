@@ -2805,7 +2805,9 @@ describe("RuntimeChat inputs and persistence", () => {
     expect(fullAccess).toHaveTextContent(/可读取、创建和编辑/);
     expect(fullAccess).not.toHaveTextContent(/办公电脑执行/);
     const scope = screen.getByText(/本轮授权：WinPC Pi/);
-    expect(scope).toHaveTextContent(/office-project.*自动撤销/);
+    expect(scope).toHaveTextContent(
+      /对项目 office-project 的读写与命令执行.*自动撤销/,
+    );
     expect(screen.getByText(/在办公电脑执行/)).toBeInTheDocument();
     const commandApproval = screen.getByRole("checkbox", {
       name: /命令逐条确认/,

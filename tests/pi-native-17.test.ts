@@ -137,7 +137,9 @@ describe.skipIf(!executable)("native Pi 1.7.0 compatibility", () => {
     await rm(root, { recursive: true, force: true });
   });
 
-  async function start(mode: "analysis" | "safe_write") {
+  async function start(
+    mode: "analysis" | "safe_write",
+  ): ReturnType<typeof startPiProcess> {
     task = await startPiProcess(
       { executablePath: executable, model: taskModel, timeoutMs: 20_000 },
       { prompt: "Run the synthetic tool fixture.", mode, workspace },
