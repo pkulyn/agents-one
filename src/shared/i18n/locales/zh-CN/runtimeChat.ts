@@ -300,6 +300,7 @@ export default {
       "本轮授权：{{device}} 对项目 {{workspace}} 的读写与命令执行，对话结束后自动撤销。",
     officeGrantDevice: "远程执行设备",
     officeGrantWorkspace: "当前项目",
+    officeOptions: "办公端选项",
     officeCommandApproval: "命令逐条确认",
     officeCommandApprovalHint:
       "每一条办公端终端命令执行前，都在办公电脑弹窗确认。",

@@ -4,6 +4,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { RUNTIME_INPUT_REVIEW_MS } from "./useRuntimeInputQueue";
@@ -2804,17 +2805,16 @@ describe("RuntimeChat inputs and persistence", () => {
     expect(fullAccess).toBeEnabled();
     expect(fullAccess).toHaveTextContent(/可读取、创建和编辑/);
     expect(fullAccess).not.toHaveTextContent(/办公电脑执行/);
-    const scope = screen.getByText(/本轮授权：WinPC Pi/);
-    expect(scope).toHaveTextContent(
-      /对项目 office-project 的读写与命令执行.*自动撤销/,
-    );
-    expect(screen.getByText(/在办公电脑执行/)).toBeInTheDocument();
+    const menu = screen.getByRole("menu");
+    expect(within(menu).getAllByRole("menuitemradio")).toHaveLength(3);
+    expect(menu).not.toHaveTextContent(/办公电脑执行|本轮授权|命令逐条确认/);
+    fireEvent.click(fullAccess);
+    fireEvent.click(screen.getByText("办公端选项"));
     const commandApproval = screen.getByRole("checkbox", {
-      name: /命令逐条确认/,
+      name: "命令逐条确认",
     });
     fireEvent.click(commandApproval);
     expect(commandApproval).toBeChecked();
-    fireEvent.click(fullAccess);
     await waitFor(() => {
       const permissionButton = screen.getByRole("button", {
         name: "管理本轮任务权限",

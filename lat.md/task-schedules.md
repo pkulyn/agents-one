@@ -31,3 +31,9 @@ Agents One 的桌面定时任务以稳定 `runtimeId` 关联智能体，在应�
 ## One 定时任务取消后不重复派发
 
 取消正在运行的 One 定时任务后，现有调度器对账 Runtime 的终态并保留已推进的到期游标；对同一到期时刻重复 tick 不会再次派发模型任务。
+
+## Schedule agent identity
+
+Schedule forms and task rows display the configured agent name and shared provider avatar. The picker uses a separate friendly category label instead of a runtime kind suffix, with the built-in One distinguished from connected local agents.
+
+The scheduler still saves and looks up the existing runtime ID and eligibility. It does not alter runtime registrations, schedule data, or dispatch permissions.

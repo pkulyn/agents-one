@@ -173,3 +173,7 @@ Registry identity is resolved by the archived runtime ID or conversation metadat
 One has its own configuration view; access management lists only connected local, remote, and web Runtimes. Users choose One or a connected Runtime directly for each task; One does not dispatch work automatically.
 
 [[src/renderer/src/screens/Agents/Agents.tsx]] keeps `kind: one` records in the configuration view and excludes them from access-manager grouping, counts, and probes. Connected runtime cards pass their selected definition to `onChatWithRuntime`; One remains an independently addressable task peer outside this connected-agent dashboard.
+
+## Pinned workspace actions
+
+The sidebar places agent management before quick chat, with scheduled tasks still ahead of both. The routes and quick-chat shortcut behaviour do not change.

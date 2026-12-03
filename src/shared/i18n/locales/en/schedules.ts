@@ -49,6 +49,7 @@ export default {
   selectRuntime: "Select an agent",
   runtimeUnavailableOption: "{{name}} (currently unavailable)",
   runtimeOption: "{{name}} ({{kind}})",
+  categoryBuiltin: "Built-in agent",
   categoryLocal: "Local agents",
   categoryWeb: "Web agents",
   categoryRemote: "Remote agents",

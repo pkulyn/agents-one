@@ -48,6 +48,7 @@ export default {
   selectRuntime: "选择执行智能体",
   runtimeUnavailableOption: "{{name}}（当前不可用）",
   runtimeOption: "{{name}}（{{kind}}）",
+  categoryBuiltin: "内置智能体",
   categoryLocal: "本地智能体",
   categoryWeb: "网页智能体",
   categoryRemote: "远程智能体",

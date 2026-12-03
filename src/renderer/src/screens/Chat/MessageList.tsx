@@ -1,4 +1,5 @@
 import { memo, useMemo } from "react";
+import { TaskExecutionIndicator } from "./TaskExecutionIndicator";
 import { MessageRow } from "./MessageRow";
 import { ExecutionTraceGroup, isTraceMessage } from "./ExecutionTraceGroup";
 import { ReasoningRow, ToolActivityGroup } from "./HistoryRow";
@@ -36,6 +37,8 @@ interface MessageListProps {
   messages: ChatMessage[];
   isLoading: boolean;
   toolProgress: string | null;
+  /** Undefined retains the legacy conversation indicator; null starts a local pending clock. */
+  executionStartedAt?: number | null;
   /** Visible identity for the Hermes endpoint behind this conversation. */
   agentName?: string;
   agentAvatar?: string | null;
@@ -131,6 +134,7 @@ export const MessageList = memo(function MessageList({
   messages,
   isLoading,
   toolProgress,
+  executionStartedAt,
   agentName = "Agent",
   agentAvatar,
   agentColor,
@@ -346,9 +350,12 @@ export const MessageList = memo(function MessageList({
     <>
       {rows}
 
-      {isLoading && !lastMessageIsAgent && (
-        <TypingIndicator toolProgress={toolProgress} />
-      )}
+      {isLoading &&
+        (executionStartedAt !== undefined ? (
+          <TaskExecutionIndicator startedAt={executionStartedAt} />
+        ) : !lastMessageIsAgent ? (
+          <TypingIndicator toolProgress={toolProgress} />
+        ) : null)}
 
       {isLoading && toolProgress && lastMessageIsAgent && (
         <div className="chat-tool-progress-inline">{toolProgress}</div>
