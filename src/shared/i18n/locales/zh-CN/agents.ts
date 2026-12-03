@@ -461,7 +461,8 @@ export default {
     statusError: "检测异常",
     authConfigured: "已认证",
     authMissing: "未登录",
-    authUnknown: "未报告",
+    authUnknown: "登录状态未上报",
+    authNotVerified: "登录状态未核实",
     thisComputer: "本机",
     remoteDevice: "远端设备",
     capabilities: "能力与状态",
@@ -473,6 +474,9 @@ export default {
     models: "大模型",
     modelsHintRemote: "由 {{device}} 提供。关闭后不会出现在对话的模型列表中。",
     modelsHintLocal: "由该智能体提供。关闭后不会出现在对话的模型列表中。",
+    localModelsReadOnly:
+      "来自本地智能体的模型目录。默认模型优先显示，不修改原生配置。",
+    localModelsEmpty: "该本地智能体未返回可展示的模型目录。",
     modelsEnabledCount: "已启用 {{enabled}}/{{total}}",
     modelsLoading: "正在读取模型目录…",
     modelsUnavailableRemote:

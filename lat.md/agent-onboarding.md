@@ -81,3 +81,9 @@ Connected remote Runtimes are grouped by the non-secret Connect device identity 
 底层 Runtime 继续以 `timeoutMs` 保存，界面以秒显示和编辑，本地和远程类型默认均为 300 秒。该值限制连接检测与对话请求的等待时间，超过后向用户呈现连接异常。
 
 已退役的网页智能体不再作为接入类型，见 [[web-agent-runtime]]。
+
+## Local catalogue and sign-in indicators
+
+Local management shows the saved Runtime’s own catalogue and pins its confirmed default first, without writing model preferences or native settings. Pi’s native global default is read as provider/model metadata only.
+
+Remote sign-in is distinct from Gateway availability. Both detail and sidebar prefer the current probe, distinguish an unsuccessful check from an absent native report, and never infer authentication from a callable badge.

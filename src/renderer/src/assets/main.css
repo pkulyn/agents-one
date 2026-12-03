@@ -5356,26 +5356,60 @@ body {
   padding: 0;
   place-items: center;
   color: var(--text-primary);
-  border: 1px solid var(--border);
-  border-right-color: var(--accent-color);
-  border-bottom-color: color-mix(
-    in srgb,
-    var(--accent-color) 45%,
-    var(--border)
-  );
+  border: 1px solid transparent;
   border-radius: 50%;
   background: var(--bg-secondary);
   box-shadow: 0 3px 10px rgb(0 0 0 / 12%);
   cursor: pointer;
   transition:
     color 140ms ease,
-    border-color 140ms ease,
     transform 140ms ease;
+}
+
+.runtime-scroll-to-latest::before,
+.runtime-scroll-to-latest::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.runtime-scroll-to-latest::before {
+  border: 1.5px solid color-mix(in srgb, #39bcea 37%, transparent);
+}
+
+.runtime-scroll-to-latest::after {
+  padding: 1.5px;
+  background: conic-gradient(
+    from -90deg,
+    transparent 0% 44%,
+    #45cbef22 54%,
+    #49d4f1 79%,
+    #168ddd 96%,
+    transparent 100%
+  );
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  opacity: 0;
+  transition: opacity 240ms ease;
+}
+
+.runtime-scroll-to-latest[data-streaming="true"]::after {
+  opacity: 1;
+  animation: runtime-latest-travel 3.4s linear infinite;
+}
+
+@keyframes runtime-latest-travel {
+  to {
+    transform: rotate(1turn);
+  }
 }
 
 .runtime-scroll-to-latest:hover {
   color: var(--accent-text);
-  border-color: var(--accent-color);
   transform: translateY(1px);
 }
 
@@ -5383,6 +5417,12 @@ body {
   .runtime-scroll-to-latest {
     transition: none;
     transform: none;
+  }
+  .runtime-scroll-to-latest[data-streaming="true"]::after {
+    animation: none;
+  }
+  .runtime-scroll-to-latest::after {
+    transition: none;
   }
 }
 
@@ -24631,6 +24671,11 @@ body.tray-completion-document {
   opacity: 0.55;
 }
 
+.agent-workspace-model--readonly {
+  grid-template-columns: minmax(0, 1fr) auto;
+  cursor: default;
+}
+
 .agent-workspace-model-copy {
   display: flex;
   min-width: 0;
@@ -24886,7 +24931,8 @@ body.tray-completion-document {
     font-size: 12px;
   }
 
-  .agent-workspace-model-current {
+  .agent-workspace-model:not(.agent-workspace-model--readonly)
+    .agent-workspace-model-current {
     display: none;
   }
 }

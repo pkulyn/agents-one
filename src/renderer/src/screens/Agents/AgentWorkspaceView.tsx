@@ -22,6 +22,7 @@ import type {
 import type { RuntimeModelOption } from "../../../../shared/runtime-commands";
 import { useI18n } from "../../components/useI18n";
 import { AgentAvatar } from "./AgentAvatar";
+import { RuntimeModelLabel } from "./RuntimeModelLabel";
 import { DeviceRenameDialog } from "./DeviceRenameDialog";
 import {
   orderRuntimeModels,
@@ -347,6 +348,24 @@ export function AgentWorkspaceView({
   const selectedOperations = selectedOffice?.operations || [];
   const selectedUsage = selectedCapabilities?.usageLimits;
   const selectedNativeAuth = selectedCapabilities?.nativeAuth;
+  const selectedProbe = selected
+    ? (probes[selected.id] ?? selected.lastProbe)
+    : undefined;
+  const authLabel = (runtime: AgentRuntimeDefinition): string => {
+    const live = probes[runtime.id];
+    const observation = live?.capabilities ?? runtime.capabilitySnapshot;
+    const state = observation?.nativeAuth?.state;
+    if (state === "authenticated")
+      return t("agents.agentWorkspace.authConfigured");
+    if (state === "unauthenticated")
+      return t("agents.agentWorkspace.authMissing");
+    const probe = live ?? runtime.lastProbe;
+    return t(
+      probe && probe.state !== "healthy"
+        ? "agents.agentWorkspace.authNotVerified"
+        : "agents.agentWorkspace.authUnknown",
+    );
+  };
 
   const renderLocalProvider = (
     runtime: AgentRuntimeDefinition,
@@ -407,9 +426,7 @@ export function AgentWorkspaceView({
           <strong>{runtime.name}</strong>
           <small>
             {versionFor(runtime) ? `v${versionFor(runtime)} · ` : ""}
-            {runtime.capabilitySnapshot?.nativeAuth?.state === "authenticated"
-              ? t("agents.agentWorkspace.authConfigured")
-              : t("agents.agentWorkspace.authUnknown")}
+            {authLabel(runtime)}
           </small>
         </span>
         <span className={`agent-workspace-status ${statusClass(runtime)}`}>
@@ -518,11 +535,6 @@ export function AgentWorkspaceView({
                   </div>
                 </div>
                 <div className="agent-workspace-detail-buttons">
-                  <span
-                    className={`agent-workspace-status ${statusClass(selected)}`}
-                  >
-                    {statusLabel(selected)}
-                  </span>
                   <button
                     type="button"
                     className="btn btn-secondary btn-sm"
@@ -556,11 +568,11 @@ export function AgentWorkspaceView({
               <section className="agent-workspace-section">
                 <div className="agent-workspace-section-heading">
                   <h3>{t("agents.agentWorkspace.capabilities")}</h3>
-                  {selected.lastProbe?.checkedAt ? (
+                  {selectedProbe?.checkedAt ? (
                     <span>
                       {t("agents.agentWorkspace.checkedAt", {
                         time: new Date(
-                          selected.lastProbe.checkedAt,
+                          selectedProbe.checkedAt,
                         ).toLocaleTimeString(),
                       })}
                     </span>
@@ -609,11 +621,7 @@ export function AgentWorkspaceView({
                   <div className="agent-workspace-auth">
                     <KeyRound size={15} aria-hidden="true" />
                     <span>
-                      {selectedNativeAuth?.state === "authenticated"
-                        ? t("agents.agentWorkspace.authConfigured")
-                        : selectedNativeAuth?.state === "unauthenticated"
-                          ? t("agents.agentWorkspace.authMissing")
-                          : t("agents.agentWorkspace.authUnknown")}
+                      {authLabel(selected)}
                       {selectedNativeAuth?.detail
                         ? ` · ${selectedNativeAuth.detail}`
                         : ""}
@@ -719,18 +727,7 @@ export function AgentWorkspaceView({
                             aria-hidden="true"
                             className="agent-workspace-model-grip"
                           />
-                          <div className="agent-workspace-model-copy">
-                            <strong>{label}</strong>
-                            <small>
-                              {model.provider ? `${model.provider} · ` : ""}
-                              {label === model.id ? "" : model.id}
-                            </small>
-                          </div>
-                          {current ? (
-                            <span className="agent-workspace-model-current">
-                              {t("agents.agentWorkspace.modelCurrent")}
-                            </span>
-                          ) : null}
+                          <RuntimeModelLabel model={model} current={current} />
                           <div className="agent-workspace-model-order">
                             <button
                               type="button"

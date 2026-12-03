@@ -428,6 +428,34 @@ export function getPiModelContextWindow(
   return null;
 }
 
+/** Native global default only; project context and credentials remain untouched. */
+export function getPiDefaultModelId(
+  configDir = process.env.PI_CODING_AGENT_DIR?.trim() ||
+    join(homedir(), ".pi", "agent"),
+): string | undefined {
+  try {
+    const settings: unknown = JSON.parse(
+      readFileSync(join(configDir, "settings.json"), "utf8"),
+    );
+    if (!settings || typeof settings !== "object") return undefined;
+    const { defaultProvider, defaultModel } = settings as Record<
+      string,
+      unknown
+    >;
+    if (
+      typeof defaultProvider === "string" &&
+      defaultProvider.trim() &&
+      typeof defaultModel === "string" &&
+      defaultModel.trim()
+    ) {
+      return `${defaultProvider.trim()}/${defaultModel.trim()}`;
+    }
+  } catch {
+    /* The optional native preference is absent or unreadable. */
+  }
+  return undefined;
+}
+
 export interface PiConfiguredModel {
   provider: string;
   id: string;

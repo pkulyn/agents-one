@@ -21,6 +21,7 @@ import {
   draftFromRuntime,
   runtimeTemplate,
 } from "../../components/settings/AgentRuntimesPane";
+import { LocalRuntimeModels } from "./LocalRuntimeModels";
 import { AgentAvatar } from "./AgentAvatar";
 import { AgentProfileEditorDialog } from "./AgentProfileEditorDialog";
 
@@ -540,32 +541,9 @@ export function LocalAgentManagementView({
             </label>
           </section>
 
-          <section className="agent-local-card">
-            <div className="agent-local-card-heading">
-              <div>
-                <h3>{t("agents.agentWorkspace.localRuntimeMode")}</h3>
-                <p>{t("agents.agentWorkspace.localRuntimeModeHint")}</p>
-              </div>
-            </div>
-            <div className="agent-local-plain-row">
-              <div>
-                <strong>{t("agents.agentWorkspace.localInvocation")}</strong>
-                <p>{t("agents.agentWorkspace.localInvocationHint")}</p>
-              </div>
-              <span className="agent-local-tag">
-                {t("agents.agentWorkspace.localLocalCli")}
-              </span>
-            </div>
-            <div className="agent-local-plain-row">
-              <div>
-                <strong>{t("agents.agentWorkspace.localProject")}</strong>
-                <p>{t("agents.agentWorkspace.localProjectHint")}</p>
-              </div>
-              <span className="agent-local-tag is-muted">
-                {t("agents.agentWorkspace.localSetInChat")}
-              </span>
-            </div>
-          </section>
+          {runtime ? (
+            <LocalRuntimeModels key={runtime.id} runtime={runtime} />
+          ) : null}
         </div>
 
         <aside className="agent-local-side">

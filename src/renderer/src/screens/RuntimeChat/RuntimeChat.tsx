@@ -1,3 +1,4 @@
+import { useLatestOutputMotion } from "./useLatestOutputMotion";
 import {
   readOneThinkingPreference,
   saveOneThinkingPreference,
@@ -1958,6 +1959,13 @@ export default function RuntimeChat({
     taskRun,
     t,
   ]);
+  const latestOutputMoving = useLatestOutputMotion(
+    Object.keys(activeCollaborationRuns).length
+      ? Object.values(activeCollaborationRuns).map(({ run }) => run)
+      : taskRun
+        ? [taskRun]
+        : [],
+  );
   const nativeMessages = useMemo(
     () => attachRuntimeQuestions(baseNativeMessages),
     [baseNativeMessages],
@@ -5838,6 +5846,9 @@ ${reason}`,
               <button
                 type="button"
                 className="runtime-scroll-to-latest"
+                data-streaming={
+                  active && latestOutputMoving ? "true" : undefined
+                }
                 onClick={() =>
                   scrollToLatest(
                     window.matchMedia?.("(prefers-reduced-motion: reduce)")
