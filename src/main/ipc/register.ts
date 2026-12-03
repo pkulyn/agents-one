@@ -255,7 +255,6 @@ import {
   cancelAgentRuntimeTask,
   sendAgentRuntimeInput,
   cancelAllAgentRuntimeTasks,
-  clearWebAgentRuntimeLogin,
   executeAgentRuntimeCommand,
   stopAcceptingAgentRuntimeTasks,
   getAgentRuntimeCredentialStatus,
@@ -269,11 +268,9 @@ import {
   getAgentRuntimeCommandCatalog,
   listAgentRuntimes,
   listAgentRuntimeModels,
-  openWebAgentRuntime,
   probeAgentRuntime,
   probeAgentRuntimeDraft,
   retryAgentRuntimeArtifact,
-  resumeWebAgentRuntimeRun,
   resolveAgentRuntimeArtifactPath,
   removeAgentRuntime,
   saveAgentRuntime,
@@ -282,8 +279,6 @@ import {
   setAgentRuntimeWorkspaceGatewayToken,
   startAgentRuntimeTask,
   toRendererAgentRuntimeRun,
-  updateWebAgentPolicy,
-  webAgentPolicyStatus,
 } from "../agent-runtimes";
 import { getPiModelContextWindow } from "../pi-runtime";
 import type {
@@ -1227,21 +1222,6 @@ export function registerIpcHandlers(context: IpcContext): void {
     "probe-agent-runtime-draft",
     (_event, draft: AgentRuntimeDraft, bearerToken?: string) =>
       probeAgentRuntimeDraft(draft, bearerToken),
-  );
-  ipcMain.handle("open-web-agent-runtime", (_event, runtimeId: string) =>
-    openWebAgentRuntime(runtimeId),
-  );
-  ipcMain.handle("clear-web-agent-runtime-login", (_event, runtimeId: string) =>
-    clearWebAgentRuntimeLogin(runtimeId),
-  );
-  ipcMain.handle("resume-web-agent-runtime-run", (_event, runId: string) =>
-    resumeWebAgentRuntimeRun(runId),
-  );
-  ipcMain.handle("get-web-agent-policy-status", () => webAgentPolicyStatus());
-  ipcMain.handle(
-    "set-web-agent-policy-enabled",
-    (_event, enabled: boolean, acknowledged?: boolean) =>
-      updateWebAgentPolicy(enabled, acknowledged),
   );
   ipcMain.handle(
     "start-agent-runtime-task",

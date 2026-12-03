@@ -9,7 +9,7 @@ const folders: string[] = [];
 const main =
   "conversation:read schedule:read artifact:read mobile-owner-tunnel-worker.cjs mobile-owner-ledger-worker.cjs desktop_auto desktop_full_access runtime-conversations.json project-folders.json";
 const renderer =
-  "mobile-owner-settings settings.mobile.title web-agent-opt-in attachment-chip-body";
+  "mobile-owner-settings settings.mobile.title attachment-chip-body";
 
 async function fixture(
   overrides: Record<string, string> = {},
@@ -49,10 +49,9 @@ afterEach(() => {
 });
 
 describe("cumulative desktop package gate", () => {
-  it("accepts mobile and web settings in the actual imported package", async () => {
+  it("accepts mobile settings and attachment cards in the actual imported package", async () => {
     await expect(verify(await fixture())).resolves.toMatchObject({
       mobileSettings: true,
-      webAgentOptIn: true,
       independentTransport: true,
     });
   });
@@ -68,7 +67,7 @@ describe("cumulative desktop package gate", () => {
     ).rejects.toThrow("mobile_resource_missing:conversation:read");
   });
 
-  it.each(["mobile-owner-settings", "web-agent-opt-in"])(
+  it.each(["mobile-owner-settings", "attachment-chip-body"])(
     "rejects missing %s in the loaded Renderer despite an unused good chunk",
     async (marker) => {
       await expect(

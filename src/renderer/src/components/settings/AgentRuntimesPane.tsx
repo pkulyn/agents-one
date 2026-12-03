@@ -6,7 +6,6 @@ import {
   Bot,
   CheckCircle2,
   Cloud,
-  Globe2,
   Link2,
   Loader2,
   Plus,
@@ -38,7 +37,6 @@ import {
   AGENT_IDENTITY_COLORS,
   TRANSPARENT_IDENTITY_COLOR,
 } from "../../../../shared/profileColors";
-import type { WebAgentPolicyStatus } from "../../../../shared/web-agent";
 import { dispatchAgentsOneEvent } from "../../utils/brandMigration";
 import { fileToAvatarDataUrl } from "../../utils/imageResize";
 import {
@@ -53,7 +51,7 @@ import OneProjectMemoryEditor from "./OneProjectMemoryEditor";
 import { LocalAgentGlyph } from "../AgentTypeGlyphs";
 
 const DEFAULT_TIMEOUT_MS = 300_000;
-type NewAgentType = "local" | "remote" | "web";
+type NewAgentType = "local" | "remote";
 
 const KIND_LABELS: Record<string, string> = {
   hermes: "Hermes Agent Runtime",
@@ -64,7 +62,6 @@ const KIND_LABELS: Record<string, string> = {
   opencode: "OpenCode",
   openclaw: "OpenClaw",
   antigravity: "Antigravity",
-  "web-agent": "settings.runtimeManager.kindWebAgent",
 };
 
 const STANDARD_ADAPTER_FIELD_KEYS = new Set([
@@ -74,7 +71,6 @@ const STANDARD_ADAPTER_FIELD_KEYS = new Set([
   "model",
   "workspace",
   "timeoutMs",
-  "webAgent",
 ]);
 
 function HermesConnectionManager(): React.JSX.Element {
@@ -134,27 +130,6 @@ export function runtimeTemplate(
         endpoint: "",
         model: "",
         timeoutMs: DEFAULT_TIMEOUT_MS,
-      },
-    };
-  }
-  if (kind === "web-agent") {
-    return {
-      id: "doubao-web",
-      name: t?.("settings.runtimeManager.defaultDoubaoName") || "Doubao Web",
-      kind,
-      connectionProfile: "local",
-      ...metadata,
-      location: "local",
-      enabled: true,
-      config: {
-        agentTransport: "local-web",
-        timeoutMs: DEFAULT_TIMEOUT_MS,
-        webAgent: {
-          provider: "doubao",
-          profileId: "default",
-          adapterVersion: "1.0.0",
-          enabled: true,
-        },
       },
     };
   }
@@ -342,10 +317,6 @@ export default function AgentRuntimesPane({
   const [diagnosticsBusy, setDiagnosticsBusy] = useState(false);
   const [savingCredential, setSavingCredential] = useState(false);
   const [flash, setFlash] = useState<string | null>(null);
-  const [webAgentPolicy, setWebAgentPolicy] =
-    useState<WebAgentPolicyStatus | null>(null);
-  const [webPolicyBusy, setWebPolicyBusy] = useState(false);
-  const [webPolicyError, setWebPolicyError] = useState<string | null>(null);
   const avatarInputRef = useRef<HTMLInputElement>(null);
   // PATH-detected local CLI executables (plan 1.5) — auto-fill the executable
   // path when the user starts a local CLI template.
@@ -395,29 +366,6 @@ export default function AgentRuntimesPane({
         /* best-effort — detection is a convenience, not a requirement */
       });
   }, []);
-
-  useEffect(() => {
-    if (!window.agentsOneAPI.getWebAgentPolicyStatus) {
-      setWebAgentPolicy({
-        available: false,
-        enabled: false,
-        killSwitchActive: false,
-        reason: t("settings.runtimeManager.webPolicyUnavailable"),
-      });
-      return;
-    }
-    window.agentsOneAPI
-      .getWebAgentPolicyStatus()
-      .then(setWebAgentPolicy)
-      .catch(() =>
-        setWebAgentPolicy({
-          available: false,
-          enabled: false,
-          killSwitchActive: false,
-          reason: t("settings.runtimeManager.webPolicyLoadFailed"),
-        }),
-      );
-  }, [t]);
 
   useEffect(() => {
     if (!window.agentsOneAPI.listAgentRuntimeAdapters) return;
@@ -550,8 +498,6 @@ export default function AgentRuntimesPane({
       active = false;
     };
   }, [isOne, oneSkillsRefresh]);
-  const isWebAgent =
-    draft.kind === "web-agent" && Boolean(draft.config.webAgent);
 
   useEffect(() => {
     if (
@@ -601,10 +547,7 @@ export default function AgentRuntimesPane({
           manifest.adapterId === "hermes"
         );
       }
-      if (newAgentType === "remote") {
-        return manifest.locations.includes("remote");
-      }
-      return manifest.kinds.includes("web-agent");
+      return manifest.locations.includes("remote");
     });
     return manifests.flatMap((manifest) =>
       manifest.kinds.map((kind) => kind as AgentRuntimeKind),
@@ -669,7 +612,6 @@ export default function AgentRuntimesPane({
     (!draft.needsReauthorization || bearerToken.trim().length >= 8) &&
     (!requiresSelfHostedGatewayProbe || selfHostedGatewayProbeReady) &&
     (!isNew ||
-      isWebAgent ||
       (draftProbe?.state === "healthy" &&
         draftProbeKey === draftConnectionKey));
 
@@ -825,8 +767,7 @@ export default function AgentRuntimesPane({
   }
 
   function selectNewAgentType(type: NewAgentType): void {
-    const kind =
-      type === "local" ? "codex" : type === "web" ? "web-agent" : "hermes";
+    const kind = type === "local" ? "codex" : "hermes";
     setNewAgentType(type);
     const nextDraft = runtimeTemplate(
       kind,
@@ -1339,40 +1280,6 @@ export default function AgentRuntimesPane({
     }
   }
 
-  async function openWebAgentWindow(): Promise<void> {
-    if (!selectedRuntime || !window.agentsOneAPI.openWebAgentRuntime) return;
-    setBusy("probe");
-    try {
-      await window.agentsOneAPI.openWebAgentRuntime(selectedRuntime.id);
-      setFlash(t("settings.runtimeManager.webWindowOpened"));
-    } catch (err) {
-      setFlash(
-        (err as Error).message ||
-          t("settings.runtimeManager.webWindowOpenFailed"),
-      );
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  async function clearWebAgentLogin(): Promise<void> {
-    if (!selectedRuntime || !window.agentsOneAPI.clearWebAgentRuntimeLogin)
-      return;
-    setBusy("remove");
-    try {
-      await window.agentsOneAPI.clearWebAgentRuntimeLogin(selectedRuntime.id);
-      setFlash(t("settings.runtimeManager.webLoginCleared"));
-      await probeRuntime(selectedRuntime.id);
-    } catch (err) {
-      setFlash(
-        (err as Error).message ||
-          t("settings.runtimeManager.webLoginClearFailed"),
-      );
-    } finally {
-      setBusy(null);
-    }
-  }
-
   async function probeDraft(): Promise<void> {
     if (!window.agentsOneAPI.probeAgentRuntimeDraft) return;
     setBusy("probe");
@@ -1418,19 +1325,8 @@ export default function AgentRuntimesPane({
     if (!selectedRuntime || selectedRuntime.managed === "builtin") return;
     setBusy("remove");
     try {
-      const clearWebLogin =
-        selectedRuntime.kind === "web-agent" &&
-        Boolean(window.agentsOneAPI.clearWebAgentRuntimeLogin) &&
-        window.confirm(t("settings.runtimeManager.removeWebLoginConfirm"));
-      if (clearWebLogin) {
-        await window.agentsOneAPI.clearWebAgentRuntimeLogin(selectedRuntime.id);
-      }
       await window.agentsOneAPI.removeAgentRuntime(selectedRuntime.id);
-      setFlash(
-        clearWebLogin
-          ? t("settings.runtimeManager.removedWithWebLogin")
-          : t("settings.runtimeManager.removed"),
-      );
+      setFlash(t("settings.runtimeManager.removed"));
       await load();
       onChanged?.();
     } catch (err) {
@@ -1466,33 +1362,6 @@ export default function AgentRuntimesPane({
       );
     } finally {
       setSavingCredential(false);
-    }
-  }
-
-  async function toggleWebAgentPolicy(): Promise<void> {
-    if (!webAgentPolicy?.available || webPolicyBusy) return;
-    const enable = !webAgentPolicy.enabled;
-    if (
-      enable &&
-      !window.confirm(t("settings.runtimeManager.webRiskConfirm"))
-    ) {
-      return;
-    }
-    setWebPolicyError(null);
-    setWebPolicyBusy(true);
-    try {
-      const next = await window.agentsOneAPI.setWebAgentPolicyEnabled(
-        enable,
-        enable,
-      );
-      setWebAgentPolicy(next);
-    } catch (error) {
-      setWebPolicyError(
-        (error as Error).message ||
-          t("settings.runtimeManager.webPolicyUpdateFailed"),
-      );
-    } finally {
-      setWebPolicyBusy(false);
     }
   }
 
@@ -1861,21 +1730,6 @@ export default function AgentRuntimesPane({
                         )}
                       </button>
                     )}
-                    <button
-                      type="button"
-                      className={newAgentType === "web" ? "is-selected" : ""}
-                      aria-pressed={newAgentType === "web"}
-                      onClick={() => selectNewAgentType("web")}
-                    >
-                      <span className="agent-onboarding-type-icon agent-onboarding-type-icon--web">
-                        <Globe2 size={22} />
-                      </span>
-                      <strong>{t("settings.runtimeManager.webAgent")}</strong>
-                      <small>
-                        {t("settings.runtimeManager.webAgentDescription")}
-                      </small>
-                      {newAgentType === "web" && <i aria-hidden="true">✓</i>}
-                    </button>
                   </div>
                   <div className="agent-onboarding-preview">
                     <strong>{t("settings.runtimeManager.nextRequires")}</strong>
@@ -1891,11 +1745,7 @@ export default function AgentRuntimesPane({
                       </span>
                       {newAgentType === "local"
                         ? t("settings.runtimeManager.localConnectionPreview")
-                        : newAgentType === "web"
-                          ? t("settings.runtimeManager.webConnectionPreview")
-                          : t(
-                              "settings.runtimeManager.remoteConnectionPreview",
-                            )}
+                        : t("settings.runtimeManager.remoteConnectionPreview")}
                     </span>
                   </div>
                 </section>
@@ -2024,8 +1874,7 @@ export default function AgentRuntimesPane({
                     value={draft.kind}
                     onChange={(event) => {
                       const kind = event.target.value as AgentRuntimeKind;
-                      const location =
-                        kind === "web-agent" ? "local" : draft.location;
+                      const location = draft.location;
                       const manifest = adapterManifests.find(
                         (item) =>
                           item.locations.includes(location) &&
@@ -2036,33 +1885,6 @@ export default function AgentRuntimesPane({
                         return;
                       }
                       setDraft((current) => {
-                        if (kind === "web-agent") {
-                          return {
-                            ...current,
-                            kind,
-                            adapterId: manifest?.adapterId,
-                            vendorId: manifest?.vendorId,
-                            adapterVersion: manifest?.adapterVersion,
-                            location: "local",
-                            config: {
-                              ...current.config,
-                              agentTransport: "local-web",
-                              webAgent: {
-                                provider: "doubao",
-                                profileId:
-                                  current.config.webAgent?.profileId ||
-                                  "default",
-                                adapterVersion:
-                                  current.config.webAgent?.adapterVersion ||
-                                  "1.0.0",
-                                enabled:
-                                  current.config.webAgent?.enabled !== false,
-                              },
-                            },
-                          };
-                        }
-                        const { webAgent: _webAgent, ...config } =
-                          current.config;
                         return {
                           ...current,
                           kind,
@@ -2070,7 +1892,7 @@ export default function AgentRuntimesPane({
                           vendorId: manifest?.vendorId,
                           adapterVersion: manifest?.adapterVersion,
                           config: {
-                            ...config,
+                            ...current.config,
                             agentTransport:
                               kind === "hermes" || current.location === "remote"
                                 ? "gateway-v1"
@@ -2107,7 +1929,7 @@ export default function AgentRuntimesPane({
                   )}
                 </label>
 
-                {!isWebAgent && !isOne && !isNew && (
+                {!isOne && !isNew && (
                   <label className="settings-field">
                     <span className="settings-field-label">
                       {t("settings.runtimeManager.transport")}
@@ -2133,7 +1955,7 @@ export default function AgentRuntimesPane({
                 )}
               </div>
 
-              {!isWebAgent && !isNew && (
+              {!isNew && (
                 <div className="settings-field">
                   <label className="settings-field-label">
                     {t("settings.runtimeManager.location")}
@@ -2180,167 +2002,7 @@ export default function AgentRuntimesPane({
           )}
 
           {(!isNew || newAgentStep === 3) &&
-            (isWebAgent ? (
-              <div className="settings-field">
-                <div className="settings-toggle-row">
-                  <span className="settings-field-label">
-                    {t("settings.runtimeManager.experimentalWebAgent")}
-                  </span>
-                  <label className="tools-toggle">
-                    <input
-                      type="checkbox"
-                      role="switch"
-                      data-desktop-feature="web-agent-opt-in"
-                      aria-label={t(
-                        "settings.runtimeManager.experimentalWebAgent",
-                      )}
-                      aria-checked={webAgentPolicy?.enabled === true}
-                      checked={webAgentPolicy?.enabled === true}
-                      disabled={!webAgentPolicy?.available || webPolicyBusy}
-                      onChange={() => void toggleWebAgentPolicy()}
-                    />
-                    <span className="tools-toggle-track" />
-                  </label>
-                </div>
-                {webPolicyError && (
-                  <span className="settings-field-hint" role="alert">
-                    {webPolicyError}
-                  </span>
-                )}
-                {webAgentPolicy && !webAgentPolicy.available && (
-                  <span className="settings-field-hint">
-                    {webAgentPolicy.reasonCode === "emergency-disabled"
-                      ? t("settings.runtimeManager.emergencyWebDisabled")
-                      : webAgentPolicy.reason ||
-                        t("settings.runtimeManager.webPolicyUnavailable")}
-                  </span>
-                )}
-                {webAgentPolicy?.enabled && (
-                  <>
-                    <span className="settings-field-hint">
-                      {t("settings.runtimeManager.webAgentSecurityHint")}
-                    </span>
-                    <label className="settings-field">
-                      <span className="settings-field-label">Provider</span>
-                      <select
-                        className="input"
-                        aria-label={t("settings.runtimeManager.webProvider")}
-                        value={draft.config.webAgent?.provider || "doubao"}
-                        onChange={(event) => {
-                          const provider = event.target.value as
-                            | "doubao"
-                            | "chatgpt"
-                            | "grok";
-                          setDraft((current) => ({
-                            ...current,
-                            id: [
-                              "doubao-web",
-                              "chatgpt-web",
-                              "grok-web",
-                            ].includes(current.id)
-                              ? `${provider}-web`
-                              : current.id,
-                            name:
-                              provider === "chatgpt"
-                                ? t("settings.runtimeManager.chatgptWebName")
-                                : provider === "grok"
-                                  ? t("settings.runtimeManager.grokWebName")
-                                  : t(
-                                      "settings.runtimeManager.defaultDoubaoName",
-                                    ),
-                            config: {
-                              ...current.config,
-                              webAgent: {
-                                provider,
-                                profileId:
-                                  current.config.webAgent?.profileId ||
-                                  "default",
-                                adapterVersion:
-                                  current.config.webAgent?.adapterVersion ||
-                                  "1.0.0",
-                                enabled:
-                                  current.config.webAgent?.enabled !== false,
-                              },
-                            },
-                          }));
-                        }}
-                        disabled={Boolean(selectedRuntime)}
-                      >
-                        <option value="doubao">
-                          {t("settings.runtimeManager.doubao")}
-                        </option>
-                        <option value="chatgpt">ChatGPT</option>
-                        <option value="grok">Grok</option>
-                      </select>
-                    </label>
-                    <span className="settings-field-hint">
-                      {t("settings.runtimeManager.currentProvider", {
-                        provider:
-                          draft.config.webAgent?.provider === "chatgpt"
-                            ? "ChatGPT"
-                            : draft.config.webAgent?.provider === "grok"
-                              ? "Grok"
-                              : t("settings.runtimeManager.doubao"),
-                        version:
-                          draft.config.webAgent?.adapterVersion ||
-                          t("settings.runtimeManager.unknown"),
-                      })}
-                    </span>
-                    <label className="settings-field">
-                      <span className="settings-field-label">
-                        {t("settings.runtimeManager.webProfile")}
-                      </span>
-                      <input
-                        className="input"
-                        aria-label={t("settings.runtimeManager.webProfile")}
-                        value={draft.config.webAgent?.profileId || "default"}
-                        onChange={(event) =>
-                          setDraft((current) => ({
-                            ...current,
-                            config: {
-                              ...current.config,
-                              webAgent: {
-                                provider:
-                                  current.config.webAgent?.provider || "doubao",
-                                profileId: event.target.value,
-                                adapterVersion:
-                                  current.config.webAgent?.adapterVersion ||
-                                  "1.0.0",
-                                enabled: true,
-                              },
-                            },
-                          }))
-                        }
-                        disabled={Boolean(selectedRuntime)}
-                      />
-                      <span className="settings-field-hint">
-                        {t("settings.runtimeManager.webProfileHint")}
-                      </span>
-                    </label>
-                    {selectedRuntime && (
-                      <div className="settings-card-actions">
-                        <button
-                          type="button"
-                          className="btn btn-secondary"
-                          onClick={() => void openWebAgentWindow()}
-                          disabled={busy === "probe"}
-                        >
-                          {t("settings.runtimeManager.openWebLogin")}
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-secondary"
-                          onClick={() => void clearWebAgentLogin()}
-                          disabled={busy === "remove"}
-                        >
-                          {t("settings.runtimeManager.clearWebLogin")}
-                        </button>
-                      </div>
-                    )}
-                  </>
-                )}
-              </div>
-            ) : isOne ? (
+            (isOne ? (
               <div
                 className="agent-runtime-form-grid"
                 data-agent-config-section="model"
@@ -3304,7 +2966,7 @@ export default function AgentRuntimesPane({
               </>
             ))}
 
-          {!isWebAgent && dynamicAdapterFields.length > 0 && (
+          {dynamicAdapterFields.length > 0 && (
             <div className="agent-runtime-form-grid">
               {dynamicAdapterFields.map((field) => {
                 const value = adapterFieldValue(field);
@@ -3675,7 +3337,6 @@ export default function AgentRuntimesPane({
                       onClick={() => void probeDraft()}
                       disabled={
                         busy === "probe" ||
-                        (isWebAgent && !webAgentPolicy?.enabled) ||
                         isLocalHermesAdoption ||
                         !draft.id.trim() ||
                         duplicateRuntimeId ||

@@ -17,13 +17,6 @@ export function taskScheduleRuntimeCategory(
   runtime: AgentRuntimeDefinition,
 ): TaskScheduleRuntimeCategory | null {
   const transport = deriveAgentTransport(runtime);
-  if (
-    transport === "local-web" &&
-    runtime.kind === "web-agent" &&
-    runtime.location === "local"
-  ) {
-    return "web";
-  }
   if (transport === "gateway-v1" && runtime.location === "remote") {
     return "remote";
   }

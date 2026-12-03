@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Bot, Check, ChevronDown } from "lucide-react";
+import { AgentAvatar } from "../../components/common/AgentAvatar";
 import type { AgentRuntimeDefinition } from "../../../../shared/agent-runtimes";
 export default function CollaborationAgentPicker({
   label,
@@ -65,12 +66,9 @@ export default function CollaborationAgentPicker({
     };
   }, [position]);
   const avatar = (runtime?: AgentRuntimeDefinition): React.JSX.Element => (
-    <span
-      className="task-collaboration-agent-avatar"
-      style={runtime?.color ? { background: runtime.color } : undefined}
-    >
-      {runtime?.avatar ? (
-        <img src={runtime.avatar} alt="" />
+    <span className="task-collaboration-agent-avatar" aria-hidden="true">
+      {runtime ? (
+        <AgentAvatar runtime={runtime} size={25} />
       ) : (
         <Bot size={15} />
       )}

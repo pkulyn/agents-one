@@ -66,6 +66,35 @@ describe("Inline collaboration progress", () => {
     fireEvent.click(screen.getAllByRole("button", { name: "查看与沟通" })[1]);
     expect(screen.queryByText("检索官方来源")).not.toBeInTheDocument();
   });
+  it("shows the remote agent mark at the compact progress size", () => {
+    render(
+      <CollaborationProgress
+        enabled
+        execution={execution}
+        assignments={assignments}
+        runtimes={{
+          opencode: {
+            id: "opencode",
+            kind: "opencode",
+            name: "Remote OpenCode",
+            location: "remote",
+            enabled: true,
+            managed: "user",
+            config: {},
+          },
+        }}
+        onIntervene={() => undefined}
+      />,
+    );
+    const entry = screen.getByRole("button", {
+      name: "与 Remote OpenCode（检索）沟通",
+    });
+    expect(
+      entry.querySelector(
+        ".collaboration-progress-avatar .agent-avatar-mask.is-opencode",
+      ),
+    ).toHaveStyle({ width: "16px", height: "16px" });
+  });
   it("automatically hides at completion, cancellation, and in single mode", () => {
     const props = {
       enabled: true,

@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { Check, ChevronDown, Loader, Users } from "../../assets/icons";
+import { AgentAvatar } from "../../components/common/AgentAvatar";
 import { useI18n } from "../../components/useI18n";
 import type { AgentRuntimeDefinition } from "../../../../shared/agent-runtimes";
 import type {
@@ -90,6 +91,14 @@ export function CollaborationProgress({
               ) : item.status === "running" || item.status === "retrying" ? (
                 <Loader size={12} className="collaboration-progress-spinner" />
               ) : null}
+              {runtime && (
+                <span
+                  className="collaboration-progress-avatar"
+                  aria-hidden="true"
+                >
+                  <AgentAvatar runtime={runtime} size={16} />
+                </span>
+              )}
               <span>
                 {runtime?.name || item.runtimeId} ·{" "}
                 <span>{status(item.status)}</span>

@@ -169,7 +169,7 @@ describe("Runtime schedules", () => {
     }
   });
 
-  it("manages local, web, and remote Runtime schedules together", async () => {
+  it("manages local and remote schedules and retains retired records", async () => {
     listTaskSchedules.mockResolvedValueOnce([
       {
         id: "schedule-1",
@@ -227,7 +227,11 @@ describe("Runtime schedules", () => {
       .getByText("Web digest")
       .closest(".schedules-table-row");
     expect(remoteCard).toHaveTextContent("schedules.categoryRemote");
-    expect(webCard).toHaveTextContent("schedules.categoryWeb");
+    expect(
+      within(webCard as HTMLElement).getByRole("button", {
+        name: "schedules.runNowAction",
+      }),
+    ).toBeDisabled();
     expect(listCronJobs).not.toHaveBeenCalled();
 
     const localCard = screen
@@ -243,63 +247,6 @@ describe("Runtime schedules", () => {
     await waitFor(() =>
       expect(triggerTaskSchedule).toHaveBeenCalledWith("schedule-1", "default"),
     );
-  });
-
-  it("creates a Web Agent schedule in analysis-only mode", async () => {
-    render(<Schedules profile="default" />);
-    await screen.findByText("Nightly checks");
-    fireEvent.click(screen.getByRole("button", { name: "schedules.newTask" }));
-    expect(screen.queryByText("执行位置")).toBeNull();
-    expect(screen.queryByText("执行方式")).toBeNull();
-    expect(screen.queryByText("远程 Hermes")).toBeNull();
-    expect(
-      screen.getByRole("option", { name: /Remote OpenClaw/ }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("option", { name: /ChatGPT 网页版/ }),
-    ).toBeInTheDocument();
-    fireEvent.change(screen.getByPlaceholderText("schedules.namePlaceholder"), {
-      target: { value: "Hourly research" },
-    });
-    fireEvent.change(
-      screen.getByPlaceholderText("schedules.promptPlaceholder"),
-      { target: { value: "Summarize new findings." } },
-    );
-    fireEvent.change(
-      screen.getByRole("combobox", { name: "schedules.runtime" }),
-      {
-        target: { value: "chatgpt-web" },
-      },
-    );
-    expect(screen.getByText("schedules.webRuntimeHint")).toBeInTheDocument();
-    expect(
-      screen.queryByPlaceholderText("schedules.workspacePlaceholder"),
-    ).toBeNull();
-    expect(
-      screen.queryByRole("combobox", { name: "schedules.fileAccess" }),
-    ).toBeNull();
-    fireEvent.change(
-      screen.getByRole("combobox", { name: "schedules.concurrency" }),
-      {
-        target: { value: "queue" },
-      },
-    );
-    fireEvent.click(screen.getByRole("button", { name: "schedules.create" }));
-
-    await waitFor(() =>
-      expect(createTaskSchedule).toHaveBeenCalledWith(
-        expect.objectContaining({
-          name: "Hourly research",
-          runtimeId: "chatgpt-web",
-          concurrencyPolicy: "queue",
-        }),
-        "default",
-      ),
-    );
-    expect(createTaskSchedule.mock.calls[0][0]).toMatchObject({
-      mode: "analysis",
-      workspace: undefined,
-    });
   });
 
   it("edits an existing schedule without inheriting an agent workspace", async () => {

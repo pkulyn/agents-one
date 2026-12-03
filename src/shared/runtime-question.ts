@@ -111,6 +111,24 @@ export function parseRuntimeQuestion(content: string): ParsedRuntimeQuestion {
     "g",
   );
   const matches = [...content.matchAll(pattern)];
+  // Providers sometimes omit the closing marker. Recover only a complete,
+  // valid JSON payload at the end of the reply, never partial JSON or prose.
+  const trailingStart = content.lastIndexOf(RUNTIME_QUESTION_OPEN);
+  const trailingPayload = content.slice(
+    trailingStart + RUNTIME_QUESTION_OPEN.length,
+  );
+  const trailing = !trailingPayload.includes(RUNTIME_QUESTION_CLOSE)
+    ? /^\s*(?:```json\s*)?(\{[\s\S]*\})(?:\s*```)?\s*$/i.exec(trailingPayload)
+    : null;
+  const recovered = trailing && parseQuestionPayload(trailing[1]);
+  if (recovered) {
+    return {
+      displayContent: parseRuntimeQuestion(
+        content.slice(0, trailingStart),
+      ).displayContent.trimEnd(),
+      question: recovered,
+    };
+  }
   if (!matches.length) return { displayContent: content };
   let question: RuntimeQuestion | undefined;
   let displayContent = content;

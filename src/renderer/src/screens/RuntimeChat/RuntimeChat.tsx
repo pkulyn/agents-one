@@ -33,6 +33,7 @@ import {
 import { Bot, Globe } from "../../assets/icons";
 import type { LucideIcon } from "lucide-react";
 import {
+  ArrowDown,
   Box,
   Brain,
   ChevronDown,
@@ -1268,13 +1269,10 @@ export default function RuntimeChat({
     () => ({ [runtime.id]: runtime, ...providedRuntimeCatalog }),
     [providedRuntimeCatalog, runtime],
   );
+  const retiredWebRuntime = runtime.kind === "web-agent";
   const unifiedRemoteGatewayRuntime =
     runtime.location === "remote" &&
     runtime.config.remoteGateway?.protocol === "agents-one-v1";
-  const webAgentRuntime =
-    runtime.kind === "web-agent" &&
-    runtime.config.agentTransport === "local-web" &&
-    Boolean(runtime.config.webAgent);
   const collaborationWriteRuntimeAvailable =
     Boolean(onStartCollaboration || collaboration) &&
     Object.values(runtimeCatalog).some(
@@ -1504,6 +1502,7 @@ export default function RuntimeChat({
   // Follow live Runtime events until the user deliberately browses history.
   // A ref avoids waiting for React state between a streamed event and its
   // corresponding layout update.
+  const explicitLatestJump = useRef(false);
   const followingLatestRef = useRef(true);
   const [followingLatest, setFollowingLatest] = useState(true);
   const chatInputRef = useRef<ChatInputHandle>(null);
@@ -1951,7 +1950,7 @@ export default function RuntimeChat({
 
   useEffect(() => {
     let cancelled = false;
-    if (!unifiedRemoteGatewayRuntime && !webAgentRuntime) {
+    if (!unifiedRemoteGatewayRuntime) {
       setRemoteArtifactsSupported(false);
       setRemoteWorkspaceSupported(false);
       setOfficeWorkspaceProcessAvailable(false);
@@ -2011,7 +2010,6 @@ export default function RuntimeChat({
     runtime.id,
     runtime.kind,
     unifiedRemoteGatewayRuntime,
-    webAgentRuntime,
   ]);
 
   const updateFollowingLatest = useCallback((following: boolean): void => {
@@ -2025,6 +2023,10 @@ export default function RuntimeChat({
       const container = scrollRef.current;
       updateFollowingLatest(true);
       if (!container) return;
+      explicitLatestJump.current =
+        behavior === "smooth" &&
+        container.scrollHeight - container.scrollTop - container.clientHeight >
+          8;
       if (typeof container.scrollTo === "function") {
         container.scrollTo({ top: container.scrollHeight, behavior });
       } else {
@@ -2036,6 +2038,7 @@ export default function RuntimeChat({
 
   const handleMessageScroll = useCallback(
     (event: UIEvent<HTMLDivElement>): void => {
+      if (explicitLatestJump.current) return;
       const container = event.currentTarget;
       // Do not resume live-follow merely because the scrollbar is nearly at
       // the end: a user who scrolled up a few pixels is still reading history.
@@ -2048,11 +2051,24 @@ export default function RuntimeChat({
   );
 
   useEffect(() => {
-    if (!active || !followingLatestRef.current) return;
+    if (!active || !followingLatestRef.current || explicitLatestJump.current)
+      return;
     scrollToLatest();
     // `nativeMessages` also changes for live thinking/tool events, before a
     // Runtime turn is persisted into `messages`.
   }, [active, nativeMessages, scrollToLatest]);
+
+  useEffect(() => {
+    const container = scrollRef.current;
+    if (!container) return;
+    const settleLatestJump = (): void => {
+      if (!explicitLatestJump.current) return;
+      // Revealed rows can grow beyond the original smooth-scroll target.
+      scrollToLatest();
+    };
+    container.addEventListener("scrollend", settleLatestJump);
+    return () => container.removeEventListener("scrollend", settleLatestJump);
+  }, [scrollToLatest]);
 
   // Runtime chats use the same markdown renderer as the native Chat screen.
   // Forward its link event to the shared split-screen web preview so remote
@@ -4778,7 +4794,7 @@ ${reason}`,
       optimisticModel?: { previous: string };
       optimisticThinking?: { previous: string };
     },
-  ): Promise<void> {
+  ): Promise<true | void> {
     const match = /^\s*\/([^\s]+)(?:\s+([\s\S]*))?$/.exec(rawInput);
     const name = match?.[1]?.trim().toLowerCase() || "";
     const args = match?.[2]?.trim() || "";
@@ -5054,9 +5070,10 @@ ${reason}`,
           ...controlAudit("handled", result.statePatch?.compaction),
         });
       }
-      void refreshRuntimeCommandCatalog();
+      if (name !== "model" && name !== "thinking")
+        void refreshRuntimeCommandCatalog();
       finishRuntimeCommand();
-      return;
+      return true;
     }
     appendRuntimeControlMessage(
       result.type === "unsupported" ? result.reason : result.message,
@@ -5127,7 +5144,7 @@ ${reason}`,
   ): Promise<void> {
     const prompt = text.trim();
     const displayText = options?.displayText || prompt;
-    if (!prompt) return;
+    if (!prompt || retiredWebRuntime) return;
     if (prompt.startsWith("/") && !options?.treatLeadingSlashAsPrompt) {
       await executeRuntimeSlashCommand(prompt, attachments);
       return;
@@ -5242,9 +5259,8 @@ ${reason}`,
         ...(selectedRuntimeThinkingLevel
           ? { thinkingLevel: selectedRuntimeThinkingLevel }
           : {}),
-        mode: webAgentRuntime ? "analysis" : resolvedAccessMode,
-        fullAccessConfirmed:
-          !webAgentRuntime && resolvedAccessMode === "full_access",
+        mode: resolvedAccessMode,
+        fullAccessConfirmed: resolvedAccessMode === "full_access",
         officeCommandApproval: officeCommandApproval || undefined,
         // Keep the first turn in conversation mode even before the Gateway
         // returns a resumable session id.
@@ -5253,8 +5269,7 @@ ${reason}`,
         // safely resume. Send a bounded transcript instead, so a follow-up
         // keeps its context without leaving the run stuck in running.
         sessionId: resumableSessionId,
-        ...(!webAgentRuntime &&
-          (workspaceId ? { workspaceId } : { workspace: selectedWorkspace })),
+        ...(workspaceId ? { workspaceId } : { workspace: selectedWorkspace }),
         attachments,
       });
       taskRunRef.current = run;
@@ -5399,10 +5414,7 @@ ${reason}`,
   const remoteWorkspaceGatewayRuntime =
     runtime.location === "remote" && remoteWorkspaceSupported;
   const attachmentInputs =
-    oneWorkspaceInputs ||
-    localFileInputs ||
-    remoteArtifactsSupported ||
-    webAgentRuntime;
+    oneWorkspaceInputs || localFileInputs || remoteArtifactsSupported;
   const accessControlAvailable =
     oneWorkspaceInputs ||
     localFileInputs ||
@@ -5765,12 +5777,18 @@ ${reason}`,
               <button
                 type="button"
                 className="runtime-scroll-to-latest"
-                onClick={() => scrollToLatest("smooth")}
+                onClick={() =>
+                  scrollToLatest(
+                    window.matchMedia?.("(prefers-reduced-motion: reduce)")
+                      .matches
+                      ? "auto"
+                      : "smooth",
+                  )
+                }
                 aria-label={t("runtimeChat.scrollToLatest")}
                 title={t("runtimeChat.scrollToLatest")}
               >
-                <ChevronDown size={17} aria-hidden="true" />
-                {t("runtimeChat.scrollToLatest")}
+                <ArrowDown size={18} strokeWidth={1.65} aria-hidden="true" />
               </button>
             ) : null}
             <div className="chat-input-area">
@@ -5888,10 +5906,18 @@ ${reason}`,
                     setSelectedRuntimeModel(model);
                     setModelSwitching(true);
                     void (async () => {
-                      await executeRuntimeSlashCommand(`/model ${model}`, [], {
-                        optimisticModel: { previous },
-                      });
-                      if (runtime.kind === "opencode" || runtime.kind === "pi")
+                      const accepted = await executeRuntimeSlashCommand(
+                        `/model ${model}`,
+                        [],
+                        {
+                          optimisticModel: { previous },
+                        },
+                      );
+                      if (
+                        accepted &&
+                        runtime.location === "local" &&
+                        (runtime.kind === "opencode" || runtime.kind === "pi")
+                      )
                         await executeRuntimeSlashCommand("/model", [], {
                           toolbar: true,
                           model,
@@ -6017,51 +6043,6 @@ ${reason}`,
                   </button>
                 </div>
               ) : null}
-              {webAgentRuntime && taskRun?.userActionRequired ? (
-                <div
-                  className="runtime-compact-confirmation"
-                  role="status"
-                  aria-live="polite"
-                >
-                  <strong>
-                    {t("runtimeChat.webAction.required", {
-                      provider:
-                        runtime.config.webAgent?.provider === "chatgpt"
-                          ? "ChatGPT"
-                          : runtime.config.webAgent?.provider === "grok"
-                            ? "Grok"
-                            : "Doubao",
-                    })}
-                  </strong>
-                  <p>{taskRun.userActionRequired.message}</p>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void window.agentsOneAPI.openWebAgentRuntime?.(runtime.id)
-                    }
-                  >
-                    {t("runtimeChat.webAction.open", {
-                      provider:
-                        runtime.config.webAgent?.provider === "chatgpt"
-                          ? "ChatGPT"
-                          : runtime.config.webAgent?.provider === "grok"
-                            ? "Grok"
-                            : "Doubao",
-                    })}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const resume =
-                        window.agentsOneAPI.resumeWebAgentRuntimeRun;
-                      if (resume)
-                        void resume(taskRun.id).catch(() => undefined);
-                    }}
-                  >
-                    {t("runtimeChat.webAction.continue")}
-                  </button>
-                </div>
-              ) : null}
               <RuntimeInputQueue {...inputQueue} />
               <ChatInput
                 runningSendLabel={t("runtimeChat.feedback.sendSupplement")}
@@ -6075,7 +6056,12 @@ ${reason}`,
                     ? () => void executeRuntimeSlashCommand("/compact")
                     : undefined
                 }
-                attachmentsEnabled={attachmentInputs}
+                readiness={
+                  retiredWebRuntime
+                    ? { ok: false, message: t("runtimeChat.retiredWebRuntime") }
+                    : undefined
+                }
+                attachmentsEnabled={!retiredWebRuntime && attachmentInputs}
                 allowAttachmentsWhileLoading={true}
                 placeholder={t("chat.typeMessage")}
                 onSubmit={(text, attachments) => void send(text, attachments)}
@@ -6449,6 +6435,15 @@ ${reason}`,
             className="chat-messages"
             ref={scrollRef}
             onScroll={handleMessageScroll}
+            onWheelCapture={() => {
+              explicitLatestJump.current = false;
+            }}
+            onTouchStartCapture={() => {
+              explicitLatestJump.current = false;
+            }}
+            onPointerDownCapture={() => {
+              explicitLatestJump.current = false;
+            }}
           >
             {interventionTarget
               ? (() => {

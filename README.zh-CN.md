@@ -135,7 +135,7 @@ Android 独立发布为 [0.1.13-dev-debug](https://github.com/pkulyn/agents-one/
 
 项目文件保留在你选择的文件夹中。桌面数据使用 Electron userData，Windows 通常为 %APPDATA%\agents-one，便携版默认为 %LOCALAPPDATA%\agents-one-portable。模型 API、远程智能体与启用的扩展会接收完成任务所需的数据。本地执行不是操作系统级沙箱。
 
-权限取决于智能体与模式，删除等危险操作需要明确提醒与授权。升级前请在**设置 → 数据**备份，然后正常退出。完整跨版本升级、回退及全部远程/模型组合尚未完成验收；公开构建中的网页智能体默认关闭，属于实验功能。详见[已知问题](KNOWN_ISSUES.md)与[安全策略](SECURITY.md)。
+权限取决于智能体与模式，删除等危险操作需要明确提醒与授权。升级前请在**设置 → 数据**备份，然后正常退出。完整跨版本升级、回退及全部远程/模型组合尚未完成验收。详见[已知问题](KNOWN_ISSUES.md)与[安全策略](SECURITY.md)。
 
 ## 一起构建
 

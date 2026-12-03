@@ -261,24 +261,6 @@ import {
   isAuthorizedWorkspaceRoot,
 } from "./workspace-authority";
 import {
-  webAgentController,
-  forgetWebAgentRuntimeConversations,
-  type StartedWebAgentRun,
-} from "./web-agent/controller";
-import {
-  WEB_AGENT_PROVIDERS,
-  normalizeWebAgentProfileId,
-  type WebAgentProvider,
-  type WebAgentPolicyStatus,
-  type WebAgentRuntimeSettings,
-} from "../shared/web-agent";
-import {
-  getWebAgentPolicyStatus,
-  setWebAgentPolicyEnabled,
-  webAgentDisabledMessage,
-  webAgentExecutionAllowed,
-} from "./web-agent/policy";
-import {
   isRemoteOpenCodeAcpV1Enabled,
   isRemoteCliPilotEnabled,
   resolveRuntimeAdapter,
@@ -388,7 +370,6 @@ interface RuntimeRunRecord {
     steer?: (text: string) => Promise<void>;
     cancel: () => Promise<void>;
   };
-  webAgent?: StartedWebAgentRun;
   remoteGateway?: {
     config: AgentsOneRemoteGatewayConfig;
     runId: string;
@@ -446,6 +427,11 @@ const runtimeCommandCatalogCache = new Map<
   string,
   { fetchedAt: number; commands: RuntimeCommandDescriptor[] }
 >();
+const gatewayModelCatalog = new Map<
+  string,
+  { scope: string; fetchedAt?: number; read: Promise<RuntimeModelOption[]> }
+>();
+const GATEWAY_MODEL_CATALOG_TTL_MS = 15_000;
 const piThinkingLevelsCache = new Map<
   string,
   { fetchedAt: number; levels: string[] }
@@ -466,6 +452,8 @@ const RUNTIME_COMMAND_REQUEST_TTL_MS = 2 * 60_000;
 let runtimeTaskAdmissionOpen = true;
 
 function invalidateRuntimeCommandCatalog(runtimeId: string): void {
+  gatewayModelCatalog.delete(runtimeId);
+  piThinkingLevelsCache.delete(runtimeId);
   const prefix = `${runtimeId}:`;
   for (const key of runtimeCommandCatalogCache.keys()) {
     if (key.startsWith(prefix)) runtimeCommandCatalogCache.delete(key);
@@ -2018,13 +2006,14 @@ function runtimeConfigFrom(value: unknown): AgentRuntimeConfig {
   if (transport !== undefined && transport !== "http" && transport !== "cli") {
     throw new Error("Runtime transport must be http or cli.");
   }
+  if (value.webAgent !== undefined || value.agentTransport === "local-web")
+    throw new Error("Web Agent Runtimes have been retired.");
   const agentTransport = value.agentTransport;
   if (
     agentTransport !== undefined &&
     agentTransport !== "gateway-v1" &&
     agentTransport !== "local-cli" &&
     agentTransport !== "local-api" &&
-    agentTransport !== "local-web" &&
     agentTransport !== "local-sdk"
   ) {
     throw new Error("Runtime agent transport is invalid.");
@@ -2086,33 +2075,6 @@ function runtimeConfigFrom(value: unknown): AgentRuntimeConfig {
     };
   }
   const hermes = runtimeHermesConnectionFrom(value.hermes, endpoint);
-  const rawWebAgent = value.webAgent;
-  let webAgent: WebAgentRuntimeSettings | undefined;
-  if (rawWebAgent !== undefined) {
-    if (
-      !isRecord(rawWebAgent) ||
-      !WEB_AGENT_PROVIDERS.includes(rawWebAgent.provider as WebAgentProvider)
-    ) {
-      throw new Error("Web Agent configuration is invalid.");
-    }
-    const provider = rawWebAgent.provider as WebAgentProvider;
-    const profileId = optionalString(rawWebAgent.profileId, 128);
-    const adapterVersion = optionalString(rawWebAgent.adapterVersion, 64);
-    if (
-      !profileId ||
-      !adapterVersion ||
-      (rawWebAgent.enabled !== undefined &&
-        typeof rawWebAgent.enabled !== "boolean")
-    ) {
-      throw new Error("Web Agent profile or adapter configuration is invalid.");
-    }
-    webAgent = {
-      provider,
-      profileId: normalizeWebAgentProfileId(profileId),
-      adapterVersion,
-      enabled: rawWebAgent.enabled !== false,
-    };
-  }
   if (
     value.oneMemoryEnabled !== undefined &&
     typeof value.oneMemoryEnabled !== "boolean"
@@ -2196,7 +2158,6 @@ function runtimeConfigFrom(value: unknown): AgentRuntimeConfig {
     "workspace",
     "timeoutMs",
     "hermes",
-    "webAgent",
   ]);
   // Keep forward-compatible, non-secret Runtime options intact. Top-level
   // secret-looking keys were rejected above; known fields below still win so
@@ -2245,7 +2206,6 @@ function runtimeConfigFrom(value: unknown): AgentRuntimeConfig {
     workspace: optionalString(value.workspace, 4096),
     timeoutMs: timeoutMs as number | undefined,
     ...(hermes ? { hermes } : {}),
-    ...(webAgent ? { webAgent } : {}),
   };
 }
 
@@ -2619,6 +2579,16 @@ function normalizeUserRuntime(
   const kind = value.kind;
   const location = value.location;
   if (
+    kind === "web-agent" ||
+    value.adapterId === "web-agent" ||
+    (isRecord(value.config) &&
+      (value.config.agentTransport === "local-web" ||
+        value.config.webAgent !== undefined))
+  ) {
+    if (strict) throw new Error("Web Agent Runtimes have been retired.");
+    return null;
+  }
+  if (
     !id ||
     !name ||
     !RUNTIME_ID.test(id) ||
@@ -2699,16 +2669,6 @@ function normalizeUserRuntime(
           Boolean(runtime.config.remoteGateway)))
     )
       return null;
-    if (
-      (runtime.kind === "web-agent" &&
-        (!runtime.config.webAgent ||
-          runtime.config.agentTransport !== "local-web")) ||
-      (runtime.kind !== "web-agent" &&
-        (runtime.config.webAgent ||
-          runtime.config.agentTransport === "local-web"))
-    ) {
-      return null;
-    }
     return runtime;
   } catch (error) {
     if (strict) throw error;
@@ -3807,10 +3767,6 @@ export async function revokeAgentRuntimeDevice(
   if (changed) writeUserRuntimes(runtimes);
 }
 
-function runtimeCommandCacheKey(runtimeId: string, sessionId?: string): string {
-  return `${runtimeId}:${sessionId?.trim() || "none"}`;
-}
-
 function piThinkingLevelsCacheKey(runtimeId: string): string {
   return runtimeId;
 }
@@ -3909,7 +3865,7 @@ function baseRuntimeControlCommands(
       availability: "running",
     },
   ];
-  if (!isAgentsOneGatewayRuntime(runtime) && runtime.kind !== "web-agent") {
+  if (!isAgentsOneGatewayRuntime(runtime)) {
     commands.push({
       name: "skill",
       aliases: ["skills"],
@@ -4152,33 +4108,57 @@ async function runtimeModels(
   if (runtime.location === "remote" && isAgentsOneGatewayRuntime(runtime)) {
     const auth = runtimeAuth(runtime);
     if (runtime.config.endpoint && auth?.bearerToken) {
-      try {
-        const models = await listAgentsOneRemoteGatewayModels(
-          {
-            endpoint: runtime.config.endpoint,
-            runtimeId: runtime.config.connect?.runtimeId || runtime.id,
-            timeoutMs:
-              runtime.config.timeoutMs === undefined
-                ? undefined
-                : Math.min(
-                    runtime.config.timeoutMs,
-                    MAX_REMOTE_WORKSPACE_TIMEOUT_MS,
-                  ),
-            ...(runtime.config.connect
-              ? {
-                  connect: {
-                    endpoint: runtime.config.connect.endpoint,
-                    runtimeId: runtime.config.connect.runtimeId,
-                  },
-                }
-              : {}),
-          },
-          auth,
-        );
-        if (models.length) return models;
-      } catch {
-        /* fall back to the configured model when the Host has no catalogue */
+      const scope = JSON.stringify([
+        getActiveProfileNameSync(),
+        runtime.config.endpoint,
+        runtime.config.connect?.endpoint,
+        runtime.config.connect?.runtimeId,
+        runtime.config.connect?.deviceId,
+      ]);
+      const cached = gatewayModelCatalog.get(runtime.id);
+      if (
+        cached?.scope === scope &&
+        (cached.fetchedAt === undefined ||
+          Date.now() - cached.fetchedAt < GATEWAY_MODEL_CATALOG_TTL_MS)
+      ) {
+        const models = await cached.read;
+        return models.length ? models : configuredModelOption(runtime);
       }
+      const read = listAgentsOneRemoteGatewayModels(
+        {
+          endpoint: runtime.config.endpoint,
+          runtimeId: runtime.config.connect?.runtimeId || runtime.id,
+          timeoutMs:
+            runtime.config.timeoutMs === undefined
+              ? undefined
+              : Math.min(
+                  runtime.config.timeoutMs,
+                  MAX_REMOTE_WORKSPACE_TIMEOUT_MS,
+                ),
+          ...(runtime.config.connect
+            ? {
+                connect: {
+                  endpoint: runtime.config.connect.endpoint,
+                  runtimeId: runtime.config.connect.runtimeId,
+                },
+              }
+            : {}),
+        },
+        auth,
+      ).catch(() => []);
+      const entry: NonNullable<ReturnType<typeof gatewayModelCatalog.get>> = {
+        scope,
+        read,
+      };
+      gatewayModelCatalog.set(runtime.id, entry);
+      const models = await read;
+      if (models.length) {
+        entry.fetchedAt = Date.now();
+        return models;
+      }
+      // Do not cache a degraded fallback or evict a replacement request.
+      if (gatewayModelCatalog.get(runtime.id) === entry)
+        gatewayModelCatalog.delete(runtime.id);
     }
   }
   // A remote Runtime must never borrow the local adapter's model catalogue:
@@ -4229,18 +4209,18 @@ export async function getAgentRuntimeCommandCatalog(
   const runtime = listAgentRuntimes().find((item) => item.id === runtimeId);
   if (!runtime) throw new Error("Runtime was not found.");
   const nativeContext =
-    runtime.kind === "pi"
+    runtime.kind === "pi" && runtime.location === "local"
       ? piNativeCommandContext(runtimeId, sessionId)
       : undefined;
   const claudeNativeContext =
-    runtime.kind === "claude-code"
+    runtime.kind === "claude-code" && runtime.location === "local"
       ? claudeControlScope(runtimeId, sessionId).nativeContext
       : undefined;
-  const key = JSON.stringify([
+  const key = `${runtimeId}:${JSON.stringify([
     getActiveProfileNameSync(),
-    runtimeCommandCacheKey(runtimeId, sessionId),
+    sessionId?.trim() || null,
     nativeContext?.cwd ?? claudeNativeContext?.cwd ?? "restricted",
-  ]);
+  ])}`;
   const cached = runtimeCommandCatalogCache.get(key);
   const now = Date.now();
   if (cached && now - cached.fetchedAt < RUNTIME_COMMAND_CATALOG_TTL_MS) {
@@ -4249,7 +4229,7 @@ export async function getAgentRuntimeCommandCatalog(
 
   let nativeCommands: RuntimeCommandDescriptor[] = [];
   let capabilities: AgentRuntimeCapabilities | undefined;
-  if (runtime.kind === "pi") {
+  if (runtime.kind === "pi" && runtime.location === "local") {
     try {
       const response = await executePiRpcCommand(
         { executablePath: runtime.config.executablePath },
@@ -4268,7 +4248,7 @@ export async function getAgentRuntimeCommandCatalog(
       // provider has no configured model or its optional RPC call fails.
     }
   }
-  if (runtime.kind === "claude-code") {
+  if (runtime.kind === "claude-code" && runtime.location === "local") {
     try {
       nativeCommands = claudeNativeCommandsFromSdk(
         await listClaudeAgentSdkCommands(
@@ -4332,7 +4312,11 @@ export async function getAgentRuntimeCommandCatalog(
   // Catalogue refresh already happens after a Pi turn settles. Warm the
   // optional reasoning-level catalogue in the background so opening
   // `/thinking` is normally a cache read, never a visible RPC wait.
-  if (runtime.kind === "pi" && sessionId?.trim()) {
+  if (
+    runtime.kind === "pi" &&
+    runtime.location === "local" &&
+    sessionId?.trim()
+  ) {
     void piAvailableThinkingLevels(runtime, sessionId).catch(() => undefined);
   }
   return snapshot;
@@ -4460,7 +4444,11 @@ async function executeAgentRuntimeCommandOnce(
   }
 
   if (name === "status") {
-    if (runtime.kind === "pi" && request.sessionId?.trim()) {
+    if (
+      runtime.location === "local" &&
+      runtime.kind === "pi" &&
+      request.sessionId?.trim()
+    ) {
       try {
         const response = await executePiRpcCommand(
           { executablePath: runtime.config.executablePath },
@@ -4546,13 +4534,24 @@ async function executeAgentRuntimeCommandOnce(
   if (name === "model") {
     if (!args) {
       try {
-        const models = await runtimeModels(
+        let models = await runtimeModels(
           runtime,
           request.sessionId,
           request.model,
         );
         let thinkingLevel = request.thinkingLevel;
-        if (runtime.kind === "pi" && request.sessionId) {
+        if (
+          runtime.location === "local" &&
+          runtime.kind === "pi" &&
+          request.sessionId &&
+          !(
+            request.thinkingLevel &&
+            models.some(
+              (model) =>
+                model.id === request.model && model.reasoningEfforts?.length,
+            )
+          )
+        ) {
           const levels = await piAvailableThinkingLevels(
             runtime,
             request.sessionId,
@@ -4575,7 +4574,12 @@ async function executeAgentRuntimeCommandOnce(
             ? stringField(response.data, "thinkingLevel") || thinkingLevel
             : thinkingLevel;
           const current = models.find((model) => model.id === currentModel);
-          if (current && levels.length) current.reasoningEfforts = levels;
+          if (current && levels.length)
+            models = models.map((model) =>
+              model === current
+                ? { ...model, reasoningEfforts: levels }
+                : model,
+            );
         }
         return {
           type: "needs-input",
@@ -4613,7 +4617,8 @@ async function executeAgentRuntimeCommandOnce(
       runtime.kind === "opencode" ||
       runtime.kind === "pi" ||
       runtime.kind === "codex" ||
-      runtime.kind === "claude-code"
+      runtime.kind === "claude-code" ||
+      (runtime.kind === "antigravity" && isAgentsOneGatewayRuntime(runtime))
     ) {
       try {
         const models = await runtimeModels(runtime, request.sessionId);
@@ -5444,59 +5449,7 @@ export function removeAgentRuntime(id: string): boolean {
   if (next.length === runtimes.length) return false;
   writeUserRuntimes(next);
   invalidateRuntimeCommandCatalog(id);
-  void webAgentController().disposeRuntime(id);
-  // Runtime deletion removes only the local mapping. The provider's cloud
-  // conversation remains untouched and can still be reached from Doubao.
-  forgetWebAgentRuntimeConversations(undefined, id);
   return true;
-}
-
-function webAgentRuntimeFor(runtimeId: string): AgentRuntimeDefinition {
-  const runtime = listAgentRuntimes().find((item) => item.id === runtimeId);
-  if (
-    !runtime ||
-    runtime.kind !== "web-agent" ||
-    !isLocalWebTransport(runtime) ||
-    !runtime.config.webAgent
-  ) {
-    throw new Error("Web Agent Runtime was not found.");
-  }
-  return runtime;
-}
-
-/** Open the isolated provider window for user login, verification, or review. */
-export async function openWebAgentRuntime(runtimeId: string): Promise<void> {
-  if (!webAgentExecutionAllowed()) throw new Error(webAgentDisabledMessage());
-  const runtime = webAgentRuntimeFor(runtimeId);
-  await webAgentController().open(runtime.config.webAgent!, runtime.id);
-}
-
-/** Clear only Chromium-owned provider storage; Runtime config stays intact. */
-export async function clearWebAgentRuntimeLogin(
-  runtimeId: string,
-): Promise<void> {
-  const runtime = webAgentRuntimeFor(runtimeId);
-  await webAgentController().clearLogin(runtime.config.webAgent!);
-}
-
-export function webAgentPolicyStatus(): WebAgentPolicyStatus {
-  return getWebAgentPolicyStatus();
-}
-
-export async function updateWebAgentPolicy(
-  enabled: boolean,
-  acknowledged = false,
-): Promise<WebAgentPolicyStatus> {
-  const status = setWebAgentPolicyEnabled(enabled, acknowledged);
-  if (!status.enabled) await webAgentController().disableAll();
-  return status;
-}
-
-/** Resume a paused Browser Runtime after the user completed an in-app action. */
-export async function resumeWebAgentRuntimeRun(
-  runId: string,
-): Promise<boolean> {
-  return webAgentController().resume(runId);
 }
 
 async function localProbeNativeVersion(
@@ -5647,79 +5600,6 @@ async function probeRuntimeDefinition(
         message: detail.replaceAll(apiKey, "[redacted]"),
       };
     }
-  }
-
-  if (runtime.kind === "web-agent" && isLocalWebTransport(runtime)) {
-    const settings = runtime.config.webAgent;
-    if (!settings) {
-      return {
-        runtimeId: runtime.id,
-        state: "unsupported",
-        capabilities: NO_AGENT_RUNTIME_CAPABILITIES,
-        checkedAt,
-        message: "Web Agent 配置缺失。",
-      };
-    }
-    if (!settings.enabled) {
-      return {
-        runtimeId: runtime.id,
-        state: "unsupported",
-        capabilities: NO_AGENT_RUNTIME_CAPABILITIES,
-        checkedAt,
-        message: "网页智能体适配器已被禁用。",
-      };
-    }
-    if (!webAgentExecutionAllowed()) {
-      return {
-        runtimeId: runtime.id,
-        state: "unsupported",
-        capabilities: NO_AGENT_RUNTIME_CAPABILITIES,
-        checkedAt,
-        message: webAgentDisabledMessage(),
-      };
-    }
-    const result = await webAgentController().probe(settings);
-    const capabilities: AgentRuntimeCapabilities = {
-      chat: true,
-      taskDispatch: true,
-      streaming: true,
-      cancellation: true,
-      // The web adapter reports only upload/download evidence; it does not
-      // expose arbitrary provider tools to Agents One.
-      tools: false,
-      memory: false,
-      orchestration: false,
-      readOnlyPlanning: false,
-      mailbox: false,
-      securityEvents: false,
-      artifacts: true,
-      artifactUpload: true,
-      workspaceAccess: false,
-      // The provider page cannot steer a response in place.  Agents One can
-      // still preserve the user's next prompt (and its attachments) and send
-      // it after this run reaches a terminal state, so advertise the safe
-      // platform queue instead of forcing a cancel/confirm modal.
-      steering: "follow_up",
-      branching: "platform",
-      eventStream: {
-        protocol: "agents-one-event-stream-v1",
-        transport: "poll",
-        reasoningSummaries: false,
-        toolEvents: true,
-        modelMetadata: false,
-        usageMetadata: false,
-      },
-    };
-    return {
-      runtimeId: runtime.id,
-      state: result.state,
-      capabilities:
-        result.state === "unsupported"
-          ? NO_AGENT_RUNTIME_CAPABILITIES
-          : capabilities,
-      checkedAt,
-      ...(result.message ? { message: result.message } : {}),
-    };
   }
 
   if (runtime.kind === "codex" && runtime.location === "local") {
@@ -7921,91 +7801,6 @@ export async function startAgentRuntimeTask(
     }
   }
 
-  if (runtime.kind === "web-agent" && isLocalWebTransport(runtime)) {
-    const settings = runtime.config.webAgent;
-    if (!settings) {
-      return finishRuntimeRun(record, "failed", {
-        error: "Web Agent 配置缺失。",
-      });
-    }
-    if (!settings.enabled) {
-      return finishRuntimeRun(record, "failed", {
-        error: "网页智能体适配器已被禁用。",
-      });
-    }
-    if (!webAgentExecutionAllowed()) {
-      return finishRuntimeRun(record, "failed", {
-        error: webAgentDisabledMessage(),
-      });
-    }
-    try {
-      const started = webAgentController().start(
-        {
-          runId: id,
-          runtimeId: runtime.id,
-          settings,
-          profile: task.profile,
-          sessionId: task.sessionId,
-          prompt: dispatchPrompt,
-          attachments: task.attachments,
-          timeoutMs: task.timeoutMs,
-        },
-        {
-          onEvent: (type, summary, options) =>
-            appendRuntimeEvent(record, type, summary, options),
-          onOutput: (output) => {
-            if (record.run.status !== "running") return;
-            record.run = { ...record.run, output };
-          },
-          onUserAction: (userActionRequired) => {
-            if (record.run.status !== "running") return;
-            record.run = {
-              ...record.run,
-              ...(userActionRequired ? { userActionRequired } : {}),
-            };
-            if (!userActionRequired) {
-              const { userActionRequired: _ignored, ...run } = record.run;
-              record.run = run;
-            }
-          },
-        },
-      );
-      record.webAgent = started;
-      record.timeout = setTimeout(() => {
-        void started.cancel().finally(() => {
-          finishRuntimeRun(record, "timed_out", {
-            output: record.run.output,
-            error: `Runtime task exceeded ${task.timeoutMs}ms.`,
-          });
-        });
-      }, task.timeoutMs);
-      void started.completion
-        .then((result) => {
-          if (record.run.status !== "running") return;
-          finishRuntimeRun(record, "succeeded", {
-            output: result.output,
-            sessionId: result.sessionId,
-            ...(result.inputArtifacts.length
-              ? { inputArtifacts: result.inputArtifacts }
-              : {}),
-            ...(result.artifacts.length ? { artifacts: result.artifacts } : {}),
-          });
-        })
-        .catch((error) => {
-          if (record.run.status !== "running") return;
-          finishRuntimeRun(record, "failed", {
-            output: record.run.output,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        });
-      return { ...record.run };
-    } catch (error) {
-      return finishRuntimeRun(record, "failed", {
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
-
   if (runtime.kind === "codex") {
     try {
       const codex = await startCodexProcess(
@@ -8784,14 +8579,6 @@ export async function cancelAgentRuntimeTask(runId: string): Promise<boolean> {
   record.cancelRequested = true;
   if (record.remoteGateway) {
     return requestRemoteGatewayCancellation(record);
-  }
-  if (record.webAgent) {
-    void record.webAgent.cancel();
-    finishRuntimeRun(record, "cancelled", {
-      output: record.run.output,
-      error: "Runtime task was cancelled.",
-    });
-    return true;
   }
   if (
     record.codex ||

@@ -26,7 +26,6 @@ describe("Runtime Adapter Registry", () => {
       "pi",
       "opencode",
       "openclaw",
-      "web-agent",
     ]);
     expect(
       runtimeAdapterRegistry.manifests().map((manifest) => manifest.adapterId),

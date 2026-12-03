@@ -35,6 +35,8 @@ export default {
       cancelled: "Cancelled",
     },
   },
+  retiredWebRuntime:
+    "Web agents have been retired. You can still read this conversation.",
   scrollToLatest: "Jump to latest message",
   skills: {
     title: "Discovered Skills",

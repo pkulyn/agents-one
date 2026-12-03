@@ -33,6 +33,7 @@ export default {
       cancelled: "已取消",
     },
   },
+  retiredWebRuntime: "网页智能体已停止接入；旧会话仍可查看。",
   scrollToLatest: "回到最新消息",
   skills: {
     title: "已发现的 Skill",

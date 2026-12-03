@@ -679,9 +679,8 @@ export function attachRuntimeQuestions(messages: ChatMessage[]): ChatMessage[] {
       result.push(message);
       continue;
     }
-    const cleaned = stripRuntimeDeliveryBlocks(message.content);
-    const parsed = parseRuntimeQuestion(cleaned);
-    const displayContent = parsed.question ? parsed.displayContent : cleaned;
+    const parsed = parseRuntimeQuestion(message.content);
+    const displayContent = stripRuntimeDeliveryBlocks(parsed.displayContent);
     if (displayContent !== message.content) {
       result.push({ ...message, content: displayContent } as ChatMessage);
     } else {

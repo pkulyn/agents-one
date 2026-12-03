@@ -47,7 +47,6 @@ export function verifyDesktopResource(archive) {
   for (const marker of [
     "mobile-owner-settings",
     "settings.mobile.title",
-    "web-agent-opt-in",
     "attachment-chip-body",
   ]) {
     if (!renderer.includes(marker))
@@ -67,7 +66,6 @@ export function verifyDesktopResource(archive) {
     rendererEntry,
     reachableRendererChunks: visited.size,
     mobileSettings: true,
-    webAgentOptIn: true,
     projectlessPermissions: true,
     attachmentCards: true,
   };

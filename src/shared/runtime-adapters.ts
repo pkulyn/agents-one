@@ -237,17 +237,6 @@ export const BUILTIN_AGENT_RUNTIME_ADAPTER_MANIFESTS: readonly AgentRuntimeAdapt
         },
       ],
     },
-    {
-      adapterId: "web-agent",
-      vendorId: "agents-one",
-      adapterVersion: "1.0.0",
-      displayName: "网页智能体",
-      description: "通过隔离浏览器配置接入网页智能体。",
-      locations: ["local"],
-      transports: ["local-web"],
-      kinds: ["web-agent"],
-      fields: [],
-    },
   ];
 
 export const REMOTE_CLI_PILOT_MANIFESTS: readonly (AgentRuntimeAdapterManifest & {
