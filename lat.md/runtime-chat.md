@@ -683,3 +683,9 @@ The check runs before temporary or project staging and also on retries. History 
 Progress and orchestration pickers use the shared avatar resolver for configured images and native agent marks. The icon-only return-to-latest control keeps its accessible label and uses instant scrolling when reduced motion is requested.
 
 A smooth jump re-anchors at scroll end if revealed rows changed the scroll height.
+
+## Latest-message live indicator
+
+When reading above the live tail, fresh Runtime output starts a slowly rotating cyan edge. Terminal states or three seconds of unchanged output settle to a closed ring; reduced-motion settings keep it static.
+
+Only visible output and trace activity can restart the effect. Polling unchanged state or removing a finished sibling cannot restart it. Arrival at the end and existing scroll anchoring still control button visibility.

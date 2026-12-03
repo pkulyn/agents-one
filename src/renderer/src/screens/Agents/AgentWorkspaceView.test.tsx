@@ -294,6 +294,47 @@ describe("AgentWorkspaceView", () => {
     ).toBe(0);
   });
 
+  it("keeps remote sign-in distinct from availability and does not use stale authentication", async () => {
+    installModels();
+    const cached = {
+      ...remoteCodex,
+      capabilitySnapshot: {
+        ...remoteCodex.capabilitySnapshot!,
+        nativeAuth: { state: "authenticated" as const, checkedAt: 1 },
+      },
+    };
+    renderWorkspace({
+      runtimes: [cached],
+      probes: {
+        [cached.id]: {
+          runtimeId: cached.id,
+          state: "healthy",
+          checkedAt: Date.now(),
+          capabilities: {
+            ...NO_AGENT_RUNTIME_CAPABILITIES,
+            nativeAuth: { state: "unauthenticated", checkedAt: Date.now() },
+          },
+        },
+      },
+    });
+    const row = within(screen.getByRole("complementary")).getByRole("button", {
+      name: /Codex/,
+    });
+    await screen.findByText("Alpha");
+    expect(row).toHaveTextContent("未登录");
+    expect(row).toHaveTextContent("可调用");
+    expect(
+      within(screen.getByRole("main")).getByText("未登录"),
+    ).toBeInTheDocument();
+    expect(
+      screen
+        .getByRole("main")
+        .querySelector(
+          ".agent-workspace-detail-buttons .agent-workspace-status",
+        ),
+    ).not.toBeInTheDocument();
+  });
+
   it("renames the paired device without touching Runtimes", async () => {
     const api = installModels();
     const callbacks = renderWorkspace();

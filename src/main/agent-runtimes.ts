@@ -178,6 +178,7 @@ import {
   executePiRpcCommand,
   executePiRpcPrompt,
   getPiConfiguredModels,
+  getPiDefaultModelId,
   probePiRuntime,
   startPiProcess,
 } from "./pi-runtime";
@@ -4204,7 +4205,17 @@ export async function listAgentRuntimeModels(
 ): Promise<RuntimeModelOption[]> {
   const runtime = listAgentRuntimes().find((item) => item.id === runtimeId);
   if (!runtime) throw new Error("Runtime was not found.");
-  return runtimeModels(runtime, sessionId, runtime.config.model);
+  const models = await runtimeModels(runtime, sessionId, runtime.config.model);
+  if (runtime.location !== "local") return models;
+  const configured =
+    runtime.config.model?.trim() ||
+    (runtime.kind === "pi" && !sessionId ? getPiDefaultModelId() : undefined);
+  if (!configured || !models.some((model) => model.id === configured))
+    return models;
+  return models.map((model) => ({
+    ...model,
+    isDefault: model.id === configured,
+  }));
 }
 
 /** Return the command catalogue that belongs to one Runtime conversation. */

@@ -531,7 +531,8 @@ export default {
     statusError: "Check failed",
     authConfigured: "Authenticated",
     authMissing: "Not signed in",
-    authUnknown: "Not reported",
+    authUnknown: "Sign-in not reported",
+    authNotVerified: "Sign-in not verified",
     thisComputer: "This computer",
     remoteDevice: "Remote device",
     capabilities: "Capabilities and status",
@@ -545,6 +546,9 @@ export default {
       "Reported by {{device}}. Turn a model off to hide it from conversations.",
     modelsHintLocal:
       "Reported by this agent. Turn a model off to hide it from conversations.",
+    localModelsReadOnly:
+      "Models reported by the local agent. The default is shown first without changing native settings.",
+    localModelsEmpty: "This local agent did not report a model catalogue.",
     modelsEnabledCount: "{{enabled}} of {{total}} enabled",
     modelsLoading: "Loading models…",
     modelsUnavailableRemote:

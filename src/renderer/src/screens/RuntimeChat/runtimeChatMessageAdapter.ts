@@ -188,7 +188,7 @@ const HIDDEN_PLATFORM_PROGRESS = new Set([
   "本轮未授予远程工作区权限，已按普通只读对话执行。",
 ]);
 
-function isPlatformLifecycleProgress(event: AgentRuntimeEvent): boolean {
+export function isPlatformLifecycleProgress(event: AgentRuntimeEvent): boolean {
   const summary = normalizedSummary(event.summary);
   return (
     HIDDEN_PLATFORM_PROGRESS.has(summary) ||

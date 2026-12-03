@@ -67,6 +67,7 @@ const piRuntime: AgentRuntimeDefinition = {
 
 function installAPI(): {
   listAgentRuntimeAdapters: ReturnType<typeof vi.fn>;
+  listAgentRuntimeModels: ReturnType<typeof vi.fn>;
   detectLocalCliPaths: ReturnType<typeof vi.fn>;
   saveAgentRuntime: ReturnType<typeof vi.fn>;
   probeAgentRuntimeDraft: ReturnType<typeof vi.fn>;
@@ -74,6 +75,7 @@ function installAPI(): {
   saveAgentRuntimeAppearance: ReturnType<typeof vi.fn>;
 } {
   const api = {
+    listAgentRuntimeModels: vi.fn().mockResolvedValue([]),
     listAgentRuntimeAdapters: vi.fn().mockResolvedValue([
       {
         adapterId: "pi-rpc",
@@ -128,6 +130,31 @@ function installAPI(): {
 describe("LocalAgentManagementView", () => {
   beforeEach(() => {
     installAPI();
+  });
+
+  it("lists models from the local catalogue with the native default first, without saving", async () => {
+    const api = installAPI();
+    api.listAgentRuntimeModels.mockResolvedValue([
+      { id: "prov/alternative", displayName: "Alternative" },
+      { id: "prov/default", displayName: "Native default", isDefault: true },
+    ]);
+    render(
+      <LocalAgentManagementView
+        runtime={piRuntime}
+        onBack={vi.fn()}
+        onChanged={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+    const section = screen.getByRole("region", { name: "大模型" });
+    await within(section).findByText("Native default");
+    const rows = within(section).getAllByRole("listitem");
+    expect(rows[0]).toHaveTextContent("Native default");
+    expect(rows[0]).toHaveTextContent("当前");
+    expect(rows[1]).toHaveTextContent("Alternative");
+    expect(screen.queryByText("运行方式")).not.toBeInTheDocument();
+    expect(api.listAgentRuntimeModels).toHaveBeenCalledWith(piRuntime.id);
+    expect(api.saveAgentRuntime).not.toHaveBeenCalled();
   });
 
   it("edits, tests and removes an existing local agent", async () => {

@@ -93,6 +93,7 @@ vi.mock("../src/main/pi-runtime", () => ({
   executePiRpcCommand: executePiRpcCommandMock,
   executePiRpcPrompt: executePiRpcPromptMock,
   getPiConfiguredModels: getPiConfiguredModelsMock,
+  getPiDefaultModelId: () => undefined,
 }));
 
 // Runtime registry tests do not launch Electron. Keep them runnable when a

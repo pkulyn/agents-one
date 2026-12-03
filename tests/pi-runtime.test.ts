@@ -7,6 +7,7 @@ import { join } from "path";
 import {
   getPiModelContextWindow,
   getPiConfiguredModels,
+  getPiDefaultModelId,
   piChildEnvironment,
   piExecArgs,
   piInvocation,
@@ -16,6 +17,28 @@ import {
 } from "../src/main/pi-runtime";
 
 describe("Pi Agent CLI runtime invocation", () => {
+  it("reads only the provider-qualified native default and returns no guessed model", () => {
+    const dir = mkdtempSync(join(tmpdir(), "agents-one-pi-default-"));
+    try {
+      expect(getPiDefaultModelId(dir)).toBeUndefined();
+      writeFileSync(
+        join(dir, "settings.json"),
+        JSON.stringify({
+          defaultProvider: "fixture",
+          defaultModel: "large",
+          irrelevant: "not model data",
+        }),
+      );
+      expect(getPiDefaultModelId(dir)).toBe("fixture/large");
+      writeFileSync(
+        join(dir, "settings.json"),
+        JSON.stringify({ defaultModel: "large" }),
+      );
+      expect(getPiDefaultModelId(dir)).toBeUndefined();
+    } finally {
+      permissionFs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
   it("reads the selected model context window from Pi's custom catalogue", () => {
     const configDir = mkdtempSync(join(tmpdir(), "agents-one-pi-models-"));
     writeFileSync(
