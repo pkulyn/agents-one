@@ -76,6 +76,94 @@ describe("QuickChatPanel", () => {
     });
   });
 
+  it("keeps tool details and provisional output out of the discussion until completion", async () => {
+    const interim = {
+      id: "run-wait",
+      runtimeId: runtime.id,
+      status: "running",
+      output: "provisional content",
+      events: [{ type: "progress", summary: "raw tool JSON" }],
+    };
+    startAgentRuntimeTask.mockResolvedValueOnce(interim);
+    const poll = vi.mocked(window.agentsOneAPI.getAgentRuntimeRun);
+    poll.mockResolvedValueOnce(interim as never).mockResolvedValueOnce({
+      ...interim,
+      status: "succeeded",
+      output: "Committed answer.",
+    } as never);
+    render(
+      <QuickChatPanel
+        open
+        runtimes={[runtime]}
+        defaultRuntimeId={runtime.id}
+        profile="default"
+        onClose={vi.fn()}
+        onAddToTask={vi.fn()}
+      />,
+    );
+    await screen.findByText("Ready");
+    const box = screen.getByPlaceholderText("Message Codex");
+    fireEvent.change(box, { target: { value: "Check the status" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    const wait = await screen.findByRole("status");
+    expect(wait).toHaveTextContent("Agent is thinking");
+    expect(
+      wait.querySelector(".quick-chat-wait-avatar .chat-dawn-ring"),
+    ).toBeTruthy();
+    expect(
+      screen.queryByText(/raw tool JSON|provisional content/),
+    ).not.toBeInTheDocument();
+    expect(
+      await screen.findByText("Committed answer.", {}, { timeout: 3000 }),
+    ).toBeVisible();
+    expect(screen.queryByText("Agent is thinking")).not.toBeInTheDocument();
+  });
+  it("uses the same waiting surface for legacy Hermes and only commits the IPC result", async () => {
+    const hermes = {
+      ...runtime,
+      id: "hermes-local",
+      kind: "hermes" as const,
+      name: "Hermes",
+    };
+    let resolveReply!: (value: {
+      response: string;
+      sessionId?: string;
+    }) => void;
+    const sendMessage = vi.fn(
+      () =>
+        new Promise<{ response: string; sessionId?: string }>((resolve) => {
+          resolveReply = resolve;
+        }),
+    );
+    const onChatToolProgress = vi.fn();
+    const onChatChunk = vi.fn();
+    Object.assign(window.agentsOneAPI, {
+      sendMessage,
+      onChatSessionStarted: vi.fn(() => () => undefined),
+      onChatToolProgress,
+      onChatChunk,
+    });
+    render(
+      <QuickChatPanel
+        open
+        runtimes={[hermes]}
+        defaultRuntimeId={hermes.id}
+        profile="default"
+        onClose={vi.fn()}
+        onAddToTask={vi.fn()}
+      />,
+    );
+    const box = await screen.findByPlaceholderText("Message Hermes");
+    fireEvent.change(box, { target: { value: "A short discussion" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(await screen.findByText("Agent is thinking")).toBeVisible();
+    expect(sendMessage).toHaveBeenCalledOnce();
+    expect(onChatChunk).not.toHaveBeenCalled();
+    expect(onChatToolProgress).not.toHaveBeenCalled();
+    resolveReply({ response: "Official Hermes reply." });
+    expect(await screen.findByText("Official Hermes reply.")).toBeVisible();
+    expect(screen.queryByText("Agent is thinking")).not.toBeInTheDocument();
+  });
   it("renders English controls and sends English conversation context", async () => {
     render(
       <QuickChatPanel

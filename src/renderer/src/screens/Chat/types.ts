@@ -77,6 +77,7 @@ export interface ReasoningMessage {
   kind: "reasoning";
   role: "agent";
   text: string;
+  timing?: { startedAt: number; endedAt?: number };
   agentRuntimeId?: string;
   agentName?: string;
   agentAvatar?: string | null;

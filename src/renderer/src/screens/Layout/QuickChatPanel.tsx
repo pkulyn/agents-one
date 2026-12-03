@@ -2,7 +2,7 @@ import { AgentAvatar } from "../../components/common/AgentAvatar";
 import { RuntimeMenuItems, RuntimeAvatar } from "../../components/RuntimeMenu";
 import { automaticRuntimeTaskMode } from "../../../../shared/runtime-permissions";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { History, LoaderCircle, Plus, Send, Square, X } from "lucide-react";
+import { History, Plus, Send, Square, X } from "lucide-react";
 import toast from "react-hot-toast";
 import { AgentMarkdown } from "../../components/AgentMarkdown";
 import type {
@@ -152,14 +152,6 @@ function finalText(run: AgentRuntimeRun, t: Translate): string {
     : output;
 }
 
-function eventText(run: AgentRuntimeRun | null, t: Translate): string {
-  const latest = run?.events?.at(-1);
-  if (latest?.summary) return latest.summary;
-  if (!run) return t("chat.quickChat.submitting");
-  if (run.status === "running") return t("chat.quickChat.processing");
-  return t("chat.quickChat.preparingResult");
-}
-
 function QuickRuntimeAvatar({
   runtime,
   size = 16,
@@ -195,9 +187,6 @@ export default function QuickChatPanel({
   );
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
-  const [progress, setProgress] = useState(() =>
-    t("chat.quickChat.submitting"),
-  );
   const [currentRunId, setCurrentRunId] = useState<string | null>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -219,7 +208,7 @@ export default function QuickChatPanel({
   const [historyOpen, setHistoryOpen] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const cancelledRef = useRef(false);
+  const requestEpoch = useRef(0);
   const loadedProfileRef = useRef<string | null>(null);
 
   const runtimeOptions = useMemo(
@@ -286,7 +275,7 @@ export default function QuickChatPanel({
   useEffect(() => {
     if (!scrollRef.current) return;
     scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-  }, [activeChat?.messages.length, loading, progress]);
+  }, [activeChat?.messages.length, loading]);
 
   const upsertChat = useCallback((next: QuickChatConversation) => {
     setChats((current) => {
@@ -358,7 +347,7 @@ export default function QuickChatPanel({
   );
 
   const stop = useCallback(async () => {
-    cancelledRef.current = true;
+    requestEpoch.current++;
     if (currentRunId) {
       await Promise.all([
         window.agentsOneAPI
@@ -369,22 +358,22 @@ export default function QuickChatPanel({
     }
     setCurrentRunId(null);
     setLoading(false);
-    setProgress(t("chat.quickChat.stopped"));
-  }, [currentRunId, t]);
+  }, [currentRunId]);
 
   const pollRun = useCallback(
     async (
       runId: string,
       chat: QuickChatConversation,
       baseMessages: QuickChatMessage[],
+      epoch: number,
     ) => {
-      while (!cancelledRef.current) {
+      while (requestEpoch.current === epoch) {
         const run = await window.agentsOneAPI.getAgentRuntimeRun(runId);
+        if (requestEpoch.current !== epoch) return;
         if (!run) {
           await new Promise((resolve) => setTimeout(resolve, 800));
           continue;
         }
-        setProgress(eventText(run, t));
         if (run.status === "running") {
           await new Promise((resolve) => setTimeout(resolve, 900));
           continue;
@@ -401,7 +390,6 @@ export default function QuickChatPanel({
         });
         setLoading(false);
         setCurrentRunId(null);
-        setProgress("");
         return;
       }
     },
@@ -409,131 +397,20 @@ export default function QuickChatPanel({
   );
 
   const sendHermesMessage = useCallback(
-    async (
-      runtime: AgentRuntimeDefinition,
-      chat: QuickChatConversation,
-      text: string,
-    ) => {
+    async (chat: QuickChatConversation, text: string, epoch: number) => {
       const runId = newId("quick-hermes-run");
-      const agentMessageId = newId("quick-msg");
-      const runtimeName = runtime.name || "Agent";
-      let response = "";
-      let completed = false;
-      const cleanup: Array<() => void> = [];
-
-      const appendAgentChunk = (chunk: string): void => {
-        response += chunk;
-        updateChatById(chat.id, (current) => {
-          const exists = current.messages.some(
-            (item) => item.id === agentMessageId,
-          );
-          const messages = exists
-            ? current.messages.map((item) =>
-                item.id === agentMessageId
-                  ? { ...item, content: response }
-                  : item,
-              )
-            : [
-                ...current.messages,
-                {
-                  id: agentMessageId,
-                  role: "agent" as const,
-                  content: response,
-                  createdAt: Date.now(),
-                },
-              ];
-          return {
-            ...current,
-            messages: messages.slice(-MAX_MESSAGES_PER_CHAT),
-            updatedAt: Date.now(),
-          };
-        });
-      };
-
-      const finish = (sessionId?: string | null): void => {
-        if (completed) return;
-        completed = true;
-        cleanup.forEach((dispose) => dispose());
-        rememberHiddenTaskSessionId(sessionId);
-        updateChatById(chat.id, (current) => ({
-          ...current,
-          runtimeSessionId: null,
-          updatedAt: Date.now(),
-        }));
-        if (sessionId) {
-          void window.agentsOneAPI
-            .deleteSession(sessionId)
-            .catch(() => undefined)
-            .finally(() => {
-              dispatchAgentsOneEvent("sessionTranscriptChanged");
-            });
-        }
-        if (!response.trim()) {
-          updateChatById(chat.id, (current) => ({
-            ...current,
-            messages: [
-              ...current.messages,
-              message("system", t("chat.quickChat.emptyResponse")),
-            ].slice(-MAX_MESSAGES_PER_CHAT),
-            updatedAt: Date.now(),
-          }));
-        }
-        setLoading(false);
-        setCurrentRunId(null);
-        setProgress("");
-      };
-
-      cleanup.push(
-        window.agentsOneAPI.onChatChunk((eventRunId, chunk) => {
-          if (eventRunId !== runId || !chunk) return;
-          setProgress(t("chat.quickChat.replying", { name: runtimeName }));
-          appendAgentChunk(chunk);
-        }),
-        window.agentsOneAPI.onChatReasoningChunk((eventRunId) => {
+      let sessionId: string | undefined;
+      const dispose = window.agentsOneAPI.onChatSessionStarted(
+        (eventRunId, id) => {
           if (eventRunId !== runId) return;
-          setProgress(t("chat.quickChat.reasoning", { name: runtimeName }));
-        }),
-        window.agentsOneAPI.onChatToolProgress((eventRunId, tool) => {
-          if (eventRunId !== runId) return;
-          setProgress(
-            tool || t("chat.quickChat.usingTool", { name: runtimeName }),
-          );
-        }),
-        window.agentsOneAPI.onChatSessionStarted((eventRunId, sessionId) => {
-          if (eventRunId !== runId) return;
-          rememberHiddenTaskSessionId(sessionId);
-          updateChatById(chat.id, (current) => ({
-            ...current,
-            runtimeSessionId: null,
-            updatedAt: Date.now(),
-          }));
-        }),
-        window.agentsOneAPI.onChatDone((eventRunId, sessionId) => {
-          if (eventRunId !== runId) return;
-          finish(sessionId);
-        }),
-        window.agentsOneAPI.onChatError((eventRunId, error) => {
-          if (eventRunId !== runId) return;
-          if (completed) return;
-          completed = true;
-          cleanup.forEach((dispose) => dispose());
-          updateChatById(chat.id, (current) => ({
-            ...current,
-            messages: [
-              ...current.messages,
-              message("system", error || t("chat.quickChat.requestFailed")),
-            ].slice(-MAX_MESSAGES_PER_CHAT),
-            updatedAt: Date.now(),
-          }));
-          setLoading(false);
-          setCurrentRunId(null);
-          setProgress("");
-        }),
+          sessionId = id;
+          rememberHiddenTaskSessionId(id);
+        },
       );
-
       setCurrentRunId(runId);
-      setProgress(t("chat.quickChat.submittingTo", { name: runtimeName }));
       try {
+        // The IPC result already contains the committed response. Do not render
+        // reasoning, tool notifications, or partial assistant chunks here.
         const result = await window.agentsOneAPI.sendMessage(
           text,
           profile,
@@ -543,30 +420,31 @@ export default function QuickChatPanel({
           undefined,
           runId,
         );
-        if (!response.trim() && result.response?.trim()) {
-          appendAgentChunk(result.response.trim());
-        }
-        finish(result.sessionId || chat.runtimeSessionId || null);
-      } catch (error) {
-        if (completed) return;
-        completed = true;
-        cleanup.forEach((dispose) => dispose());
+        sessionId = result.sessionId || sessionId;
+        if (requestEpoch.current !== epoch) return;
+        const reply = result.response?.trim();
         updateChatById(chat.id, (current) => ({
           ...current,
+          runtimeSessionId: null,
           messages: [
             ...current.messages,
-            message(
-              "system",
-              error instanceof Error
-                ? error.message
-                : t("chat.quickChat.requestFailed"),
-            ),
+            reply
+              ? message("agent", reply)
+              : message("system", t("chat.quickChat.emptyResponse")),
           ].slice(-MAX_MESSAGES_PER_CHAT),
           updatedAt: Date.now(),
         }));
         setLoading(false);
         setCurrentRunId(null);
-        setProgress("");
+      } finally {
+        dispose();
+        if (sessionId) {
+          rememberHiddenTaskSessionId(sessionId);
+          void window.agentsOneAPI
+            .deleteSession(sessionId)
+            .catch(() => undefined)
+            .finally(() => dispatchAgentsOneEvent("sessionTranscriptChanged"));
+        }
       }
     },
     [profile, t, updateChatById],
@@ -596,7 +474,7 @@ export default function QuickChatPanel({
       };
     }
 
-    cancelledRef.current = false;
+    const epoch = ++requestEpoch.current;
     const nextMessages = [...chat.messages, message("user", text)];
     const nextChat = updateChatMessages(chat, nextMessages, {
       runtimeId: runtime.id,
@@ -604,12 +482,11 @@ export default function QuickChatPanel({
     });
     setInput("");
     setLoading(true);
-    setProgress(t("chat.quickChat.submitting"));
     setHistoryOpen(false);
 
     try {
       if (runtime.kind === "hermes") {
-        await sendHermesMessage(runtime, nextChat, text);
+        await sendHermesMessage(nextChat, text, epoch);
         return;
       }
       const run = await window.agentsOneAPI.startAgentRuntimeTask(runtime.id, {
@@ -619,10 +496,16 @@ export default function QuickChatPanel({
         sessionId: chat.runtimeSessionId || undefined,
         timeoutMs: QUICK_CHAT_TIMEOUT_MS,
       });
+      if (requestEpoch.current !== epoch) {
+        void window.agentsOneAPI
+          .cancelAgentRuntimeTask(run.id)
+          .catch(() => false);
+        return;
+      }
       setCurrentRunId(run.id);
-      setProgress(eventText(run, t));
-      void pollRun(run.id, nextChat, nextMessages);
+      await pollRun(run.id, nextChat, nextMessages, epoch);
     } catch (error) {
+      if (requestEpoch.current !== epoch) return;
       updateChatMessages(nextChat, [
         ...nextMessages,
         message(
@@ -800,8 +683,11 @@ ${item.content}`)
               role="status"
               aria-live="polite"
             >
-              <LoaderCircle size={15} />
-              <span>{progress || t("chat.quickChat.processing")}</span>
+              <span className="quick-chat-wait-avatar" aria-hidden="true">
+                <QuickRuntimeAvatar runtime={selectedRuntime} size={17} />
+                <span className="chat-dawn-ring" />
+              </span>
+              <span>{t("chat.quickChat.waiting")}</span>
             </div>
           )}
         </div>

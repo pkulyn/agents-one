@@ -283,8 +283,14 @@ export default {
     follow: "关注",
     notNow: "暂不",
   },
-  taskExecution: { running: "任务执行中", elapsed: "已用时间" },
+  taskExecution: {
+    running: "任务执行中",
+    seconds: "{{seconds}}秒",
+    minutes: "{{minutes}}分{{seconds}}秒",
+    hours: "{{hours}}小时{{minutes}}分{{seconds}}秒",
+  },
   quickChat: {
+    waiting: "智能体正在思考",
     discussionTitle: "任务讨论",
     newChat: "新聊天",
     contextIntro: "以下是本次轻量聊天的近期上下文，请据此继续回答。",

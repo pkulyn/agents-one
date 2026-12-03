@@ -21035,19 +21035,23 @@ button.task-collaboration-inline-avatar:focus-visible {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  margin: 2px 0 14px 36px;
-  padding: 8px 10px;
+  margin: 2px 0 14px;
   color: var(--text-secondary);
-  background: var(--bg-primary);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
   font-size: 13px;
   line-height: 1.4;
 }
-
-.quick-chat-progress svg {
-  color: var(--accent-text);
-  animation: spin 1s linear infinite;
+.quick-chat-wait-avatar {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+}
+.quick-chat-wait-avatar .chat-dawn-ring {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
 }
 
 .quick-chat-composer {
@@ -25991,61 +25995,113 @@ body.tray-completion-document {
 }
 
 .chat-task-execution {
-  display: flex;
+  --execution-spectrum:
+    #2c92f5 0%, #8d72ff 26%, #ff83c0 52%, #ffd183 76%, #63b8ff 100%;
+  display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 9px;
-  width: fit-content;
+  column-gap: 8px;
+  row-gap: 2px;
   max-width: 100%;
-  margin: 12px 0 10px;
-  padding: 8px 12px;
-  border: 1px solid var(--border-bright);
-  border-radius: 999px;
-  background: var(--accent-subtle);
+  min-height: 23px;
+  margin: 0 0 10px calc(var(--chat-avatar-size, 32px) + 10px);
   color: var(--text-primary);
-  font-size: 13px;
+  font-size: 12px;
+  font-weight: 400;
 }
-.chat-task-execution-signal {
-  position: relative;
-  flex: 0 0 8px;
-  height: 8px;
-  color: var(--accent-text);
+:is(
+    [data-theme="light"],
+    [data-theme="github-light"],
+    [data-theme="solarized-light"]
+  )
+  .chat-task-execution {
+  --execution-spectrum:
+    #0050b6 0%, #5e21b6 26%, #b60958 52%, #945100 76%, #005cbe 100%;
+}
+.chat-dawn-ring {
+  flex: none;
+  width: 15px;
+  height: 15px;
   border-radius: 50%;
-  background: currentColor;
-}
-.chat-task-execution-signal::after {
-  content: "";
-  position: absolute;
-  inset: -3px;
-  border: 1px solid currentColor;
-  border-radius: inherit;
+  background: conic-gradient(
+    from -32deg,
+    transparent 11%,
+    #2c92f5 22%,
+    #7064e8 43%,
+    #d976aa 63%,
+    #ffc46a 81%,
+    transparent 94%
+  );
+  mask: radial-gradient(
+    farthest-side,
+    transparent calc(100% - 1.6px),
+    #000 calc(100% - 1.45px)
+  );
+  animation: chat-dawn-orbit 3.25s linear infinite;
   pointer-events: none;
-  animation: chat-task-pulse 1.9s ease-out infinite;
 }
-.chat-task-execution-elapsed {
-  display: inline-flex;
-  gap: 6px;
-  margin-inline-start: 2px;
-  padding-inline-start: 9px;
-  border-inline-start: 1px solid var(--border-bright);
+.chat-task-execution-label {
+  position: relative;
+  white-space: nowrap;
+}
+.chat-task-execution-sweep {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(90deg, var(--execution-spectrum));
+  background-size: 190% 100%;
+  background-clip: text;
+  color: transparent;
+  mask-image: linear-gradient(
+    90deg,
+    transparent 31%,
+    #000 41%,
+    #000 59%,
+    transparent 69%
+  );
+  mask-size: 300% 100%;
+  mask-repeat: no-repeat;
+  animation: chat-dawn-sweep 3.25s linear infinite;
+}
+.chat-elapsed-time {
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 400;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
-.chat-task-execution-elapsed [role="timer"] {
-  font-weight: 650;
+.runtime-chat .chat-reasoning-group-title {
+  font-size: 12px;
+  font-weight: 400;
 }
-@keyframes chat-task-pulse {
-  from {
-    opacity: 0.75;
-    transform: scale(0.8);
-  }
+@keyframes chat-dawn-orbit {
   to {
+    transform: rotate(1turn);
+  }
+}
+@keyframes chat-dawn-sweep {
+  0%,
+  8% {
+    mask-position: 100% 0;
+    background-position: 100% 0;
     opacity: 0;
-    transform: scale(1.7);
+  }
+  18%,
+  77% {
+    opacity: 1;
+  }
+  90%,
+  100% {
+    mask-position: 0% 0;
+    background-position: 0% 0;
+    opacity: 0;
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .chat-task-execution-signal::after {
+  .chat-dawn-ring {
     animation: none;
-    opacity: 0.45;
+  }
+  .chat-task-execution-sweep {
+    display: none;
   }
 }
