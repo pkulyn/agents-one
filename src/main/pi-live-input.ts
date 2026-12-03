@@ -11,7 +11,10 @@ export interface PiLiveInput {
   ): Promise<void>;
 }
 
-export function createPiLiveInput(child: ChildProcess): PiLiveInput {
+export function createPiLiveInput(
+  child: ChildProcess,
+  promptAcknowledgementMs = 10_000,
+): PiLiveInput {
   const pending = new Map<
     string,
     {
@@ -57,10 +60,13 @@ export function createPiLiveInput(child: ChildProcess): PiLiveInput {
         return Promise.reject(new Error("Pi input channel is closed."));
       const id = randomUUID();
       return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => {
-          pending.delete(id);
-          reject(new Error("Pi input acknowledgement timed out."));
-        }, 10000);
+        const timer = setTimeout(
+          () => {
+            pending.delete(id);
+            reject(new Error("Pi input acknowledgement timed out."));
+          },
+          type === "prompt" ? promptAcknowledgementMs : 10_000,
+        );
         pending.set(id, { resolve, reject, timer });
         child.stdin!.write(
           JSON.stringify({

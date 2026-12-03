@@ -12,12 +12,14 @@ import {
 import type {
   AgentRuntimeDefinition,
   AgentRuntimeKind,
+  AgentRuntimeLocation,
 } from "../../../../shared/agent-runtimes";
 import type { RuntimeConversationSummary } from "../../../../shared/runtime-conversations";
 import type {
   ArchivedItem,
   ArchiveItemKind,
 } from "../../../../shared/archives";
+import { AgentAvatar } from "../common/AgentAvatar";
 import { useI18n } from "../useI18n";
 
 interface ArchivedProjectTask {
@@ -28,6 +30,7 @@ interface ArchivedProjectTask {
   runtimeId?: string;
   runtimeName?: string;
   runtimeKind?: AgentRuntimeKind;
+  runtimeLocation?: AgentRuntimeLocation;
   runtimeAvatar?: string | null;
   runtimeColor?: string;
 }
@@ -108,6 +111,7 @@ export default function ArchivePane({
             runtimeId: conversation.runtimeId,
             runtimeName: conversation.runtimeName,
             runtimeKind: conversation.runtimeKind,
+            runtimeLocation: conversation.runtimeLocation,
             runtimeAvatar: conversation.runtimeAvatar,
             runtimeColor: conversation.runtimeColor,
             updatedAt: conversation.updatedAt,
@@ -207,21 +211,22 @@ export default function ArchivePane({
             ? runtime.name === task.runtimeName
             : runtime.kind === (task?.runtimeKind || "hermes"),
         );
-    const avatar = runtime?.avatar ?? task?.runtimeAvatar;
     const name = runtime?.name || task?.runtimeName || "";
+    const avatar = runtime?.avatar || task?.runtimeAvatar;
+    const kind = runtime?.kind ?? task?.runtimeKind;
+    const location = runtime?.location ?? task?.runtimeLocation;
     const color = runtime?.color ?? task?.runtimeColor;
     return (
       <span
         className="settings-archive-avatar"
         title={name || undefined}
-        style={{
-          width: size,
-          height: size,
-          ...(color ? { background: color, color: "#fff" } : {}),
-        }}
+        style={{ width: size, height: size }}
       >
-        {avatar ? (
-          <img src={avatar} alt={name} />
+        {name || avatar || (kind && kind !== "hermes") ? (
+          <AgentAvatar
+            runtime={{ name, avatar, kind, location, color }}
+            size={size}
+          />
         ) : (
           <Bot size={Math.round(size / 2)} aria-hidden="true" />
         )}

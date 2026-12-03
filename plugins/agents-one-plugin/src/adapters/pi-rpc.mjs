@@ -466,6 +466,33 @@ async function executePi(run, input, context, options) {
         frame.type === "agent_end" || frame.type === "agent_settled";
       if (run.cancelled && !settlement) return;
       if (
+        frame.type === "message_start" &&
+        frame.message?.role === "assistant"
+      ) {
+        run.output = "";
+      }
+      if (frame.type === "message_end" && frame.message?.role === "assistant") {
+        const message = frame.message;
+        const content = Array.isArray(message.content) ? message.content : [];
+        const text = content
+          .filter(
+            (part) => part.type === "text" && typeof part.text === "string",
+          )
+          .map((part) => part.text)
+          .join("")
+          .trim();
+        if (content.some((part) => part.type === "toolCall")) {
+          if (text && !["error", "aborted"].includes(message.stopReason))
+            emit(run, context, "run.status", {
+              code: "assistant_progress",
+              text,
+            });
+          run.output = "";
+        } else if (text) {
+          run.output = text.slice(-MAX_OUTPUT);
+        }
+      }
+      if (
         frame.type === "message_update" &&
         frame.assistantMessageEvent?.type === "text_delta"
       ) {

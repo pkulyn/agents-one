@@ -8,6 +8,21 @@ import {
 } from "../src/shared/agent-event-stream";
 
 describe("Agent Event Stream v1", () => {
+  it("renders committed remote assistant progress as a message, not a final answer", () => {
+    const [event] = parseAgentEventStreamEvents([
+      {
+        id: "progress-1",
+        type: "run.status",
+        data: { code: "assistant_progress", text: "已完成初查。" },
+      },
+    ]);
+    expect(agentEventTimelineEntry(event)).toMatchObject({
+      type: "message",
+      code: "assistant_progress",
+      detail: "已完成初查。",
+    });
+  });
+
   it("converts user-visible reasoning and native tool events into timeline entries", () => {
     const events = parseAgentEventStreamEvents({
       events: [

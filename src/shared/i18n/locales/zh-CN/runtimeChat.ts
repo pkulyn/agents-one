@@ -283,14 +283,12 @@ export default {
     auto: "自动",
     readOnly: "只读",
     fullAccess: "完全访问",
-    workspaceAutoHint: "可在家中授权工作区使用该智能体提供的读写工具。",
     autoHint: "可读取、查询、创建和编辑，删除文档需要授权确认",
     readOnlyHint: "可调用读取、搜索和查询工具；不可创建、编辑、移动或删除文件",
     unavailable: "当前 Runtime 未声明可用的写入权限",
     remoteFullHint:
       "可读取、创建和编辑，删除文档不需要再授权确认；操作在远端主机执行",
-    remoteNativeFullHint:
-      "在远端执行设备上使用原生完整权限，不需要关联项目；删除不再二次确认",
+    remoteNativeFullHint: "完全访问在远端设备上执行。",
     hostReadOnlyHint:
       "当前远端 Host 只声明了只读能力；请更新 Host 或启用写入后再切换为可写模式",
     hostFullUnavailable: "当前远端 Host 未声明完全访问能力",

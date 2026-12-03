@@ -35,7 +35,10 @@ function assistantText(value: unknown): string {
   if (
     !isRecord(value) ||
     value.role !== "assistant" ||
-    !Array.isArray(value.content)
+    value.stopReason === "error" ||
+    value.stopReason === "aborted" ||
+    !Array.isArray(value.content) ||
+    value.content.some((item) => isRecord(item) && item.type === "toolCall")
   ) {
     return "";
   }
@@ -48,15 +51,54 @@ function assistantText(value: unknown): string {
     .trim();
 }
 
+const PROVIDER_FRAMES = new Set([
+  "agent_start",
+  "agent_end",
+  "agent_settled",
+  "turn_start",
+  "turn_end",
+  "message_start",
+  "message_update",
+  "message_end",
+  "tool_execution_start",
+  "tool_execution_update",
+  "tool_execution_end",
+  "response",
+  "assistant",
+  "user",
+  "tool",
+  "system",
+  "stream_event",
+  "result",
+  "error",
+  "thread.started",
+  "turn.started",
+  "turn.completed",
+  "turn.failed",
+  "item.started",
+  "item.updated",
+  "item.completed",
+]);
+
 export function summarizeTaskOutput(output: string): TaskOutputSummary {
   let finalText = "";
   let transportFallback = false;
   let inputTokens: number | undefined;
   let outputTokens: number | undefined;
   let hasStructuredEvents = false;
+  let fence: string | undefined;
 
   for (const line of output.split(/\r?\n/)) {
     const trimmed = line.trim();
+    const marker = /^(`{3,}|~{3,})/.exec(trimmed)?.[1];
+    if (marker && !fence) {
+      fence = marker;
+      continue;
+    }
+    if (fence) {
+      if (marker?.startsWith(fence) && trimmed === marker) fence = undefined;
+      continue;
+    }
     if (!trimmed.startsWith("{")) continue;
     let event: unknown;
     try {
@@ -64,7 +106,7 @@ export function summarizeTaskOutput(output: string): TaskOutputSummary {
     } catch {
       continue;
     }
-    if (!isRecord(event)) continue;
+    if (!isRecord(event) || !PROVIDER_FRAMES.has(text(event.type))) continue;
     hasStructuredEvents = true;
     if (event.type === "item.completed" && isRecord(event.item)) {
       if (event.item.type === "agent_message") {
@@ -100,13 +142,15 @@ export function summarizeTaskOutput(output: string): TaskOutputSummary {
         }
       }
     }
-    const piMessage = assistantText(event.message);
-    if (piMessage) finalText = piMessage;
+    if (event.type === "message_end") {
+      const piMessage = assistantText(event.message);
+      if (piMessage) finalText = piMessage;
+    }
     if (event.type === "agent_end" && Array.isArray(event.messages)) {
-      for (const message of event.messages) {
-        const next = assistantText(message);
-        if (next) finalText = next;
-      }
+      const lastAssistant = event.messages.findLast(
+        (message) => isRecord(message) && message.role === "assistant",
+      );
+      if (lastAssistant) finalText = assistantText(lastAssistant);
     }
     if (event.type === "result") {
       const next = text(event.result);

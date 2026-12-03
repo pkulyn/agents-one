@@ -605,6 +605,43 @@ test("Remote CLI Host reconciles a persisted Run through the Runtime adapter and
   await second.close();
 });
 
+test("a terminal snapshot can clear previously reported interim text", async (t) => {
+  let snapshot = { status: "running", output: "Working on it." };
+  const plugin = createRemoteGatewayPlugin({
+    agent: { id: "fixture", kind: "custom" },
+    token: "test-token",
+    adapter: {
+      async startRun() {
+        return { vendorRunId: "fixture", status: "running" };
+      },
+      async getRun() {
+        return snapshot;
+      },
+    },
+  });
+  t.after(() => plugin.close());
+  await plugin.listen(0);
+  const endpoint = `http://127.0.0.1:${plugin.server.address().port}/runs`;
+  const headers = {
+    authorization: "Bearer test-token",
+    "content-type": "application/json",
+  };
+  const created = await fetch(endpoint, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ input: { text: "hello" } }),
+  }).then((response) => response.json());
+  const poll = () =>
+    fetch(`${endpoint}/${created.id}`, { headers }).then((response) =>
+      response.json(),
+    );
+  assert.equal((await poll()).output, "Working on it.");
+  snapshot = { status: "succeeded", output: "" };
+  const finished = await poll();
+  assert.equal(finished.status, "succeeded");
+  assert.equal(finished.output, undefined);
+});
+
 test("remote gateway appends provider events before terminal status events", async () => {
   const plugin = createRemoteGatewayPlugin({
     agent: { id: "fixture", kind: "custom" },

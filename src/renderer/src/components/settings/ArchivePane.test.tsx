@@ -8,6 +8,7 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import ArchivePane from "./ArchivePane";
 import { I18nProvider } from "../I18nProvider";
+import claudeLogo from "../../assets/logos/claude-color.svg";
 
 describe("ArchivePane", () => {
   const listAgentRuntimes = vi.fn();
@@ -202,6 +203,65 @@ describe("ArchivePane", () => {
       "data:image/png;base64,aGVycw==",
     );
   });
+  it("uses the provider marks for archived remote agents without custom images", async () => {
+    listAgentRuntimes.mockResolvedValue([]);
+    listArchivedItems.mockResolvedValue([
+      {
+        id: "task:remote-claude",
+        kind: "task",
+        targetId: "remote-claude",
+        runtimeId: "claude",
+        title: "Claude 归档",
+        archivedAt: 1,
+      },
+      {
+        id: "task:remote-pi",
+        kind: "task",
+        targetId: "remote-pi",
+        runtimeId: "pi-remote",
+        title: "Pi 远端归档",
+        archivedAt: 1,
+      },
+    ]);
+    listRuntimeConversations.mockResolvedValue([
+      {
+        id: "remote-claude",
+        runtimeId: "claude",
+        runtimeKind: "claude-code",
+        runtimeLocation: "remote",
+        runtimeName: "Claude",
+        updatedAt: 1,
+      },
+      {
+        id: "remote-pi",
+        runtimeId: "pi-remote",
+        runtimeKind: "pi",
+        runtimeLocation: "remote",
+        runtimeName: "Pi remote",
+        updatedAt: 1,
+      },
+    ]);
+    render(
+      <I18nProvider>
+        <ArchivePane profile="default" />
+      </I18nProvider>,
+    );
+    await waitFor(() => {
+      expect(
+        screen
+          .getByText("Claude 归档")
+          .closest("article")
+          ?.querySelector(".agent-default-avatar--contain"),
+      ).toHaveAttribute("src", claudeLogo);
+      expect(
+        screen
+          .getByText("Pi 远端归档")
+          .closest("article")
+          ?.querySelector(".agent-avatar-pi"),
+      ).toHaveTextContent("π");
+    });
+  });
+
   it("retains snapshot avatars on registry failure, including project child tasks", async () => {
     listAgentRuntimes.mockRejectedValue(new Error("temporarily unavailable"));
     listRuntimeConversations.mockResolvedValue([

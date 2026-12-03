@@ -333,6 +333,13 @@ function isGenericRuntimeFailureText(value: string): boolean {
   ].includes(normalized);
 }
 
+function hasRuntimeFinalAnswer(run: AgentRuntimeRun): boolean {
+  const output = run.output?.trim();
+  if (!output || isGenericRuntimeFailureText(output)) return false;
+  const summary = summarizeTaskOutput(output);
+  return Boolean(summary.finalText || !summary.hasStructuredEvents);
+}
+
 function responseText(
   run: AgentRuntimeRun,
   t: (key: string, options?: Record<string, unknown>) => string,
@@ -361,7 +368,9 @@ function responseText(
   if (!output) {
     return run.status === "failed"
       ? t("runtimeChat.feedback.failureWithoutDetail")
-      : run.status;
+      : run.status === "succeeded"
+        ? t("runtimeChat.feedback.noFinal")
+        : run.status;
   }
   return output;
 }
@@ -3317,7 +3326,12 @@ export default function RuntimeChat({
                   firstProblemId ??= roleRun.assignmentId;
                   return;
                 }
-                if (!observed || observed.status !== "succeeded") {
+                if (
+                  !observed ||
+                  observed.status !== "succeeded" ||
+                  (roleIsAcceptance(assignment) &&
+                    !hasRuntimeFinalAnswer(observed))
+                ) {
                   const reason = observed
                     ? responseText(observed, t)
                     : t("runtimeChat.collaborationRun.cancelled");
@@ -3841,7 +3855,10 @@ ${reason}`,
           }
           const output = responseText(completed, t);
           const runExecution = executionFromRun(completed);
-          if (completed.status !== "succeeded") {
+          if (
+            completed.status !== "succeeded" ||
+            (roleIsAcceptance(assignment) && !hasRuntimeFinalAnswer(completed))
+          ) {
             const reason =
               output ||
               t("runtimeChat.collaborationRun.agentRoleIncomplete", {
@@ -6195,9 +6212,7 @@ ${reason}`,
                                 {t(
                                   !remoteSafeWrite
                                     ? "runtimeChat.permissions.hostReadOnlyHint"
-                                    : remotePilot
-                                      ? "runtimeChat.permissions.workspaceAutoHint"
-                                      : "runtimeChat.permissions.autoHint",
+                                    : "runtimeChat.permissions.autoHint",
                                 )}
                               </small>
                             </button>
@@ -6235,10 +6250,22 @@ ${reason}`,
                               <small>
                                 {!remoteFullAccess
                                   ? fullAccessUnavailableHint
-                                  : officeWorkspaceProcessAvailable
-                                    ? `${t(
+                                  : t("runtimeChat.permissions.fullHint")}
+                              </small>
+                            </button>
+                            {remoteFullAccess &&
+                            runtime.location === "remote" ? (
+                              <div className="runtime-permission-context">
+                                {officeWorkspaceProcessAvailable &&
+                                hasSelectedProject ? (
+                                  <>
+                                    <small>
+                                      {t(
                                         "runtimeChat.permissions.officeProcessHint",
-                                      )} ${t(
+                                      )}
+                                    </small>
+                                    <small>
+                                      {t(
                                         "runtimeChat.permissions.officeGrantScope",
                                         {
                                           device:
@@ -6248,46 +6275,47 @@ ${reason}`,
                                             ),
                                           workspace:
                                             workspace
-                                              ?.split(/[\\/]/)
+                                              ?.split(/[\/]/)
                                               .filter(Boolean)
                                               .at(-1) ||
                                             t(
                                               "runtimeChat.permissions.officeGrantWorkspace",
                                             ),
                                         },
-                                      )}`
-                                    : runtime.location === "remote"
-                                      ? t(
-                                          "runtimeChat.permissions.remoteNativeFullHint",
-                                        )
-                                      : t("runtimeChat.permissions.fullHint")}
-                              </small>
-                            </button>
-                            {officeWorkspaceProcessAvailable &&
-                            hasSelectedProject ? (
-                              <label className="runtime-permission-option">
-                                <input
-                                  type="checkbox"
-                                  checked={officeCommandApproval}
-                                  onChange={(event) =>
-                                    setOfficeCommandApproval(
-                                      event.target.checked,
-                                    )
-                                  }
-                                />
-                                <span>
-                                  <strong>
-                                    {t(
-                                      "runtimeChat.permissions.officeCommandApproval",
-                                    )}
-                                  </strong>
+                                      )}
+                                    </small>
+                                    <label className="runtime-permission-option">
+                                      <input
+                                        type="checkbox"
+                                        checked={officeCommandApproval}
+                                        onChange={(event) =>
+                                          setOfficeCommandApproval(
+                                            event.target.checked,
+                                          )
+                                        }
+                                      />
+                                      <span>
+                                        <strong>
+                                          {t(
+                                            "runtimeChat.permissions.officeCommandApproval",
+                                          )}
+                                        </strong>
+                                        <small>
+                                          {t(
+                                            "runtimeChat.permissions.officeCommandApprovalHint",
+                                          )}
+                                        </small>
+                                      </span>
+                                    </label>
+                                  </>
+                                ) : (
                                   <small>
                                     {t(
-                                      "runtimeChat.permissions.officeCommandApprovalHint",
+                                      "runtimeChat.permissions.remoteNativeFullHint",
                                     )}
                                   </small>
-                                </span>
-                              </label>
+                                )}
+                              </div>
                             ) : null}
                           </span>
                         ) : null}

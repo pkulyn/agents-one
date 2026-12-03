@@ -2802,10 +2802,11 @@ describe("RuntimeChat inputs and persistence", () => {
       name: /完全访问/,
     });
     expect(fullAccess).toBeEnabled();
-    expect(fullAccess).toHaveTextContent(/办公电脑执行/);
-    expect(fullAccess).toHaveTextContent(/WinPC Pi/);
-    expect(fullAccess).toHaveTextContent(/office-project/);
-    expect(fullAccess).toHaveTextContent(/自动撤销/);
+    expect(fullAccess).toHaveTextContent(/可读取、创建和编辑/);
+    expect(fullAccess).not.toHaveTextContent(/办公电脑执行/);
+    const scope = screen.getByText(/本轮授权：WinPC Pi/);
+    expect(scope).toHaveTextContent(/office-project.*自动撤销/);
+    expect(screen.getByText(/在办公电脑执行/)).toBeInTheDocument();
     const commandApproval = screen.getByRole("checkbox", {
       name: /命令逐条确认/,
     });
@@ -4928,139 +4929,185 @@ describe("RuntimeChat inputs and persistence", () => {
     );
   });
 
-  it("runs the designated lead a final time for evidence-based terminal review", async () => {
-    const started: string[] = [];
-    startAgentRuntimeTask.mockImplementation(async (runtimeId: string) => {
-      const runId =
-        runtimeId === "pi-local" && started.includes("pi-local")
-          ? "run-final-review"
-          : runtimeId === "pi-local"
-            ? "run-lead"
-            : runtimeId === "codex-local"
-              ? "run-implement"
-              : runtimeId === "claude-local"
-                ? "run-test"
-                : "run-accept";
-      started.push(runtimeId);
-      return {
-        id: runId,
-        runtimeId,
-        status: "running",
-        output: "",
-        startedAt: Date.now(),
-      };
-    });
-    getAgentRuntimeRun.mockImplementation(async (id: string) => ({
-      id,
-      runtimeId:
-        id === "run-implement"
-          ? "codex-local"
-          : id === "run-test"
-            ? "claude-local"
-            : id === "run-accept"
-              ? "hermes-gateway"
-              : "pi-local",
-      status: "succeeded",
-      output:
-        id === "run-implement"
-          ? "完成实施。\n[交付物]\n路径：D:\\project\\output.txt\nSHA-256：bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n来源机器：本机工作区\n变更摘要：创建 output.txt。"
-          : id === "run-accept" || id === "run-final-review"
-            ? "[验收结论]\n状态：通过\n依据：#1、#2\n结论：交付和测试证据一致。"
-            : id === "run-test"
-              ? "测试完成。"
-              : "已完成任务拆分。",
-      startedAt: Date.now(),
-      completedAt: Date.now(),
-      ...(id === "run-implement"
-        ? {
-            artifacts: [
-              {
-                kind: "file",
-                label: "交付文件",
-                path: "output.txt",
-                sha256: "b".repeat(64),
-                sourceMachine: "本机工作区",
-                changeSummary: "创建 output.txt。",
-              },
-            ],
-          }
-        : {}),
-      ...(id === "run-test"
-        ? {
-            events: [
-              {
-                id: "test",
-                type: "tool_result",
-                summary: "测试通过",
-                createdAt: Date.now(),
-              },
-            ],
-          }
-        : {}),
-    }));
-    render(
-      <RuntimeChat
-        runId="collaboration-final-review"
-        runtime={piRuntime}
-        profile="default"
-        collaboration={{
-          assignments: [
-            {
-              id: "lead",
-              role: "项目负责人",
-              runtimeId: "pi-local",
-              responsibility: "拆分、协调和终验汇总",
-            },
-            { id: "implement", role: "实施", runtimeId: "codex-local" },
-            { id: "test", role: "测试", runtimeId: "claude-local" },
-            { id: "accept", role: "验收", runtimeId: "hermes-gateway" },
-          ],
-        }}
-        runtimeCatalog={{
-          "pi-local": piRuntime,
-          "codex-local": codexRuntime,
-          "claude-local": claudeRuntime,
-          "hermes-gateway": gatewayRuntime,
-        }}
-      />,
-    );
-    selectFullAccess();
-    window.dispatchEvent(
-      new CustomEvent("agents-one:submit-task-message", {
-        detail: {
-          runId: "collaboration-final-review",
-          content: "实施、测试并终验",
-          collaboration: {
-            taskId: "collaboration-final-review-task",
-            assignments: [
-              {
-                id: "lead",
-                role: "项目负责人",
-                runtimeId: "pi-local",
-                responsibility: "拆分、协调和终验汇总",
-              },
-              { id: "implement", role: "实施", runtimeId: "codex-local" },
-              { id: "test", role: "测试", runtimeId: "claude-local" },
-              { id: "accept", role: "验收", runtimeId: "hermes-gateway" },
-            ],
-          },
+  it.each(["valid review", "missing review", "missing DAG review"])(
+    "only runs final sign-off after an actual review answer (%s)",
+    async (scenario) => {
+      const missingReview = scenario !== "valid review";
+      const dag = scenario === "missing DAG review";
+      const assignments = [
+        {
+          id: "lead",
+          role: "项目负责人",
+          runtimeId: "pi-local",
+          responsibility: "拆分、协调和终验汇总",
+          ...(dag ? { dependsOn: [] } : {}),
         },
-      }),
-    );
+        {
+          id: "implement",
+          role: "实施",
+          runtimeId: "codex-local",
+          ...(dag ? { dependsOn: ["lead"] } : {}),
+        },
+        {
+          id: "test",
+          role: "测试",
+          runtimeId: "claude-local",
+          ...(dag ? { dependsOn: ["implement"] } : {}),
+        },
+        {
+          id: "accept",
+          role: "验收",
+          runtimeId: "hermes-gateway",
+          ...(dag ? { dependsOn: ["test"] } : {}),
+        },
+      ];
+      const started: string[] = [];
+      startAgentRuntimeTask.mockImplementation(async (runtimeId: string) => {
+        const runId =
+          runtimeId === "pi-local" && started.includes("pi-local")
+            ? "run-final-review"
+            : runtimeId === "pi-local"
+              ? "run-lead"
+              : runtimeId === "codex-local"
+                ? "run-implement"
+                : runtimeId === "claude-local"
+                  ? "run-test"
+                  : "run-accept";
+        started.push(runtimeId);
+        return {
+          id: runId,
+          runtimeId,
+          status: "running",
+          output: "",
+          startedAt: Date.now(),
+        };
+      });
+      getAgentRuntimeRun.mockImplementation(async (id: string) => ({
+        id,
+        runtimeId:
+          id === "run-implement"
+            ? "codex-local"
+            : id === "run-test"
+              ? "claude-local"
+              : id === "run-accept"
+                ? "hermes-gateway"
+                : "pi-local",
+        status: "succeeded",
+        output:
+          id === "run-implement"
+            ? "完成实施。\n[交付物]\n路径：D:\\project\\output.txt\nSHA-256：bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n来源机器：本机工作区\n变更摘要：创建 output.txt。"
+            : id === "run-accept" && missingReview
+              ? JSON.stringify({
+                  type: "stream_event",
+                  event: { type: "thinking_delta" },
+                })
+              : id === "run-accept" || id === "run-final-review"
+                ? '[验收结论]\n状态：通过\n依据：#1、#2\n结论：交付和测试证据一致。\n{"reviewed":true}'
+                : id === "run-test"
+                  ? "测试完成。"
+                  : "已完成任务拆分。",
+        startedAt: Date.now(),
+        completedAt: Date.now(),
+        ...(id === "run-implement"
+          ? {
+              artifacts: [
+                {
+                  kind: "file",
+                  label: "交付文件",
+                  path: "output.txt",
+                  sha256: "b".repeat(64),
+                  sourceMachine: "本机工作区",
+                  changeSummary: "创建 output.txt。",
+                },
+              ],
+            }
+          : {}),
+        ...(id === "run-test"
+          ? {
+              events: [
+                {
+                  id: "test",
+                  type: "tool_result",
+                  summary: "测试通过",
+                  createdAt: Date.now(),
+                },
+              ],
+            }
+          : {}),
+      }));
+      render(
+        <RuntimeChat
+          runId="collaboration-final-review"
+          runtime={piRuntime}
+          profile="default"
+          collaboration={{
+            assignments,
+          }}
+          runtimeCatalog={{
+            "pi-local": piRuntime,
+            "codex-local": codexRuntime,
+            "claude-local": claudeRuntime,
+            "hermes-gateway": gatewayRuntime,
+          }}
+        />,
+      );
+      selectFullAccess();
+      window.dispatchEvent(
+        new CustomEvent("agents-one:submit-task-message", {
+          detail: {
+            runId: "collaboration-final-review",
+            content: "实施、测试并终验",
+            collaboration: {
+              taskId: "collaboration-final-review-task",
+              assignments,
+            },
+          },
+        }),
+      );
 
-    await waitFor(() => expect(startAgentRuntimeTask).toHaveBeenCalledTimes(5));
-    expect(started).toEqual([
-      "pi-local",
-      "codex-local",
-      "claude-local",
-      "hermes-gateway",
-      "pi-local",
-    ]);
-    expect(startAgentRuntimeTask.mock.calls[4][1].prompt).toContain("终验汇总");
-    expect(startAgentRuntimeTask.mock.calls[4][1].prompt).toContain(
-      "不得自行补做其他角色的工作",
-    );
-  });
+      if (missingReview) {
+        await waitFor(() =>
+          expect(updateTaskCollaborationExecution).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+              execution: expect.objectContaining({
+                status: "waiting_for_user",
+                roleRuns: expect.arrayContaining([
+                  expect.objectContaining({
+                    assignmentId: "accept",
+                    status: "waiting_for_user",
+                  }),
+                ]),
+              }),
+            }),
+            "default",
+          ),
+        );
+        expect(started).toEqual([
+          "pi-local",
+          "codex-local",
+          "claude-local",
+          "hermes-gateway",
+        ]);
+        return;
+      }
+      await waitFor(() =>
+        expect(startAgentRuntimeTask).toHaveBeenCalledTimes(5),
+      );
+      expect(started).toEqual([
+        "pi-local",
+        "codex-local",
+        "claude-local",
+        "hermes-gateway",
+        "pi-local",
+      ]);
+      expect(startAgentRuntimeTask.mock.calls[4][1].prompt).toContain(
+        "终验汇总",
+      );
+      expect(startAgentRuntimeTask.mock.calls[4][1].prompt).toContain(
+        "不得自行补做其他角色的工作",
+      );
+    },
+  );
 
   it("blocks successor roles when a collaboration role fails", async () => {
     startAgentRuntimeTask.mockImplementation(async (runtimeId: string) => ({

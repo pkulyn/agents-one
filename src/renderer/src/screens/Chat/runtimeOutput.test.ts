@@ -21,6 +21,30 @@ describe("summarizeTaskOutput", () => {
     });
   });
 
+  it("does not treat a review containing JSON evidence as provider transport", () => {
+    const review = [
+      "[验收结论]",
+      "状态：通过",
+      "```json",
+      '{"type":"result","result":"fixture"}',
+      "```",
+      '{"pass":true}',
+    ].join("\n");
+    expect(summarizeTaskOutput(review)).toEqual({ hasStructuredEvents: false });
+  });
+
+  it("does not promote a Pi tool-turn update to a final answer", () => {
+    const message = {
+      role: "assistant",
+      content: [{ type: "text", text: "开始核对" }, { type: "toolCall" }],
+    };
+    const raw = [
+      JSON.stringify({ type: "message_end", message }),
+      JSON.stringify({ type: "agent_end", messages: [message] }),
+    ].join("\n");
+    expect(summarizeTaskOutput(raw)).toEqual({ hasStructuredEvents: true });
+  });
+
   it("surfaces a Claude Code stream-json result without its startup metadata", () => {
     const summary = summarizeTaskOutput(
       '{"type":"assistant","message":{"content":[{"type":"text","text":"Claude is working."}]}}\n{"type":"result","result":"Claude task succeeded.","usage":{"input_tokens":20,"output_tokens":4}}',
