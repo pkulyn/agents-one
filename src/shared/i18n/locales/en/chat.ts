@@ -302,8 +302,14 @@ export default {
     follow: "Follow",
     notNow: "Not Now",
   },
-  taskExecution: { running: "Task running", elapsed: "Elapsed" },
+  taskExecution: {
+    running: "Task running",
+    seconds: "{{seconds}}s",
+    minutes: "{{minutes}}m {{seconds}}s",
+    hours: "{{hours}}h {{minutes}}m {{seconds}}s",
+  },
   quickChat: {
+    waiting: "Agent is thinking",
     discussionTitle: "Task discussion",
     newChat: "New chat",
     contextIntro:

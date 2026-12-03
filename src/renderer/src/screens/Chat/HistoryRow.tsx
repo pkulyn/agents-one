@@ -4,6 +4,7 @@ import { Brain, ChevronRight, Wrench } from "../../assets/icons";
 import { useI18n } from "../../components/useI18n";
 import { AttachmentChip } from "../../components/AttachmentChip";
 import { ToolGlyph, humanizeToolName } from "../../components/toolMeta";
+import { ChatElapsedTime } from "./TaskExecutionIndicator";
 import { HermesAvatar, AvatarSpacer } from "./MessageRow";
 import type {
   Attachment,
@@ -93,6 +94,7 @@ export const ReasoningRow = memo(function ReasoningRow({
             <span className="chat-reasoning-group-title">
               {active ? t("chat.thinking") : t("chat.thought")}
             </span>
+            {msg.timing ? <ChatElapsedTime {...msg.timing} /> : null}
             <ChevronRight
               size={14}
               className={`chat-reasoning-group-chevron${

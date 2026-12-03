@@ -1,7 +1,9 @@
 import { act, render, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
+import { t as translate } from "../../../../shared/i18n";
 import { I18nProvider } from "../../components/I18nProvider";
 import {
+  ChatElapsedTime,
   formatTaskElapsed,
   TaskExecutionIndicator,
 } from "./TaskExecutionIndicator";
@@ -15,15 +17,38 @@ it("counts from the actual start time and does not wrap at one hour", () => {
         <TaskExecutionIndicator startedAt={1000} />
       </I18nProvider>,
     );
-    expect(screen.getByRole("timer")).toHaveTextContent("00:59:59");
+    expect(screen.getByRole("timer").textContent).toMatch(
+      /(?:59分59秒|59m 59s)/,
+    );
     act(() => {
       vi.advanceTimersByTime(2000);
     });
-    expect(screen.getByRole("timer")).toHaveTextContent("01:00:01");
+    expect(screen.getByRole("timer").textContent).toMatch(
+      /(?:1小时0分1秒|1h 0m 1s)/,
+    );
     unmount();
     expect(vi.getTimerCount()).toBe(0);
-    expect(formatTaskElapsed(-1)).toBe("00:00:00");
+    const zh = (key: string, options?: Record<string, unknown>): string =>
+      translate(key, "zh-CN", options);
+    expect(formatTaskElapsed(-1, zh)).toBe("0秒");
+    expect(formatTaskElapsed(19000, zh)).toBe("19秒");
+    expect(formatTaskElapsed(134000, zh)).toBe("2分14秒");
+    expect(formatTaskElapsed(3727000, zh)).toBe("1小时2分7秒");
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("freezes the elapsed label at a tool boundary instead of counting tool time", () => {
+  const { rerender } = render(
+    <I18nProvider>
+      <ChatElapsedTime startedAt={1000} />
+    </I18nProvider>,
+  );
+  rerender(
+    <I18nProvider>
+      <ChatElapsedTime startedAt={1000} endedAt={9000} />
+    </I18nProvider>,
+  );
+  expect(screen.getByRole("timer").textContent).toMatch(/^(?:8秒|8s)$/);
 });

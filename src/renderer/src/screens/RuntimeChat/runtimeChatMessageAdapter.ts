@@ -294,9 +294,43 @@ function runtimeEventMessages(
       .find((index): index is number => index !== undefined);
   };
 
+  let timedReasoning: ReasoningMessage["timing"];
+  let timedReasoningRow: ReasoningMessage | undefined;
+  let lastReasoningAt: number | undefined;
+  const finishReasoning = (timestamp?: number): void => {
+    if (!timedReasoning) return;
+    const end =
+      typeof timestamp === "number" &&
+      Number.isFinite(timestamp) &&
+      timestamp >= timedReasoning.startedAt
+        ? timestamp
+        : lastReasoningAt !== undefined &&
+            lastReasoningAt > timedReasoning.startedAt
+          ? lastReasoningAt
+          : undefined;
+    if (end !== undefined) timedReasoning.endedAt = end;
+    else if (timedReasoningRow) delete timedReasoningRow.timing;
+    timedReasoning = undefined;
+    timedReasoningRow = undefined;
+    lastReasoningAt = undefined;
+  };
+
   for (const event of events) {
     const id = `${prefix}:event:${event.id}`;
     if (event.code === "runtime_inactive") continue;
+    if (
+      [
+        "tool_call",
+        "tool_result",
+        "message",
+        "completed",
+        "error",
+        "cancelled",
+        "timed_out",
+      ].includes(event.type)
+    ) {
+      finishReasoning(event.createdAt);
+    }
     if (
       event.type === "message" &&
       event.code === "user_input" &&
@@ -334,7 +368,19 @@ function runtimeEventMessages(
       if (isPlatformLifecycleProgress(event)) continue;
       const previous = messages.at(-1);
       const detail = eventDetail(event, options);
-      if (previous?.kind === "reasoning") {
+      if (
+        previous?.kind === "reasoning" &&
+        (!previous.timing || previous.timing.endedAt === undefined)
+      ) {
+        if (
+          timedReasoning &&
+          Number.isFinite(event.createdAt) &&
+          event.createdAt >= timedReasoning.startedAt
+        )
+          lastReasoningAt = Math.max(
+            lastReasoningAt ?? event.createdAt,
+            event.createdAt,
+          );
         if (isReasoningSnapshotOf(previous.text, detail)) {
           previous.text =
             detail.length > previous.text.length ? detail : previous.text;
@@ -349,13 +395,21 @@ function runtimeEventMessages(
         }
         if (!detail) continue;
       }
+      finishReasoning();
+      timedReasoning = Number.isFinite(event.createdAt)
+        ? { startedAt: event.createdAt }
+        : undefined;
+      lastReasoningAt = timedReasoning?.startedAt;
       const message: ReasoningMessage = {
         id,
         kind: "reasoning",
         role: "agent",
         text: detail,
+        ...(timedReasoning ? { timing: timedReasoning } : {}),
       };
-      messages.push(withIdentity(message, options.agentIdentity));
+      const row = withIdentity(message, options.agentIdentity);
+      timedReasoningRow = timedReasoning ? row : undefined;
+      messages.push(row);
       continue;
     }
 
@@ -438,6 +492,7 @@ function runtimeEventMessages(
     }
   }
 
+  if (!options.live) finishReasoning();
   return messages;
 }
 

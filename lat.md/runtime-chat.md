@@ -138,11 +138,11 @@ Collaboration permission and workspace preflight failures are user-visible Runti
 
 ## Task discussion drafts and running time
 
-Quick chat opens on the current task agent. History replaces the message panel, and one completed reply can be appended to a task draft without sending it.
+Quick chat shows only an avatar halo and thinking label while waiting for a committed reply. RuntimeChat shows a dawn ring, a rainbow sweep over its execution label, and naturally formatted times.
 
-Saved threads retain their own agent identity. Adding a reply neither replaces existing draft text nor alters a running task.
+Quick chat opens on the current task agent; saved threads retain their own identity and replace the message view while browsing history. [[src/renderer/src/screens/Layout/QuickChatPanel.tsx]] does not display tool parameters or provisional output from either local Runtime polling or legacy Hermes IPC. Terminal responses and errors remain visible. Adding a reply only appends to the draft.
 
-RuntimeChat uses [[src/renderer/src/screens/Chat/TaskExecutionIndicator.tsx#TaskExecutionIndicator]] to show a labeled pulse and the time since the actual run started. Collaboration uses the start of its first started role. The clock updates locally without changing renderer polling; reduced motion disables the pulse, not the time. Terminal runs stop ticking and keep their existing trace duration display.
+[[src/renderer/src/screens/Chat/TaskExecutionIndicator.tsx#TaskExecutionIndicator]] uses the actual task start; collaboration uses its first started role. [[src/renderer/src/screens/RuntimeChat/runtimeChatMessageAdapter.ts#runtimeEventsToChatMessages]] passes reasoning timestamps until an observed tool, answer, or terminal event. A tool interval does not increase that reasoning counter. Time updates locally without changing polling, and reduced motion stops the color animations but not the clock.
 
 ## Localized chat entry points
 

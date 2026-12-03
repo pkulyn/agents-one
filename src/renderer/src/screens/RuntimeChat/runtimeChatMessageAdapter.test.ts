@@ -19,6 +19,36 @@ function event(
 }
 
 describe("runtimeChatMessageAdapter", () => {
+  it("finishes timed reasoning at a tool boundary and keeps only the last live reasoning clock running", () => {
+    const trace = [
+      event("thought-1", "progress", "first thought", { createdAt: 1000 }),
+      event("thought-2", "progress", "second delta", { createdAt: 2500 }),
+      event("tool-start", "tool_call", "read fixture", { createdAt: 5000 }),
+      event("tool-end", "tool_result", "read result", { createdAt: 12000 }),
+      event("thought-after", "progress", "new thought", { createdAt: 14000 }),
+    ];
+    const timing = (events: AgentRuntimeEvent[], live: boolean): object[] =>
+      runtimeEventsToChatMessages(events, { live })
+        .filter((item) => item.kind === "reasoning")
+        .map((item) => item.timing ?? {});
+    expect(timing(trace.slice(-1), false)).toEqual([{}]);
+    expect(timing(trace, true)).toEqual([
+      { startedAt: 1000, endedAt: 5000 },
+      { startedAt: 14000 },
+    ]);
+    expect(
+      timing(
+        [
+          ...trace,
+          event("done", "completed", "complete", { createdAt: 16000 }),
+        ],
+        false,
+      ),
+    ).toEqual([
+      { startedAt: 1000, endedAt: 5000 },
+      { startedAt: 14000, endedAt: 16000 },
+    ]);
+  });
   it("keeps local MEDIA tokens in the assistant bubble for MessageRow to render", () => {
     const messages: RuntimeConversationMessage[] = [
       {
