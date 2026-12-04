@@ -23,6 +23,7 @@ vi.mock("../useI18n", async () => {
   };
 });
 
+import openCodeMark from "../../assets/logos/opencode.svg";
 import OneAgentConfigurationPane from "./OneAgentConfigurationPane";
 
 function createRuntime(): AgentRuntimeDefinition {
@@ -299,6 +300,37 @@ describe("OneAgentConfigurationPane", () => {
         }),
       }),
     );
+  });
+
+  it("adds the branded OpenCode Go preset without switching or saving the active provider", async () => {
+    const api = installAPI();
+    render(
+      <OneAgentConfigurationPane
+        runtime={createRuntime()}
+        section="model"
+        onChanged={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /添加供应商/ }));
+    const dialog = await screen.findByRole("dialog");
+    const tile = within(dialog).getByRole("button", { name: /OpenCode Go/ });
+    expect(tile.querySelector("img")).toHaveAttribute("src", openCodeMark);
+    fireEvent.click(tile);
+    expect(within(dialog).getByLabelText("供应商名称")).toHaveValue(
+      "OpenCode Go",
+    );
+    expect(
+      within(dialog).getByRole("textbox", { name: "Base URL" }),
+    ).toHaveValue("https://opencode.ai/inference/go/openai/v1");
+    expect(within(dialog).getByRole("combobox")).toHaveValue(
+      "openai-completions",
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "添加" }));
+    expect(
+      await screen.findByRole("button", { name: /OpenCode Go.*1.*模型/ }),
+    ).toBeInTheDocument();
+    expect(api.saveAgentRuntime).not.toHaveBeenCalled();
+    expect(api.setAgentRuntimeBearerToken).not.toHaveBeenCalled();
   });
 
   it("probes a pasted key then saves settings and its scoped key in one action", async () => {

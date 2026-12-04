@@ -79,6 +79,15 @@ export const ONE_MODEL_PROVIDER_PRESETS: readonly OneModelProviderPreset[] = [
     model: "qwen3.8-max",
     apiType: "openai-completions",
   },
+  {
+    id: "opencode-go",
+    label: "OpenCode Go",
+    endpoint: "https://opencode.ai/inference/go/openai/v1",
+    model: "deepseek-v4.1-flash",
+    apiType: "openai-completions",
+    contextWindow: 1_000_000,
+    imageInput: true,
+  },
 ];
 
 export function getOneModelProviderPresetId(
