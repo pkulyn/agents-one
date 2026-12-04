@@ -9,14 +9,12 @@ export function formatTaskElapsed(
   precision: "second" | "tenth" = "second",
 ): string {
   const duration = Math.max(0, milliseconds);
-  if (precision === "tenth" && duration < 100)
-    return t("chat.taskExecution.underTenth");
   const seconds = Math.floor(duration / 1000);
   const hours = Math.floor(seconds / 3600);
   const minutes = Math.floor(seconds / 60) % 60;
   const remainder =
     precision === "tenth"
-      ? ((Math.floor(duration / 100) % 600) / 10).toFixed(1)
+      ? ((Math.max(1, Math.floor(duration / 100)) % 600) / 10).toFixed(1)
       : seconds % 60;
   if (hours)
     return t("chat.taskExecution.hours", {

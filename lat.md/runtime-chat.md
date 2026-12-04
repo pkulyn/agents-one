@@ -116,7 +116,7 @@ A later successful text response clears an earlier retry error, so Pi's built-in
 
 This section explains the provenance of thinking settings, token counts and context-window capacity.
 
-The toolbar displays only the reported effective thinking level or “Not reported”. The picker shows and changes the configured next-run value independently. Pi RPC supplies optional execution metadata; a missing report is never inferred from the requested setting.
+The thinking control shows the chosen setting when explicit; in automatic mode it shows a reported level or “Auto” if none. Its tooltip distinguishes the next-run setting from observed execution metadata. Pi RPC supplies optional execution metadata; a missing report is never inferred from the requested setting.
 
 Local Runtime context gauges use current prompt occupancy rather than total billed tokens. [[src/main/agent-runtimes.ts#normalizeLocalRuntimeUsage]] produces the canonical `contextUsedTokens` value.
 
@@ -150,7 +150,7 @@ The task ring is closed in every frame: its rainbow layer rotates in 8 seconds, 
 
 Quick chat opens on the current task agent; saved threads retain their own identity and replace the message view while browsing history. [[src/renderer/src/screens/Layout/QuickChatPanel.tsx]] does not display tool parameters or provisional output from either local Runtime polling or legacy Hermes IPC. Terminal responses and errors remain visible. Adding a reply only appends to the draft.
 
-[[src/renderer/src/screens/Chat/TaskExecutionIndicator.tsx#TaskExecutionIndicator]] uses the actual task start; collaboration uses its first started role. [[src/renderer/src/screens/RuntimeChat/runtimeChatMessageAdapter.ts#runtimeEventsToChatMessages]] passes reasoning timestamps until an observed tool, answer, or terminal event. A tool interval does not increase that reasoning counter. Reasoning rows display tenths of a second; total task time still uses whole seconds. The runtime transcript pins the live tail before paint and lets the browser preserve the anchor while the user reads history. Time updates locally without changing polling, and reduced motion stops the color animations but not the clock.
+[[src/renderer/src/screens/Chat/TaskExecutionIndicator.tsx#TaskExecutionIndicator]] uses the actual task start; collaboration uses its first started role. [[src/renderer/src/screens/RuntimeChat/runtimeChatMessageAdapter.ts#runtimeEventsToChatMessages]] passes reasoning timestamps until an observed tool, answer, or terminal event. A tool interval does not increase that reasoning counter. Reasoning rows display tenths of a second with a 0.1-second minimum for measured segments; total task time still uses whole seconds. The runtime transcript pins the live tail before paint and lets the browser preserve the anchor while the user reads history. Time updates locally without changing polling, and reduced motion stops the color animations but not the clock.
 
 ## Localized chat entry points
 

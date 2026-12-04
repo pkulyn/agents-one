@@ -6,9 +6,7 @@ import { ProfileModalProvider } from "./components/profile/ProfileModalProvider"
 import { SettingsModalProvider } from "./components/settings/SettingsModalProvider";
 import ErrorBoundary from "./components/ErrorBoundary";
 import Layout from "./screens/Layout/Layout";
-import wordmark from "./assets/agents-one-wordmark.svg";
-import wordmarkOnDark from "./assets/agents-one-wordmark-on-dark.svg";
-import { THEMES } from "./constants";
+import agentsOneMark from "./assets/agents-one-mark.svg";
 import SplashScreen from "./screens/SplashScreen/SplashScreen";
 import { t as translate } from "../../shared/i18n";
 
@@ -26,8 +24,6 @@ function WindowsCaptionBar({
   startup: boolean;
 }): React.JSX.Element {
   const { resolved } = useTheme();
-  const dark =
-    THEMES.find((theme) => theme.id === resolved)?.appearance === "dark";
   useEffect(() => {
     // ThemeProvider applies the document theme in an effect. Read the CSS
     // tokens once that effect has run, not from a child effect before it.
@@ -51,7 +47,17 @@ function WindowsCaptionBar({
   return (
     <div className={`windows-caption-bar${startup ? " is-startup" : ""}`}>
       {!startup && (
-        <img src={dark ? wordmarkOnDark : wordmark} alt="Agents One" />
+        <span
+          className="windows-caption-title"
+          role="img"
+          aria-label="Agents One"
+        >
+          {"Agents "}
+          <span className="windows-caption-letter">
+            <img src={agentsOneMark} alt="" />
+          </span>
+          ne
+        </span>
       )}
     </div>
   );

@@ -5653,14 +5653,29 @@ ${reason}`,
   const observedThinkingLevel = loading
     ? (taskRun?.actualModel || taskRun?.model)?.effectiveThinkingLevel
     : lastReportedModel?.effectiveThinkingLevel;
-  const actualThinkingLabel = observedThinkingLevel
-    ? thinkingLevelLabel(observedThinkingLevel, t)
-    : t("runtimeChat.thinking.unreported");
-  const reportedThinkingLabel = observedThinkingLevel
-    ? t("runtimeChat.thinking.lastRun", {
-        level: thinkingLevelLabel(observedThinkingLevel, t),
-      })
-    : undefined;
+  // The toolbar is a control first: a selected level must remain visible
+  // even if an adapter has no effective-level telemetry or the last run used another value.
+  const thinkingPreference =
+    toolbarThinkingLevel === "auto" ? "" : toolbarThinkingLevel;
+  const visibleThinkingLevel = thinkingPreference || observedThinkingLevel;
+  const visibleThinkingLabel = visibleThinkingLevel
+    ? thinkingLevelLabel(visibleThinkingLevel, t)
+    : t("runtimeChat.thinking.auto");
+  const thinkingEvidence = observedThinkingLevel
+    ? t(
+        loading
+          ? "runtimeChat.thinking.currentRun"
+          : "runtimeChat.thinking.lastRun",
+        {
+          level: thinkingLevelLabel(observedThinkingLevel, t),
+        },
+      )
+    : t("runtimeChat.thinking.unreportedTitle");
+  const thinkingPreferenceEvidence = t("runtimeChat.thinking.nextRun", {
+    level: thinkingPreference
+      ? thinkingLevelLabel(thinkingPreference, t)
+      : t("runtimeChat.thinking.auto"),
+  });
   const toolbarModelSwitching = !modelPickerOpen && modelSwitching;
   const toolbarThinkingSwitching = !modelPickerOpen && thinkingSwitching;
   const reportedContextWindow =
@@ -6381,9 +6396,7 @@ ${reason}`,
                         aria-label={
                           loading
                             ? t("runtimeChat.thinking.busyLabel", {
-                                level: toolbarThinkingLevel
-                                  ? thinkingLevelLabel(toolbarThinkingLevel, t)
-                                  : t("runtimeChat.thinking.auto"),
+                                level: visibleThinkingLabel,
                               })
                             : thinkingCatalogLoading
                               ? t("runtimeChat.thinking.loading")
@@ -6395,7 +6408,7 @@ ${reason}`,
                                     ),
                                   })
                                 : t("runtimeChat.thinking.level", {
-                                    level: actualThinkingLabel,
+                                    level: visibleThinkingLabel,
                                   })
                         }
                         title={
@@ -6405,9 +6418,8 @@ ${reason}`,
                               ? t("runtimeChat.thinking.loadingTitle")
                               : toolbarThinkingSwitching
                                 ? t("runtimeChat.thinking.switchingTitle")
-                                : t("runtimeChat.thinking.switchTitle", {
-                                    runtime: runtime.name,
-                                  })
+                                : `${thinkingPreferenceEvidence}
+${thinkingEvidence}`
                         }
                       >
                         <Brain size={14} aria-hidden="true" />
@@ -6415,28 +6427,25 @@ ${reason}`,
                           {t("runtimeChat.thinking.title")}
                         </span>
                         <span className="chat-model-name">
-                          {actualThinkingLabel}
+                          {visibleThinkingLabel}
                         </span>
                       </button>
                     ) : automaticThinkingStatus ? (
                       <span
                         className="chat-model-trigger runtime-chat-model-trigger runtime-chat-thinking-readonly"
                         role="status"
-                        aria-label={
-                          reportedThinkingLabel ??
-                          t("runtimeChat.thinking.unreportedLabel")
-                        }
-                        title={
-                          reportedThinkingLabel ??
-                          t("runtimeChat.thinking.unreportedTitle")
-                        }
+                        aria-label={t("runtimeChat.thinking.level", {
+                          level: visibleThinkingLabel,
+                        })}
+                        title={`${thinkingPreferenceEvidence}
+${thinkingEvidence}`}
                       >
                         <Brain size={14} aria-hidden="true" />
                         <span className="runtime-toolbar-label">
                           {t("runtimeChat.thinking.title")}
                         </span>
                         <span className="chat-model-name">
-                          {actualThinkingLabel}
+                          {visibleThinkingLabel}
                         </span>
                       </span>
                     ) : null}
