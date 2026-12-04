@@ -19,6 +19,7 @@ describe("One model provider presets", () => {
       "kimi",
       "minimax",
       "bailian",
+      "opencode-go",
     ]);
     for (const preset of ONE_MODEL_PROVIDER_PRESETS) {
       expect(preset.endpoint).toMatch(/^https:\/\//);
@@ -27,6 +28,16 @@ describe("One model provider presets", () => {
         preset.id === "anthropic" ? "anthropic-messages" : "openai-completions",
       );
     }
+  });
+
+  it("recognizes the Go-specific OpenAI endpoint without claiming an unrelated protocol", () => {
+    const endpoint = "https://opencode.ai/inference/go/openai/v1";
+    expect(getOneModelProviderPresetId(endpoint, "openai-completions")).toBe(
+      "opencode-go",
+    );
+    expect(getOneModelProviderPresetId(endpoint, "anthropic-messages")).toBe(
+      "custom",
+    );
   });
 
   it("recognizes legacy defaults, but leaves other protocols and endpoints custom", () => {

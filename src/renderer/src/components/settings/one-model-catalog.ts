@@ -29,6 +29,7 @@ export const ONE_PROVIDER_MODEL_SUGGESTIONS: Readonly<
     "claude-haiku-5-5",
     "claude-haiku-4-5-20251001",
   ],
+  "opencode-go": ["deepseek-v4.1-flash"],
   custom: [],
 };
 

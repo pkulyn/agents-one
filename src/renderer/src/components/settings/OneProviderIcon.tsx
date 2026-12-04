@@ -7,6 +7,7 @@ import bigmodel from "../../assets/providers/zhipu-color.svg";
 import zai from "../../assets/providers/zai.svg";
 import kimi from "../../assets/providers/moonshot.svg";
 import minimax from "../../assets/providers/minimax-color.svg";
+import opencode from "../../assets/logos/opencode.svg";
 import bailian from "../../assets/providers/alibabacloud-color.svg";
 import { getOneModelProviderPresetId } from "./one-model-provider-presets";
 import type { OneModelApiType } from "../../../../shared/one-model-api";
@@ -21,6 +22,7 @@ const icons: Record<string, string> = {
   kimi,
   minimax,
   bailian,
+  "opencode-go": opencode,
 };
 export default function OneProviderIcon({
   endpoint,
