@@ -95,18 +95,7 @@ export function ThemeProvider({
 
   // Apply data-theme attribute to <html>
   useEffect(() => {
-    const root = document.documentElement;
-    root.setAttribute("data-theme", resolved);
-    if (window.electron?.process.platform !== "win32") return;
-    const tokens = getComputedStyle(root);
-    void window.agentsOneAPI
-      .setTitleBarColors?.(
-        tokens.getPropertyValue("--bg-secondary").trim(),
-        tokens.getPropertyValue("--text-primary").trim(),
-      )
-      .catch(() => {
-        /* The themed drag area remains usable. */
-      });
+    document.documentElement.setAttribute("data-theme", resolved);
   }, [resolved]);
 
   // Apply data-radius attribute to <html> ("none" squares off all corners)

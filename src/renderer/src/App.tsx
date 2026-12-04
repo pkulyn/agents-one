@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
 import { Toaster } from "react-hot-toast";
-import { ThemeProvider } from "./components/ThemeProvider";
+import { ThemeProvider, useTheme } from "./components/ThemeProvider";
 import { FontProvider } from "./components/FontProvider";
 import { ProfileModalProvider } from "./components/profile/ProfileModalProvider";
 import { SettingsModalProvider } from "./components/settings/SettingsModalProvider";
@@ -15,6 +15,32 @@ type Screen = "splash" | "main";
 // checks happen during this window, while the final wordmark gets a readable
 // hold instead of disappearing as soon as its entrance finishes.
 const SPLASH_MIN_MS = 2900;
+
+/** Only the main shell may sync the primary window's native caption. */
+function WindowsCaptionBar(): React.JSX.Element {
+  const { resolved } = useTheme();
+  useEffect(() => {
+    // ThemeProvider applies the document theme in an effect. Read the CSS
+    // tokens once that effect has run, not from a child effect before it.
+    const callback = window.requestAnimationFrame(() => {
+      const tokens = getComputedStyle(document.documentElement);
+      void window.agentsOneAPI
+        .setTitleBarColors?.(
+          tokens.getPropertyValue("--bg-secondary").trim(),
+          tokens.getPropertyValue("--text-primary").trim(),
+        )
+        .catch(() => {
+          /* The themed drag area remains usable. */
+        });
+    });
+    return () => window.cancelAnimationFrame(callback);
+  }, [resolved]);
+  return (
+    <div className="windows-caption-bar" aria-hidden="true">
+      Agents One
+    </div>
+  );
+}
 
 function App(): React.JSX.Element {
   const [screen, setScreen] = useState<Screen>("splash");
@@ -78,11 +104,7 @@ function App(): React.JSX.Element {
             <ErrorBoundary>
               <div className={`app${isMac ? " is-mac" : ""}`}>
                 {isMac && <div className="drag-region" />}
-                {isWindows && (
-                  <div className="windows-caption-bar" aria-hidden="true">
-                    Agents One
-                  </div>
-                )}
+                {isWindows && <WindowsCaptionBar />}
                 <div className="app-content">{renderScreen()}</div>
               </div>
               <Toaster
