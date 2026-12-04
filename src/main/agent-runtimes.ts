@@ -8295,6 +8295,14 @@ export async function startAgentRuntimeTask(
         finishRuntimeRun(record, result.error ? "failed" : "succeeded", {
           output: result.output,
           sessionId: result.sessionId,
+          ...(!result.error &&
+          result.observedModel &&
+          (!record.run.model?.id ||
+            record.run.model.id === result.observedModel.id) &&
+          (!record.run.model?.provider ||
+            record.run.model.provider === result.observedModel.provider)
+            ? { model: { ...record.run.model, ...result.observedModel } }
+            : {}),
           ...(result.error ? { error: result.error } : {}),
           ...(task.worktreeId ? { worktreeId: task.worktreeId } : {}),
           ...(result.worktreePath ? { worktreePath: result.worktreePath } : {}),

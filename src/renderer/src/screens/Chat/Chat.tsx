@@ -12,7 +12,7 @@ import { WebPreviewPanel } from "./WebPreviewPanel";
 import { TaskCollaborationRolePanel } from "../../components/TaskCollaborationRolePanel";
 import { useChatScroll } from "./hooks/useChatScroll";
 import { useChatIPC } from "./hooks/useChatIPC";
-import { useChatActions, parseBackgroundCommand } from "./hooks/useChatActions";
+import { useChatActions } from "./hooks/useChatActions";
 import {
   useModelConfig,
   effectiveOverrideBaseUrl,
@@ -834,9 +834,6 @@ function Chat({
     execSlashViaDashboard: dashboardTransport.enabled
       ? dashboardTransport.execSlash
       : undefined,
-    runBackgroundViaDashboard: dashboardTransport.enabled
-      ? dashboardTransport.runBackground
-      : undefined,
     addAgentMessage,
     enqueueMessage,
     abortDashboard: dashboardTransport.enabled
@@ -847,10 +844,8 @@ function Chat({
   // Stable ref to handleSend so the drain effect doesn't re-trigger on
   // identity changes (regression #5 from PR #315).
   const handleSendRef = useRef(actions.handleSend);
-  const handleBackgroundRef = useRef(actions.handleBackground);
   useEffect(() => {
     handleSendRef.current = actions.handleSend;
-    handleBackgroundRef.current = actions.handleBackground;
   });
 
   // Drain queued messages one at a time when the agent finishes.
@@ -888,15 +883,6 @@ function Chat({
         }
         outgoingAttachments = [...attachments, projectContextAttachment];
         sharedProjectContextRef.current = projectContextKey;
-      }
-      // Side questions (`/btw`) run on a concurrent background agent, so they
-      // must never queue — fire them immediately even while the main turn is in
-      // flight. This is the whole point of "ask without affecting context".
-      const bgQuestion = parseBackgroundCommand(text);
-      if (bgQuestion !== null) {
-        if (bgQuestion)
-          void handleBackgroundRef.current(bgQuestion, outgoingAttachments);
-        return;
       }
       // The central slash router owns queueing policy. Dispatch every slash
       // command immediately so Desktop commands can run, Agent commands can use
@@ -1251,7 +1237,6 @@ function Chat({
             <ChatInput
               ref={chatInputRef}
               isLoading={isLoading}
-              hasSession={!!hermesSessionId}
               sessionId={hermesSessionId}
               remoteMode={remoteMode}
               profile={profile}
@@ -1259,7 +1244,6 @@ function Chat({
               readiness={readiness}
               slashCommands={slashMenuCommands}
               onSubmit={handleSubmitOrQueue}
-              onQuickAsk={actions.handleQuickAsk}
               onAbort={actions.handleAbort}
               toolbarExtras={
                 <>

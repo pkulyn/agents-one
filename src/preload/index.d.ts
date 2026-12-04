@@ -79,6 +79,7 @@ import type { TrayMenuAction, TrayMenuData } from "../shared/tray-menu";
 import type { TrayCompletionData } from "../shared/tray-completion";
 
 interface ElectronAPI {
+  setTitleBarColors(background: string, symbols: string): Promise<void>;
   process: {
     platform: NodeJS.Platform;
     versions: {

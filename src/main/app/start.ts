@@ -1,5 +1,12 @@
 import { resolveDesktopContentSecurityPolicy } from "../../shared/desktop-csp";
-import { app, BrowserWindow, safeStorage, session, shell } from "electron";
+import {
+  app,
+  BrowserWindow,
+  ipcMain,
+  safeStorage,
+  session,
+  shell,
+} from "electron";
 import { join } from "path";
 import { optimizer, is } from "@electron-toolkit/utils";
 import icon from "../../../resources/icon.png?asset";
@@ -123,6 +130,24 @@ export function startMainProcess(): void {
   // packaged builds so the BrowserWindow rainbow-ring icon is used.
   if (process.platform === "win32") {
     app.setAppUserModelId(APP_USER_MODEL_ID);
+    ipcMain.handle(
+      "set-main-window-title-bar-colors",
+      (event, background: unknown, symbols: unknown) => {
+        if (
+          !mainWindow ||
+          mainWindow.isDestroyed() ||
+          event.sender !== mainWindow.webContents ||
+          event.senderFrame !== mainWindow.webContents.mainFrame ||
+          !isTitleBarColor(background) ||
+          !isTitleBarColor(symbols)
+        )
+          return;
+        mainWindow.setTitleBarOverlay({
+          color: background,
+          symbolColor: symbols,
+        });
+      },
+    );
   }
   logApplicationDiagnostic("app.starting", { version: app.getVersion() });
   process.on("uncaughtException", (err) => {
@@ -397,6 +422,12 @@ function openExternalUrl(rawUrl: unknown): void {
   });
 }
 
+function isTitleBarColor(value: unknown): value is string {
+  return (
+    typeof value === "string" && /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(value)
+  );
+}
+
 function createWindow(): void {
   const rendererHtmlPath = join(__dirname, "../renderer/index.html");
   mainWindow = new BrowserWindow({
@@ -407,7 +438,21 @@ function createWindow(): void {
     minHeight: 600,
     show: false,
     autoHideMenuBar: true,
-    titleBarStyle: process.platform === "darwin" ? "hiddenInset" : undefined,
+    titleBarStyle:
+      process.platform === "darwin"
+        ? "hiddenInset"
+        : process.platform === "win32"
+          ? "hidden"
+          : undefined,
+    ...(process.platform === "win32"
+      ? {
+          titleBarOverlay: {
+            color: "#171717",
+            symbolColor: "#ececec",
+            height: 29,
+          },
+        }
+      : {}),
     ...(process.platform === "darwin"
       ? { trafficLightPosition: { x: 16, y: 16 } }
       : {}),

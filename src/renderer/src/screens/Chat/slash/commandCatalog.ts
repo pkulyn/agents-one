@@ -145,6 +145,8 @@ export interface ReconcileSlashCatalogOptions {
 // backend catalog is untrusted runtime data, so a collision there must never
 // crash the app. createSlashCatalog still throws on a genuine desktop-vs-desktop
 // authoring conflict — that guard is intentionally preserved.
+const RETIRED_HERMES_COMMANDS = new Set(["btw", "bg", "background"]);
+
 export function reconcileSlashCatalog({
   catalog,
   desktopCommands,
@@ -161,6 +163,8 @@ export function reconcileSlashCatalog({
   )
     .filter(
       ([alias, target]) =>
+        !RETIRED_HERMES_COMMANDS.has(alias) &&
+        !RETIRED_HERMES_COMMANDS.has(target) &&
         !desktopNames.has(alias) &&
         !desktopAliases.has(alias) &&
         desktopNames.has(target),
@@ -181,13 +185,17 @@ export function reconcileSlashCatalog({
       // command squat an alias name (e.g. `/commands`, aliased to `/help`) so
       // createSlashCatalog threw `Duplicate slash command alias` on startup.
       (command) =>
-        !desktopNames.has(command.name) && !desktopAliases.has(command.name),
+        !RETIRED_HERMES_COMMANDS.has(normalizeName(command.name)) &&
+        !desktopNames.has(command.name) &&
+        !desktopAliases.has(command.name),
     ),
     ...desktopTargetAliases,
   ];
   const aliases = Object.fromEntries(
     Object.entries(discovered?.aliases ?? {}).filter(
       ([alias, target]) =>
+        !RETIRED_HERMES_COMMANDS.has(alias) &&
+        !RETIRED_HERMES_COMMANDS.has(target) &&
         !desktopNames.has(alias) &&
         !desktopAliases.has(alias) &&
         !desktopNames.has(target),

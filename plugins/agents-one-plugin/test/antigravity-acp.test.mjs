@@ -51,6 +51,9 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line", (line)
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "agy-fixture-session", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "你好" + (thought ? ":" + thought : "") } } } });
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "agy-fixture-session", update: { sessionUpdate: "tool_call", toolCallId: "t1", title: "ls", kind: "read", rawInput: { path: "." } } } });
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "agy-fixture-session", update: { sessionUpdate: "tool_call_update", toolCallId: "t1", title: "ls", status: "completed", kind: "read", content: [{ type: "text", text: "ok" }] } } });
+    if (args.includes("--context-usage")) {
+      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "agy-fixture-session", update: { sessionUpdate: "usage_update", used: 432, size: 10000 } } });
+    }
     respond(m.id, { stopReason: "end_turn", usage: { inputTokens: 11, outputTokens: 7, totalTokens: 18 } });
     return;
   }
@@ -111,6 +114,28 @@ test("Antigravity probe verifies the native CLI", async () => {
   assert.equal(probe.healthy, true);
   assert.equal(probe.manifest.adapterId, "antigravity-acp");
   assert.equal(probe.runtimeVersion, "fixture");
+});
+
+test("Antigravity preserves native ACP capacity independently of billed input", async () => {
+  const { adapter, start, events } = fixture(["--context-usage"]);
+  const started = await start("with context");
+  const final = await waitFor(
+    adapter,
+    started.vendorRunId,
+    (state) => state.status !== "running",
+  );
+  assert.equal(final.status, "succeeded", final.error);
+  assert.deepEqual(final.usage, {
+    inputTokens: 11,
+    outputTokens: 7,
+    totalTokens: 18,
+    contextUsedTokens: 432,
+    contextWindowTokens: 10000,
+  });
+  assert.deepEqual(
+    events.find((event) => event.type === "assistant.completed").data.usage,
+    final.usage,
+  );
 });
 
 test("Antigravity streams reasoning, tools and usage across resumed sessions", async () => {

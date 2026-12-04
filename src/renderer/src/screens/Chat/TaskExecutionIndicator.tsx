@@ -51,7 +51,7 @@ export function TaskExecutionIndicator({
   const [localStart] = useState(Date.now);
   return (
     <div className="chat-task-execution">
-      <span className="chat-dawn-ring" aria-hidden="true" />
+      <span className="chat-task-execution-ring" aria-hidden="true" />
       <span className="chat-task-execution-label" role="status">
         {t("chat.taskExecution.running")}
         <span className="chat-task-execution-sweep" aria-hidden="true">

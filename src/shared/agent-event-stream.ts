@@ -48,6 +48,8 @@ export interface AgentEventStreamModel {
   id?: string;
   provider?: string;
   contextWindowTokens?: number;
+  /** Native level reported for the actual run, never a requested default. */
+  effectiveThinkingLevel?: string;
 }
 
 export interface AgentEventStreamUsage {
@@ -162,6 +164,15 @@ function firstNumber(
   return undefined;
 }
 
+export function normalizeEffectiveThinkingLevel(
+  value: unknown,
+): string | undefined {
+  const level = typeof value === "string" ? value.trim().toLowerCase() : "";
+  return /^(off|minimal|low|medium|high|xhigh|max|ultra)$/.test(level)
+    ? level
+    : undefined;
+}
+
 /** Accepts both Event Stream v1 names and common provider snake_case aliases. */
 export function normalizeAgentEventStreamModel(
   value: unknown,
@@ -188,10 +199,17 @@ export function normalizeAgentEventStreamModel(
     "contextLength",
     "context_length",
   ]);
-  return id || provider || contextWindowTokens !== undefined
+  const effectiveThinkingLevel = normalizeEffectiveThinkingLevel(
+    source.effectiveThinkingLevel ?? source.effective_thinking_level,
+  );
+  return id ||
+    provider ||
+    contextWindowTokens !== undefined ||
+    effectiveThinkingLevel
     ? {
         ...(id ? { id } : {}),
         ...(provider ? { provider } : {}),
+        ...(effectiveThinkingLevel ? { effectiveThinkingLevel } : {}),
         ...(contextWindowTokens !== undefined ? { contextWindowTokens } : {}),
       }
     : undefined;

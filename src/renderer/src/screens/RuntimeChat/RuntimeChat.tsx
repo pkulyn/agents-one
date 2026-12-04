@@ -5557,7 +5557,11 @@ ${reason}`,
 
   useEffect(() => {
     let cancelled = false;
-    if (!runtimeModelProvider || !runtimeModelId) {
+    if (
+      runtime.location === "remote" ||
+      !runtimeModelProvider ||
+      !runtimeModelId
+    ) {
       setResolvedRuntimeContextWindow(null);
       return () => {
         cancelled = true;
@@ -5638,6 +5642,15 @@ ${reason}`,
     modelPickerOpen && modelToolbarSnapshot
       ? modelToolbarSnapshot.thinking
       : selectedRuntimeThinkingLevel;
+  const observedThinkingLevel = lastReportedModel?.effectiveThinkingLevel;
+  const configuredThinkingLabel = toolbarThinkingLevel
+    ? thinkingLevelLabel(toolbarThinkingLevel, t)
+    : t("runtimeChat.thinking.auto");
+  const reportedThinkingLabel = observedThinkingLevel
+    ? t("runtimeChat.thinking.lastRun", {
+        level: thinkingLevelLabel(observedThinkingLevel, t),
+      })
+    : undefined;
   const toolbarModelSwitching = !modelPickerOpen && modelSwitching;
   const toolbarThinkingSwitching = !modelPickerOpen && thinkingSwitching;
   const reportedContextWindow =
@@ -5651,8 +5664,9 @@ ${reason}`,
   const heuristicContextWindow = contextWindowForModel(runtimeModelId);
   const runtimeContextWindow =
     reportedContextWindow ??
-    resolvedContextWindow ??
-    (runtimeModelId &&
+    (runtime.location === "remote" ? undefined : resolvedContextWindow) ??
+    (runtime.location === "local" &&
+    runtimeModelId &&
     (lastReportedUsage?.contextUsedTokens !== undefined ||
       lastReportedUsage?.inputTokens !== undefined)
       ? heuristicContextWindow
@@ -5680,24 +5694,31 @@ ${reason}`,
   const runtimeContextUsed = useCompactedUsage
     ? latestCompaction.tokensAfter
     : (lastReportedUsage?.contextUsedTokens ??
-      // Some CLI adapters report prompt occupancy as the turn's input tokens.
-      // Keep that value clearly marked as an estimate instead of hiding the
-      // gauge entirely for remote conversations.
-      lastReportedUsage?.inputTokens);
+      // Remote turn input may sum multiple calls and is not occupancy.
+      (runtime.location === "remote"
+        ? undefined
+        : lastReportedUsage?.inputTokens));
   const runtimeContextUsedIsEstimated =
     !useCompactedUsage &&
     lastReportedUsage?.contextUsedTokens === undefined &&
     lastReportedUsage?.inputTokens !== undefined;
+  const contextWindowForGauge = useCompactedUsage
+    ? latestCompaction?.contextWindowTokens || runtimeContextWindow
+    : runtimeContextWindow;
   const runtimeContextUsage: ContextUsage | null =
-    typeof runtimeContextWindow === "number" &&
-    runtimeContextWindow > 0 &&
+    typeof contextWindowForGauge === "number" &&
+    Number.isFinite(contextWindowForGauge) &&
+    contextWindowForGauge > 0 &&
     typeof runtimeContextUsed === "number" &&
+    Number.isFinite(runtimeContextUsed) &&
     runtimeContextUsed >= 0
       ? {
           used: runtimeContextUsed,
-          window: useCompactedUsage
-            ? latestCompaction?.contextWindowTokens || runtimeContextWindow
-            : runtimeContextWindow,
+          window: contextWindowForGauge,
+          estimateSource:
+            useCompactedUsage && latestCompaction?.tokensAfterEstimated
+              ? "compaction"
+              : "metadata",
           estimated:
             runtimeContextWindowEstimated ||
             runtimeContextUsedIsEstimated ||
@@ -6137,7 +6158,6 @@ ${reason}`,
                 runningSendLabel={t("runtimeChat.feedback.sendSupplement")}
                 ref={chatInputRef}
                 isLoading={loading}
-                hasSession={Boolean(runtimeSessionIdRef.current)}
                 sessionId={conversationIdRef.current}
                 contextUsage={runtimeContextUsage}
                 onContextUsageClick={
@@ -6154,7 +6174,6 @@ ${reason}`,
                 allowAttachmentsWhileLoading={true}
                 placeholder={t("chat.typeMessage")}
                 onSubmit={(text, attachments) => void send(text, attachments)}
-                onQuickAsk={() => undefined}
                 onAbort={() => void stop()}
                 slashCommands={runtimeSlashCommands}
                 toolbarExtras={
@@ -6391,24 +6410,37 @@ ${reason}`,
                           {t("runtimeChat.thinking.title")}
                         </span>
                         <span className="chat-model-name">
-                          {toolbarThinkingLevel
-                            ? thinkingLevelLabel(toolbarThinkingLevel, t)
-                            : t("runtimeChat.thinking.auto")}
+                          {configuredThinkingLabel}
                         </span>
+                        {reportedThinkingLabel && (
+                          <span
+                            className="chat-model-name"
+                            title={reportedThinkingLabel}
+                          >
+                            {reportedThinkingLabel}
+                          </span>
+                        )}
                       </button>
                     ) : automaticThinkingStatus ? (
                       <span
                         className="chat-model-trigger runtime-chat-model-trigger runtime-chat-thinking-readonly"
                         role="status"
-                        aria-label={t("runtimeChat.thinking.automaticLabel")}
-                        title={t("runtimeChat.thinking.automaticTitle")}
+                        aria-label={
+                          reportedThinkingLabel ??
+                          t("runtimeChat.thinking.unreportedLabel")
+                        }
+                        title={
+                          reportedThinkingLabel ??
+                          t("runtimeChat.thinking.unreportedTitle")
+                        }
                       >
                         <Brain size={14} aria-hidden="true" />
                         <span className="runtime-toolbar-label">
                           {t("runtimeChat.thinking.title")}
                         </span>
                         <span className="chat-model-name">
-                          {t("runtimeChat.thinking.auto")}
+                          {reportedThinkingLabel ??
+                            t("runtimeChat.thinking.unreported")}
                         </span>
                       </span>
                     ) : null}

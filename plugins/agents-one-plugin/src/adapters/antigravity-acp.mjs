@@ -337,6 +337,20 @@ async function execute(run, input, context, options) {
         if (updateModel) run.model = { ...(run.model || {}), ...updateModel };
         const updateUsage = normalizeUsage(update.usage || update);
         if (updateUsage) run.usage = { ...(run.usage || {}), ...updateUsage };
+        // ACP usage_update describes a context snapshot, not billed input.
+        if (
+          update.sessionUpdate === "usage_update" &&
+          Number.isFinite(update.used) &&
+          update.used >= 0 &&
+          Number.isFinite(update.size) &&
+          update.size >= 1
+        ) {
+          run.usage = {
+            ...(run.usage || {}),
+            contextUsedTokens: Math.floor(update.used),
+            contextWindowTokens: Math.floor(update.size),
+          };
+        }
       },
       onNonJsonLine: (line) => {
         // The ACP server prints the one-time OAuth URL on stdout when the
@@ -394,7 +408,8 @@ async function execute(run, input, context, options) {
       ),
     );
     run.model = run.model || model(result.model);
-    run.usage = run.usage || normalizeUsage(result);
+    const finalUsage = normalizeUsage(result);
+    if (finalUsage) run.usage = { ...finalUsage, ...run.usage };
     if (run.cancelRequested) return;
     if (run.output)
       emit(run, context, "assistant.completed", {

@@ -32,11 +32,6 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   },
   // Agent commands (sent to backend)
   {
-    name: "/btw",
-    description: "Ask a side question without affecting context",
-    category: "agent",
-  },
-  {
     name: "/approve",
     description: "Approve a pending action",
     category: "agent",

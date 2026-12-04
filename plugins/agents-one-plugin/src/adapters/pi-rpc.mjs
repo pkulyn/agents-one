@@ -654,6 +654,25 @@ async function executePi(run, input, context, options) {
     const thinkingLevel = input.thinkingLevel || input.input?.thinkingLevel;
     if (thinkingLevel)
       await client.request("set_thinking_level", { level: thinkingLevel });
+    // Do not treat the requested level as effective. Observe native state after
+    // any explicit setting and keep startup compatible with older RPC builds.
+    let effectiveState = state;
+    if (thinkingLevel || requestedModel) {
+      try {
+        effectiveState = await client.request("get_state", {}, 1_500);
+      } catch {
+        effectiveState = undefined;
+      }
+    }
+    const level = effectiveState?.thinkingLevel;
+    if (
+      run.model &&
+      effectiveState?.model?.id === run.model.id &&
+      typeof level === "string" &&
+      /^(off|minimal|low|medium|high|xhigh|max|ultra)$/.test(level)
+    ) {
+      run.model = { ...run.model, effectiveThinkingLevel: level };
+    }
     if (run.cancelled) return;
     run.prompted = true;
     const acknowledgement = await client.request("prompt", {

@@ -39,7 +39,7 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line", async 
       ] });
       break;
     case "get_state":
-      response(request, { sessionId, model: { id: "fixture-model", provider: "fixture" } });
+      response(request, { sessionId, model: { id: "fixture-model", provider: "fixture" }, thinkingLevel: thought || "low" });
       break;
     case "get_available_models":
       response(request, { models: [{ id: "fixture-model", provider: "fixture", name: "Fixture Model", thinkingLevelMap: { off: null, low: "low", high: "high" } }] });
@@ -183,6 +183,7 @@ test("Pi RPC discovers its policy and continues the same workspace session", asy
   assert.equal(first.sessionId, nativeSession);
   assert.equal(first.output, "你好");
   assert.equal(first.model.provider, "fixture");
+  assert.equal(first.model.effectiveThinkingLevel, "low");
   const resumed = await f.start("continue", "analysis", first.sessionId);
   const second = await waitFor(
     f,
@@ -214,6 +215,7 @@ test("Pi applies the selected thinking level from model metadata", async () => {
   );
   assert.equal(completed.status, "succeeded", completed.error);
   assert.equal(completed.output, "你好:high");
+  assert.equal(completed.model.effectiveThinkingLevel, "high");
 });
 
 test("Pi gates prompting on its policy, publishes confirmed writes and cancels an active turn", async () => {

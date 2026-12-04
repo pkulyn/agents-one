@@ -134,6 +134,28 @@ describe("reconcileSlashCatalog", () => {
     expect(catalog.resolve("help")?.source).toBe("desktop");
   });
 
+  it("does not expose or resolve retired background commands or their aliases", () => {
+    const catalog = reconcileSlashCatalog({
+      catalog: {
+        pairs: [
+          ["/background", "old"],
+          ["/status", "agent status"],
+        ],
+        canon: {
+          "/BTW": "/background",
+          "/bg": "/background",
+          "/legacy": "/background",
+          "/background-other": "/status",
+        },
+      },
+      desktopCommands: [help],
+      fallbackAgentCommands: [],
+    });
+    for (const name of ["BTW", "bg", "background", "legacy"])
+      expect(catalog.resolve(name)).toBeUndefined();
+    expect(catalog.resolve("background-other")?.name).toBe("status");
+  });
+
   it("still exposes non-colliding backend commands", () => {
     const catalog = reconcileSlashCatalog({
       catalog: { pairs: [["/status", "Agent status"]], canon: {} },

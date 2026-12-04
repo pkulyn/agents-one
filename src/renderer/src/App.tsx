@@ -22,6 +22,7 @@ function App(): React.JSX.Element {
     undefined,
   );
   const isMac = window.electron?.process?.platform === "darwin";
+  const isWindows = window.electron?.process?.platform === "win32";
 
   const runStartup = useCallback(async () => {
     const startedAt = Date.now();
@@ -77,6 +78,11 @@ function App(): React.JSX.Element {
             <ErrorBoundary>
               <div className={`app${isMac ? " is-mac" : ""}`}>
                 {isMac && <div className="drag-region" />}
+                {isWindows && (
+                  <div className="windows-caption-bar" aria-hidden="true">
+                    Agents One
+                  </div>
+                )}
                 <div className="app-content">{renderScreen()}</div>
               </div>
               <Toaster

@@ -6,8 +6,9 @@ export interface ContextUsage {
   used: number;
   /** Model context window in tokens. */
   window: number;
-  /** Saved post-compaction projection, calibrated by the next provider response. */
+  /** The capacity or occupancy is not a confirmed runtime measurement. */
   estimated?: boolean;
+  estimateSource?: "compaction" | "metadata";
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
 }
@@ -39,6 +40,7 @@ export const ContextGauge = memo(function ContextGauge({
   used,
   window: ctxWindow,
   estimated,
+  estimateSource,
   cacheReadTokens,
   cacheWriteTokens,
   onClick,
@@ -126,7 +128,15 @@ export const ContextGauge = memo(function ContextGauge({
             total: fmtTokens(ctxWindow),
           })}
         </div>
-        {estimated && <div>{t("chat.contextGauge.estimated")}</div>}
+        {estimated && (
+          <div>
+            {t(
+              estimateSource === "metadata"
+                ? "chat.contextGauge.estimatedMetadata"
+                : "chat.contextGauge.estimated",
+            )}
+          </div>
+        )}
         {hasCache && (
           <div>
             {t("chat.contextCache", {

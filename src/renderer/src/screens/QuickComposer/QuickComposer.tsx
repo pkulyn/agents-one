@@ -503,7 +503,6 @@ export default function QuickComposer(): React.JSX.Element {
       <ChatInput
         ref={inputRef}
         isLoading={isSending}
-        hasSession={false}
         attachmentsEnabled
         allowAttachmentsWhileLoading={false}
         placeholder={t("chat.quickComposer.placeholder", {
@@ -515,7 +514,6 @@ export default function QuickComposer(): React.JSX.Element {
         showAttachmentButton={false}
         showVoiceInput
         onSubmit={handleSubmit}
-        onQuickAsk={handleSubmit}
         onAbort={handleAbort}
       />
       {error && (

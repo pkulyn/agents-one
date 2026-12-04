@@ -66,7 +66,6 @@ function formatVoiceDuration(totalSeconds: number): string {
 
 interface ChatInputProps {
   isLoading: boolean;
-  hasSession: boolean;
   /** Runtime adapters can opt out until their transport supports file inputs. */
   attachmentsEnabled?: boolean;
   /** Some transports queue a message while the current run is finishing. */
@@ -97,7 +96,6 @@ interface ChatInputProps {
   showVoiceInput?: boolean;
   slashCommands?: SlashCommand[];
   onSubmit: (text: string, attachments: Attachment[]) => void;
-  onQuickAsk: (text: string, attachments: Attachment[]) => void;
   onAbort: () => void;
 }
 
@@ -105,7 +103,6 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
   function ChatInput(
     {
       isLoading,
-      hasSession,
       attachmentsEnabled = true,
       allowAttachmentsWhileLoading = false,
       placeholder,
@@ -122,7 +119,6 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       showVoiceInput = true,
       slashCommands = SLASH_COMMANDS,
       onSubmit,
-      onQuickAsk,
       onAbort,
     },
     ref,
@@ -495,14 +491,6 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       const sendAttachments = attachments;
       clearAfterSend(text);
       onSubmit(text, sendAttachments);
-    }
-
-    function handleQuickAsk(): void {
-      const text = input.trim();
-      if (!text) return;
-      const sendAttachments = attachments;
-      clearAfterSend(text);
-      onQuickAsk(text, sendAttachments);
     }
 
     function handleSlashSelect(cmd: SlashCommand): void {
@@ -959,25 +947,14 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
                 <Stop size={14} />
               </button>
             ) : (
-              <>
-                {input.trim() && hasSession && (
-                  <button
-                    className="chat-btw-btn"
-                    onClick={handleQuickAsk}
-                    title={t("chat.quickAskTitle")}
-                  >
-                    💭
-                  </button>
-                )}
-                <button
-                  className="chat-send-btn"
-                  onClick={handleSend}
-                  disabled={!canSend}
-                  title={t("chat.send")}
-                >
-                  <ArrowUp size={20} />
-                </button>
-              </>
+              <button
+                className="chat-send-btn"
+                onClick={handleSend}
+                disabled={!canSend}
+                title={t("chat.send")}
+              >
+                <ArrowUp size={20} />
+              </button>
             )}
           </div>
         </div>
