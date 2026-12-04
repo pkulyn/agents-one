@@ -5637,6 +5637,7 @@ describe("agent runtime registry", () => {
         runtimeId: "codex-completion-notice",
         runtimeName: "代码助手",
         runtimeKind: "codex",
+        runtimeLocation: "local",
         runtimeAvatar: avatar,
         title: "整理 本周项目进展",
         profile: "work",
