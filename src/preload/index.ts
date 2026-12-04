@@ -118,8 +118,6 @@ interface DashboardStatus {
 }
 
 const electronAPI = {
-  setTitleBarColors: (background: string, symbols: string): Promise<void> =>
-    ipcRenderer.invoke("set-main-window-title-bar-colors", background, symbols),
   process: {
     platform: process.platform,
     versions: {
@@ -131,6 +129,8 @@ const electronAPI = {
 };
 
 const agentsOneAPI = {
+  setTitleBarColors: (background: string, symbols: string): Promise<void> =>
+    ipcRenderer.invoke("set-main-window-title-bar-colors", background, symbols),
   manageMobileWriteRecovery: (
     profile: string | undefined,
     command: MobileWriteRecoveryCommand,

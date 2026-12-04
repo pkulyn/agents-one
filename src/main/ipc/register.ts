@@ -615,6 +615,12 @@ function resolveLibraryModelEntry(
   return matches.find((m) => norm(m.baseUrl) === target) ?? matches[0];
 }
 
+function isTitleBarColor(value: unknown): value is string {
+  return (
+    typeof value === "string" && /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(value)
+  );
+}
+
 let unsubscribeConversationChanges: (() => void) | undefined;
 export function registerIpcHandlers(context: IpcContext): void {
   const ipcMain = createScopedIpcMain(rawIpcMain, context.getMainWindow);
@@ -624,6 +630,23 @@ export function registerIpcHandlers(context: IpcContext): void {
     if (window && !window.isDestroyed() && !window.webContents.isDestroyed())
       window.webContents.send("runtime-conversation-changed", change);
   });
+  ipcMain.handle(
+    "set-main-window-title-bar-colors",
+    (event, background: unknown, symbols: unknown) => {
+      const target = context.getMainWindow();
+      if (
+        process.platform !== "win32" ||
+        !target ||
+        target.isDestroyed() ||
+        event.sender !== target.webContents ||
+        event.senderFrame !== target.webContents.mainFrame ||
+        !isTitleBarColor(background) ||
+        !isTitleBarColor(symbols)
+      )
+        return;
+      target.setTitleBarOverlay({ color: background, symbolColor: symbols });
+    },
+  );
   ipcMain.handle("mobile-connection-manage", (event, profile, command) => {
     if (
       event.sender !== context.getMainWindow()?.webContents ||

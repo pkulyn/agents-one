@@ -99,7 +99,7 @@ export function ThemeProvider({
     root.setAttribute("data-theme", resolved);
     if (window.electron?.process.platform !== "win32") return;
     const tokens = getComputedStyle(root);
-    void window.electron
+    void window.agentsOneAPI
       .setTitleBarColors?.(
         tokens.getPropertyValue("--bg-secondary").trim(),
         tokens.getPropertyValue("--text-primary").trim(),
