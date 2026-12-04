@@ -912,7 +912,7 @@ describe("RuntimeChat inputs and persistence", () => {
     ).toBeInTheDocument();
     expect(
       screen.getByRole("status", {
-        name: "Thinking level: not reported",
+        name: "Reasoning level: Auto",
       }),
     ).toBeInTheDocument();
     expect(
@@ -1161,9 +1161,28 @@ describe("RuntimeChat inputs and persistence", () => {
       return { type: "handled", statePatch: { thinkingLevel: request.args } };
     });
     const view = render(
-      <RuntimeChat runId="thinking-persist" runtime={one} profile="default" />,
+      <RuntimeChat
+        runId="thinking-persist"
+        runtime={one}
+        profile="default"
+        initialMessages={[
+          {
+            id: "one-previous-effort",
+            content: "Done",
+            role: "agent",
+            createdAt: Date.now(),
+            execution: {
+              runId: "older-one",
+              events: [],
+              actualModel: { id: "first", effectiveThinkingLevel: "xhigh" },
+            },
+          },
+        ]}
+      />,
     );
-    await screen.findByRole("button", { name: "思考等级：未上报" });
+    expect(
+      await screen.findByRole("button", { name: "思考等级：中" }),
+    ).toHaveAttribute("title", expect.stringContaining("上轮：极高"));
     fireEvent.click(
       await screen.findByRole("button", { name: /模型：.*first/ }),
     );
@@ -1173,7 +1192,7 @@ describe("RuntimeChat inputs and persistence", () => {
       expect(screen.getByRole("dialog")).toHaveAttribute("aria-busy", "false"),
     );
     expect(
-      screen.getByRole("button", { name: "思考等级：未上报" }),
+      screen.getByRole("button", { name: "思考等级：中" }),
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "高" })).toHaveAttribute(
       "aria-pressed",
@@ -1187,7 +1206,7 @@ describe("RuntimeChat inputs and persistence", () => {
     );
     fireEvent.keyDown(document, { key: "Escape" });
     expect(
-      screen.getByRole("button", { name: "思考等级：未上报" }),
+      screen.getByRole("button", { name: "思考等级：高" }),
     ).toBeInTheDocument();
     view.unmount();
     render(
@@ -1198,7 +1217,7 @@ describe("RuntimeChat inputs and persistence", () => {
       />,
     );
     expect(
-      await screen.findByRole("button", { name: "思考等级：未上报" }),
+      await screen.findByRole("button", { name: "思考等级：高" }),
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "发送测试输入" }));
     await waitFor(() =>
@@ -2112,12 +2131,12 @@ describe("RuntimeChat inputs and persistence", () => {
     );
 
     const indicator = await screen.findByRole("status", {
-      name: "思考等级：本轮未上报",
+      name: "思考等级：自动",
     });
-    expect(indicator).toHaveTextContent("思考未上报");
+    expect(indicator).toHaveTextContent("思考自动");
     expect(indicator).toHaveAttribute(
       "title",
-      "当前运行时未上报实际思考等级。",
+      expect.stringContaining("当前运行时未上报实际思考等级。"),
     );
   });
 
@@ -2142,7 +2161,8 @@ describe("RuntimeChat inputs and persistence", () => {
         ]}
       />,
     );
-    const level = screen.getByRole("status", { name: "上轮：高" });
+    const level = screen.getByRole("status", { name: "思考等级：高" });
+    expect(level).toHaveAttribute("title", expect.stringContaining("上轮：高"));
     expect(level).toHaveTextContent("思考高");
     expect(level).not.toHaveTextContent(/自动|上轮/);
   });

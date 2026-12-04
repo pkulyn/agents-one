@@ -548,9 +548,26 @@ body {
 .windows-caption-bar.is-startup {
   background: #041426;
 }
-.windows-caption-bar img {
-  height: 19px;
-  width: auto;
+.windows-caption-title {
+  font-size: 12px;
+  font-weight: 400;
+}
+.windows-caption-letter {
+  display: inline-block;
+  position: relative;
+  width: 0.72em;
+  height: 0.72em;
+  vertical-align: -0.01em;
+}
+.windows-caption-letter img {
+  position: absolute;
+  width: 1.14em;
+  height: 1.14em;
+  max-width: none;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
 }
 .app.is-windows .splash-screen {
   top: 29px;
@@ -21859,6 +21876,11 @@ body.tray-completion-document {
 
 .tray-completion-avatar [role="img"] {
   display: inline-flex;
+}
+.tray-completion-avatar
+  .agent-default-avatar:not(.agent-default-avatar--contain) {
+  border-radius: 50%;
+  object-fit: cover;
 }
 .tray-completion-avatar .agent-avatar-mask {
   color: #343b55;
