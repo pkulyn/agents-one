@@ -545,9 +545,16 @@ body {
   user-select: none;
   -webkit-app-region: drag;
 }
-.windows-caption-bar.is-startup { background: #041426; }
-.windows-caption-bar img { height: 19px; width: auto; }
-.app.is-windows .splash-screen { top: 29px; }
+.windows-caption-bar.is-startup {
+  background: #041426;
+}
+.windows-caption-bar img {
+  height: 19px;
+  width: auto;
+}
+.app.is-windows .splash-screen {
+  top: 29px;
+}
 .app.is-windows .splash-hand-stage {
   width: min(100vw, calc((100vh - 29px) * var(--splash-scene-ratio)));
 }
@@ -4582,8 +4589,12 @@ body {
 
 /* Runtime task panes are kept mounted and hidden with display:none. Showing
    one again must not restart an entrance animation for its whole transcript. */
-.runtime-chat .chat-messages { scrollbar-gutter: stable; }
-.runtime-chat .chat-messages--follow-latest { overflow-anchor: none; }
+.runtime-chat .chat-messages {
+  scrollbar-gutter: stable;
+}
+.runtime-chat .chat-messages--follow-latest {
+  overflow-anchor: none;
+}
 .runtime-chat .chat-messages .chat-message {
   animation: none;
 }
@@ -21280,7 +21291,9 @@ body.tray-composer-document {
 .tray-composer-agent-avatar > .agent-default-avatar {
   border-radius: 50%;
 }
-.tray-composer-agent-avatar > .agent-default-avatar--contain { object-fit: contain; }
+.tray-composer-agent-avatar > .agent-default-avatar--contain {
+  object-fit: contain;
+}
 
 .tray-composer-agent-online {
   position: absolute;
@@ -21844,8 +21857,12 @@ body.tray-completion-document {
   background: var(--tray-completion-soft);
 }
 
-.tray-completion-avatar [role="img"] { display: inline-flex; }
-.tray-completion-avatar .agent-avatar-mask { color: #343b55; }
+.tray-completion-avatar [role="img"] {
+  display: inline-flex;
+}
+.tray-completion-avatar .agent-avatar-mask {
+  color: #343b55;
+}
 
 .tray-completion-status {
   position: absolute;
