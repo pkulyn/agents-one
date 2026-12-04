@@ -285,6 +285,7 @@ export default {
     notNow: "暂不",
   },
   taskExecution: {
+    underTenth: "<0.1秒",
     running: "任务执行中",
     seconds: "{{seconds}}秒",
     minutes: "{{minutes}}分{{seconds}}秒",

@@ -94,7 +94,9 @@ export const ReasoningRow = memo(function ReasoningRow({
             <span className="chat-reasoning-group-title">
               {active ? t("chat.thinking") : t("chat.thought")}
             </span>
-            {msg.timing ? <ChatElapsedTime {...msg.timing} /> : null}
+            {msg.timing ? (
+              <ChatElapsedTime {...msg.timing} precision="tenth" />
+            ) : null}
             <ChevronRight
               size={14}
               className={`chat-reasoning-group-chevron${

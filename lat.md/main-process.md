@@ -168,7 +168,7 @@ Claude Code follows the same isolated-task boundary as Codex while keeping proce
 
 Menu, updater, and context-menu behavior live in focused modules.
 
-Windows uses Electron’s window controls overlay and a themed renderer drag strip. Only the main top-level frame may supply validated RGB theme tokens for its own caption buttons; other platforms and the OS theme preference remain untouched.
+Windows uses Electron’s window controls overlay and a themed renderer drag strip. The startup scene reserves the strip rather than drawing underneath it. The main strip and tray completion use the branded wordmark; both auxiliary agent surfaces reuse the chat provider avatar. Only the main top-level frame may supply validated RGB theme tokens for its own caption buttons; other platforms and the OS theme preference remain untouched.
 
 [[src/main/app/menu.ts#buildMenu]] owns the application menu, [[src/main/app/updater.ts#setupUpdater]] owns update IPC and electron-updater events, and [[src/main/app/context-menu.ts#showChatContextMenu]] owns the chat right-click menu.
 

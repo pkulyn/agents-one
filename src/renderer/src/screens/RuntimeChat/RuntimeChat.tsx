@@ -2070,6 +2070,14 @@ export default function RuntimeChat({
       const container = scrollRef.current;
       updateFollowingLatest(true);
       if (!container) return;
+      if (
+        behavior === "auto" &&
+        !explicitLatestJump.current &&
+        Math.abs(
+          container.scrollHeight - container.clientHeight - container.scrollTop,
+        ) < 1
+      )
+        return;
       explicitLatestJump.current =
         behavior === "smooth" &&
         container.scrollHeight - container.scrollTop - container.clientHeight >
@@ -2097,7 +2105,7 @@ export default function RuntimeChat({
     [updateFollowingLatest],
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!active || !followingLatestRef.current || explicitLatestJump.current)
       return;
     scrollToLatest();
@@ -5642,10 +5650,12 @@ ${reason}`,
     modelPickerOpen && modelToolbarSnapshot
       ? modelToolbarSnapshot.thinking
       : selectedRuntimeThinkingLevel;
-  const observedThinkingLevel = lastReportedModel?.effectiveThinkingLevel;
-  const configuredThinkingLabel = toolbarThinkingLevel
-    ? thinkingLevelLabel(toolbarThinkingLevel, t)
-    : t("runtimeChat.thinking.auto");
+  const observedThinkingLevel = loading
+    ? (taskRun?.actualModel || taskRun?.model)?.effectiveThinkingLevel
+    : lastReportedModel?.effectiveThinkingLevel;
+  const actualThinkingLabel = observedThinkingLevel
+    ? thinkingLevelLabel(observedThinkingLevel, t)
+    : t("runtimeChat.thinking.unreported");
   const reportedThinkingLabel = observedThinkingLevel
     ? t("runtimeChat.thinking.lastRun", {
         level: thinkingLevelLabel(observedThinkingLevel, t),
@@ -6385,12 +6395,7 @@ ${reason}`,
                                     ),
                                   })
                                 : t("runtimeChat.thinking.level", {
-                                    level: toolbarThinkingLevel
-                                      ? thinkingLevelLabel(
-                                          toolbarThinkingLevel,
-                                          t,
-                                        )
-                                      : t("runtimeChat.thinking.auto"),
+                                    level: actualThinkingLabel,
                                   })
                         }
                         title={
@@ -6410,16 +6415,8 @@ ${reason}`,
                           {t("runtimeChat.thinking.title")}
                         </span>
                         <span className="chat-model-name">
-                          {configuredThinkingLabel}
+                          {actualThinkingLabel}
                         </span>
-                        {reportedThinkingLabel && (
-                          <span
-                            className="chat-model-name"
-                            title={reportedThinkingLabel}
-                          >
-                            {reportedThinkingLabel}
-                          </span>
-                        )}
                       </button>
                     ) : automaticThinkingStatus ? (
                       <span
@@ -6439,8 +6436,7 @@ ${reason}`,
                           {t("runtimeChat.thinking.title")}
                         </span>
                         <span className="chat-model-name">
-                          {reportedThinkingLabel ??
-                            t("runtimeChat.thinking.unreported")}
+                          {actualThinkingLabel}
                         </span>
                       </span>
                     ) : null}
@@ -6523,7 +6519,7 @@ ${reason}`,
       >
         <div className="chat-body">
           <div
-            className="chat-messages"
+            className={`chat-messages${followingLatest ? " chat-messages--follow-latest" : ""}`}
             ref={scrollRef}
             onScroll={handleMessageScroll}
             onWheelCapture={() => {

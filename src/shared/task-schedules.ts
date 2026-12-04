@@ -111,6 +111,7 @@ export interface TaskScheduleRunStartedEvent {
   runtimeId: string;
   runtimeName: string;
   runtimeKind: AgentRuntimeKind;
+  runtimeLocation?: "local" | "remote";
   runtimeAvatar?: string | null;
   triggeredAt: number;
   conversationId?: string;

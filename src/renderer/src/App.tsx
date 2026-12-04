@@ -6,6 +6,9 @@ import { ProfileModalProvider } from "./components/profile/ProfileModalProvider"
 import { SettingsModalProvider } from "./components/settings/SettingsModalProvider";
 import ErrorBoundary from "./components/ErrorBoundary";
 import Layout from "./screens/Layout/Layout";
+import wordmark from "./assets/agents-one-wordmark.svg";
+import wordmarkOnDark from "./assets/agents-one-wordmark-on-dark.svg";
+import { THEMES } from "./constants";
 import SplashScreen from "./screens/SplashScreen/SplashScreen";
 import { t as translate } from "../../shared/i18n";
 
@@ -17,8 +20,14 @@ type Screen = "splash" | "main";
 const SPLASH_MIN_MS = 2900;
 
 /** Only the main shell may sync the primary window's native caption. */
-function WindowsCaptionBar(): React.JSX.Element {
+function WindowsCaptionBar({
+  startup,
+}: {
+  startup: boolean;
+}): React.JSX.Element {
   const { resolved } = useTheme();
+  const dark =
+    THEMES.find((theme) => theme.id === resolved)?.appearance === "dark";
   useEffect(() => {
     // ThemeProvider applies the document theme in an effect. Read the CSS
     // tokens once that effect has run, not from a child effect before it.
@@ -26,18 +35,24 @@ function WindowsCaptionBar(): React.JSX.Element {
       const tokens = getComputedStyle(document.documentElement);
       void window.agentsOneAPI
         .setTitleBarColors?.(
-          tokens.getPropertyValue("--bg-secondary").trim(),
-          tokens.getPropertyValue("--text-primary").trim(),
+          startup
+            ? "#041426"
+            : tokens.getPropertyValue("--bg-secondary").trim(),
+          startup
+            ? "#ececec"
+            : tokens.getPropertyValue("--text-primary").trim(),
         )
         .catch(() => {
           /* The themed drag area remains usable. */
         });
     });
     return () => window.cancelAnimationFrame(callback);
-  }, [resolved]);
+  }, [resolved, startup]);
   return (
-    <div className="windows-caption-bar" aria-hidden="true">
-      Agents One
+    <div className={`windows-caption-bar${startup ? " is-startup" : ""}`}>
+      {!startup && (
+        <img src={dark ? wordmarkOnDark : wordmark} alt="Agents One" />
+      )}
     </div>
   );
 }
@@ -102,9 +117,13 @@ function App(): React.JSX.Element {
         <ProfileModalProvider>
           <SettingsModalProvider>
             <ErrorBoundary>
-              <div className={`app${isMac ? " is-mac" : ""}`}>
+              <div
+                className={`app${isMac ? " is-mac" : isWindows ? " is-windows" : ""}`}
+              >
                 {isMac && <div className="drag-region" />}
-                {isWindows && <WindowsCaptionBar />}
+                {isWindows && (
+                  <WindowsCaptionBar startup={screen === "splash"} />
+                )}
                 <div className="app-content">{renderScreen()}</div>
               </div>
               <Toaster

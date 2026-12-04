@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Bot, Check, Clock3, Play, Square, X } from "lucide-react";
-import agentsOneMark from "../../assets/agents-one-mark.svg";
+import { Check, Clock3, Play, Square, X } from "lucide-react";
+import wordmark from "../../assets/agents-one-wordmark.svg";
+import { AgentAvatar } from "../../components/common/AgentAvatar";
 import type {
   TrayCompletionData,
   TrayCompletionStatus,
@@ -137,23 +138,28 @@ export default function TrayCompletionToast(): React.JSX.Element | null {
       >
         <span className="tray-completion-brand-row">
           <span className="tray-completion-brand">
-            <img src={agentsOneMark} alt="Agents One" />
-            <strong>Agents One</strong>
+            <img src={wordmark} alt="Agents One" />
           </span>
           <span>{t("tray.completion.justNow")}</span>
         </span>
         <span className="tray-completion-content">
           <span className="tray-completion-avatar">
-            {data.runtimeAvatar ? (
-              <img
-                src={data.runtimeAvatar}
-                alt={t("tray.completion.agentAvatar", {
+            <span
+              role="img"
+              aria-label={t("tray.completion.agentAvatar", {
+                name: data.runtimeName,
+              })}
+            >
+              <AgentAvatar
+                runtime={{
                   name: data.runtimeName,
-                })}
+                  kind: data.runtimeKind,
+                  location: data.runtimeLocation,
+                  avatar: data.runtimeAvatar,
+                }}
+                size={32}
               />
-            ) : (
-              <Bot size={24} aria-hidden="true" />
-            )}
+            </span>
             <span className="tray-completion-status" aria-hidden="true">
               <StatusGlyph status={data.status} />
             </span>

@@ -3,11 +3,21 @@ import { useI18n } from "../../components/useI18n";
 
 type Translate = (key: string, options?: Record<string, unknown>) => string;
 
-export function formatTaskElapsed(milliseconds: number, t: Translate): string {
-  const seconds = Math.max(0, Math.floor(milliseconds / 1000));
+export function formatTaskElapsed(
+  milliseconds: number,
+  t: Translate,
+  precision: "second" | "tenth" = "second",
+): string {
+  const duration = Math.max(0, milliseconds);
+  if (precision === "tenth" && duration < 100)
+    return t("chat.taskExecution.underTenth");
+  const seconds = Math.floor(duration / 1000);
   const hours = Math.floor(seconds / 3600);
   const minutes = Math.floor(seconds / 60) % 60;
-  const remainder = seconds % 60;
+  const remainder =
+    precision === "tenth"
+      ? ((Math.floor(duration / 100) % 600) / 10).toFixed(1)
+      : seconds % 60;
   if (hours)
     return t("chat.taskExecution.hours", {
       hours,
@@ -22,9 +32,11 @@ export function formatTaskElapsed(milliseconds: number, t: Translate): string {
 export function ChatElapsedTime({
   startedAt,
   endedAt,
+  precision = "second",
 }: {
   startedAt: number;
   endedAt?: number;
+  precision?: "second" | "tenth";
 }): React.JSX.Element {
   const { t } = useI18n();
   const [now, setNow] = useState(Date.now);
@@ -32,12 +44,15 @@ export function ChatElapsedTime({
   useEffect(() => {
     if (!isRunning) return;
     setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    const timer = window.setInterval(
+      () => setNow(Date.now()),
+      precision === "tenth" ? 100 : 1000,
+    );
     return () => window.clearInterval(timer);
-  }, [isRunning]);
+  }, [isRunning, precision]);
   return (
     <span className="chat-elapsed-time" role="timer" aria-live="off">
-      {formatTaskElapsed((endedAt ?? now) - startedAt, t)}
+      {formatTaskElapsed((endedAt ?? now) - startedAt, t, precision)}
     </span>
   );
 }

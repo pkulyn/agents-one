@@ -2,7 +2,8 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TrayCompletionData } from "../../../../shared/tray-completion";
 import { t as translate } from "../../../../shared/i18n";
-import agentsOneMark from "../../assets/agents-one-mark.svg";
+import claudeMark from "../../assets/logos/claude-color.svg";
+import wordmark from "../../assets/agents-one-wordmark.svg";
 
 const i18nTestState = vi.hoisted(() => ({
   locale: "zh-CN" as "en" | "zh-CN",
@@ -63,7 +64,7 @@ describe("TrayCompletionToast", () => {
     expect(screen.getByText("Just now")).toBeVisible();
     expect(
       screen.getByRole("img", { name: "Hermes agent avatar" }),
-    ).toHaveAttribute("src", notification.runtimeAvatar);
+    ).toContainHTML(`src="${notification.runtimeAvatar}"`);
   });
 
   afterEach(() => {
@@ -82,16 +83,32 @@ describe("TrayCompletionToast", () => {
   it("renders the Agents One header and the completing agent avatar", async () => {
     await renderToast();
 
-    expect(screen.getByText("Agents One")).toBeInTheDocument();
     expect(screen.getByRole("img", { name: "Agents One" })).toHaveAttribute(
       "src",
-      agentsOneMark,
+      wordmark,
     );
     expect(screen.getByText("Hermes")).toBeInTheDocument();
     expect(screen.getByText(/整理本周项目进展/)).toBeInTheDocument();
     expect(
       screen.getByRole("img", { name: "Hermes 智能体图标" }),
-    ).toHaveAttribute("src", notification.runtimeAvatar);
+    ).toContainHTML(`src="${notification.runtimeAvatar}"`);
+  });
+
+  it("uses the native provider mark when a remote runtime did not set a custom picture", async () => {
+    installApi({
+      ...notification,
+      runtimeName: "Claude",
+      runtimeKind: "claude-code",
+      runtimeLocation: "remote",
+      runtimeAvatar: undefined,
+    });
+    await renderToast();
+    expect(
+      screen
+        .getByRole("img", { name: "Claude 智能体图标" })
+        .querySelector("img")
+        ?.getAttribute("src"),
+    ).toBe(claudeMark);
   });
 
   it.each([

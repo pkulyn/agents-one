@@ -313,10 +313,10 @@ export function ConversationFiles({
     <FileScope.Provider value={true}>
       <Files.Provider value={ready ? entries : []}>
         {children}
-        {ready && entries.some((e) => e.info || e.ref.artifactId) && (
+        {ready && entries.some((e) => e.ref.artifactId) && (
           <div className="chat-document-list">
             {entries
-              .filter((e) => e.info || e.ref.artifactId)
+              .filter((e) => e.ref.artifactId)
               .map((entry, index) => (
                 <FileCard
                   key={entry.ref.artifactId || entry.ref.path || index}
