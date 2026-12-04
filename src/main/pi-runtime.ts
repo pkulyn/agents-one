@@ -1,3 +1,7 @@
+import {
+  normalizeEffectiveThinkingLevel,
+  type AgentEventStreamModel,
+} from "../shared/agent-event-stream";
 import { createPiLiveInput } from "./pi-live-input";
 import { collaborationWorkingDirectory } from "./collaboration-working-directory";
 import type { RuntimePermissionBridge } from "./runtime-tool-permissions";
@@ -67,6 +71,7 @@ export interface PiRuntimeProbeResult {
 
 export interface PiProcessResult {
   output: string;
+  observedModel?: AgentEventStreamModel;
   error?: string;
   worktreePath?: string;
   diffSummary?: string;
@@ -1422,6 +1427,8 @@ export async function startPiProcess(
   };
   child.once("close", () => clearTimeout(settleDrain));
   let nativeInputError: string | undefined;
+  let observedModel: AgentEventStreamModel | undefined;
+  const stateRequestId = liveInput ? randomUUID() : undefined;
   let output = "";
   const recordOutput = (chunk: string): void => {
     if (!chunk) return;
@@ -1439,6 +1446,34 @@ export async function startPiProcess(
       if (liveInput) {
         try {
           const frame = JSON.parse(line);
+          if (
+            stateRequestId &&
+            frame.type === "response" &&
+            frame.id === stateRequestId
+          ) {
+            if (
+              frame.success === true &&
+              record(frame.data) &&
+              record(frame.data.model)
+            ) {
+              const { model, thinkingLevel } = frame.data;
+              const effectiveThinkingLevel =
+                normalizeEffectiveThinkingLevel(thinkingLevel);
+              if (typeof model.id === "string" && effectiveThinkingLevel) {
+                observedModel = {
+                  id: model.id,
+                  ...(typeof model.provider === "string"
+                    ? { provider: model.provider }
+                    : {}),
+                  effectiveThinkingLevel,
+                };
+              }
+            }
+            // Do not forward or persist the rest of Pi's state payload.
+            pending = pending.slice(newline + 1);
+            newline = pending.indexOf(String.fromCharCode(10));
+            continue;
+          }
           liveInput.accept(frame);
           if (frame.type === "agent_settled") finishRpcInput();
         } catch {
@@ -1516,6 +1551,7 @@ export async function startPiProcess(
       const structuredError =
         nativeInputError || (code === 0 ? piOutputError(output) : undefined);
       resolveResult({
+        ...(observedModel ? { observedModel } : {}),
         output: restoredFiles.length
           ? `${output}\n[Agents One] 已阻止移动或删除 ${restoredFiles.length} 个原有文件。`
           : output,
@@ -1553,6 +1589,14 @@ export async function startPiProcess(
               ? "image/gif"
               : "image/jpeg",
       }));
+    // Optional observation from this very process. It does not gate prompt
+    // dispatch, consume an acknowledgement deadline, or change native state.
+    if (stateRequestId && child.stdin?.writable) {
+      child.stdin.write(
+        `${JSON.stringify({ id: stateRequestId, type: "get_state" })}\n`,
+        () => {},
+      );
+    }
     void liveInput.send("prompt", runtimePrompt, images).catch((error) => {
       nativeInputError = redact(String(error.message));
       child.stdin?.end();

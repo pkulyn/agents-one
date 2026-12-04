@@ -12,11 +12,14 @@ it("counts from the actual start time and does not wrap at one hour", () => {
   vi.useFakeTimers();
   try {
     vi.setSystemTime(3_600_000);
-    const { unmount } = render(
+    const { container, unmount } = render(
       <I18nProvider>
         <TaskExecutionIndicator startedAt={1000} />
       </I18nProvider>,
     );
+    expect(
+      container.querySelector(".chat-task-execution-ring"),
+    ).toHaveAttribute("aria-hidden", "true");
     expect(screen.getByRole("timer").textContent).toMatch(
       /(?:59分59秒|59m 59s)/,
     );

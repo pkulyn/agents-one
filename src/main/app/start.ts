@@ -407,7 +407,21 @@ function createWindow(): void {
     minHeight: 600,
     show: false,
     autoHideMenuBar: true,
-    titleBarStyle: process.platform === "darwin" ? "hiddenInset" : undefined,
+    titleBarStyle:
+      process.platform === "darwin"
+        ? "hiddenInset"
+        : process.platform === "win32"
+          ? "hidden"
+          : undefined,
+    ...(process.platform === "win32"
+      ? {
+          titleBarOverlay: {
+            color: "#171717",
+            symbolColor: "#ececec",
+            height: 29,
+          },
+        }
+      : {}),
     ...(process.platform === "darwin"
       ? { trafficLightPosition: { x: 16, y: 16 } }
       : {}),

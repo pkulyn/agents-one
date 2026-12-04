@@ -83,6 +83,9 @@ describe("Runtime question blocks", () => {
     expect(parsed.displayContent).toBe("中间说明。");
     expect(RUNTIME_QUESTION_INSTRUCTION).toContain("[Agents One 提问]");
     expect(RUNTIME_QUESTION_INSTRUCTION).toContain("allowFreeText");
+    expect(RUNTIME_QUESTION_INSTRUCTION).toContain("问候、闲聊");
+    expect(RUNTIME_QUESTION_INSTRUCTION).toContain("实质返工");
+    expect(RUNTIME_QUESTION_INSTRUCTION).toContain("不替代工具权限确认");
   });
 });
 

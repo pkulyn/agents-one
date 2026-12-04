@@ -16,7 +16,7 @@ One keeps its existing `oneTaskContext` identity. The preface is dispatch-only; 
 
 ## Runtime question cards
 
-A provider-authored question block becomes the same inline clarification card used by the built-in Hermes path, without adding a blocking Gateway protocol.
+A provider-authored question block becomes an inline card. Reserve it for consequential missing decisions in an explicit task; greetings and low-risk defaults use plain conversation.
 
 [[src/shared/runtime-question.ts#parseRuntimeQuestion]] extracts the last valid `[Agents One 提问]` JSON block, removes every valid block from the visible answer, and leaves malformed blocks untouched. A complete trailing JSON object with only its closing marker missing is still a question, including when it follows a delivery declaration. [[src/renderer/src/screens/RuntimeChat/runtimeChatMessageAdapter.ts#attachRuntimeQuestions]] emits one `clarify` row only for the latest unanswered agent reply; answered or historical blocks are stripped without reopening a card. [[src/renderer/src/screens/Chat/ClarifyCard.tsx#ClarifyCard]] accepts an optional `onSubmitAnswer`, so a Runtime choice is sent as the next ordinary user turn while the built-in path keeps `clarify.respond`. The answer therefore appears as a normal user message and survives reload without a new persistence field.
 
@@ -114,7 +114,11 @@ A later successful text response clears an earlier retry error, so Pi's built-in
 
 ## Local CLI context occupancy
 
+The composer separates the configured next-run thinking level from the previous run’s reported native level. Pi RPC supplies optional execution metadata; a missing report is never inferred from the requested setting.
+
 Local Runtime context gauges use current prompt occupancy rather than total billed tokens. [[src/main/agent-runtimes.ts#normalizeLocalRuntimeUsage]] produces the canonical `contextUsedTokens` value.
+
+Remote gauges require reported context occupancy and capacity, or a newer explicit compaction result with both values. Desktop model lookup and per-turn billed input do not establish the remote window. Antigravity ACP reports the pair only from explicit metadata such as an ACP `usage_update` containing both valid `used` and `size`. Estimates from metadata fallback and post-compaction projections are labeled separately.
 
 Pi contributes `input/cacheRead/cacheWrite`; Claude Code contributes `input_tokens/cache_read_input_tokens/cache_creation_input_tokens`. Output tokens are excluded.
 
@@ -139,6 +143,8 @@ Collaboration permission and workspace preflight failures are user-visible Runti
 ## Task discussion drafts and running time
 
 Quick chat shows only an avatar halo and thinking label while waiting for a committed reply. RuntimeChat shows a dawn ring, a rainbow sweep over its execution label, and naturally formatted times.
+
+The task ring is closed in every frame: its rainbow layer rotates in 8 seconds, and a brighter independent highlight orbits in 3.25 seconds. Both freeze with reduced motion. The discussion avatar halo, execution text sweep and elapsed labels are unchanged.
 
 Quick chat opens on the current task agent; saved threads retain their own identity and replace the message view while browsing history. [[src/renderer/src/screens/Layout/QuickChatPanel.tsx]] does not display tool parameters or provisional output from either local Runtime polling or legacy Hermes IPC. Terminal responses and errors remain visible. Adding a reply only appends to the draft.
 

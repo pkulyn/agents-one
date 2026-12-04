@@ -13,22 +13,8 @@ import type { SessionModelOverride } from "../../../../../shared/model-override"
 
 /** Slash commands the desktop handles through its own renderer flow rather
  *  than the gateway slash pipeline: the approval responses, which the gateway
- *  expects as prompt-level input (the side-question commands are handled
- *  separately by `parseBackgroundCommand`). */
+ *  expects as prompt-level input. */
 const RENDERER_NATIVE_SLASH = new Set(["/approve", "/deny"]);
-
-/** Side-question commands (`/btw` is an alias of `/background`/`/bg`). They run
- *  on a concurrent background agent via `prompt.background`, so they bypass the
- *  busy queue entirely. Returns the question text (possibly ""), or null when
- *  `text` isn't a background command. */
-const BACKGROUND_COMMANDS = new Set(["/btw", "/bg", "/background"]);
-export function parseBackgroundCommand(text: string): string | null {
-  if (!text.startsWith("/")) return null;
-  const sp = text.search(/\s/);
-  const name = (sp === -1 ? text : text.slice(0, sp)).toLowerCase();
-  if (!BACKGROUND_COMMANDS.has(name)) return null;
-  return sp === -1 ? "" : text.slice(sp + 1).trim();
-}
 
 interface LocalCommands {
   executeLocal: (text: string) => Promise<boolean>;
@@ -70,11 +56,6 @@ interface UseChatActionsArgs {
     command: string,
     sys: (text: string) => void,
   ) => Promise<SlashExecOutcome>;
-  /** Launch a concurrent background (`/btw`) prompt. Undefined on the legacy
-   *  transport, where the side question falls back to the blocking flow. */
-  runBackgroundViaDashboard?: (
-    text: string,
-  ) => Promise<{ taskId?: string; error?: string }>;
   /** Render an agent/system message into the transcript (slash output). */
   addAgentMessage?: (content: string) => void;
   /** Defer a message onto the busy queue. Used when a slash command resolves to
@@ -89,20 +70,13 @@ interface UseChatActionsResult {
     attachments?: Attachment[],
     skipLoadingCheck?: boolean,
   ) => Promise<void>;
-  handleQuickAsk: (text: string, attachments?: Attachment[]) => Promise<void>;
-  /** Launch a side-question (`/btw`) background prompt. Bypasses the busy queue;
-   *  `question` is the text after the command. */
-  handleBackground: (
-    question: string,
-    attachments?: Attachment[],
-  ) => Promise<void>;
   handleAbort: () => void;
   handleApprove: () => void;
   handleDeny: () => void;
 }
 
 /**
- * Encapsulates the chat's user-facing actions (send, quick-ask, abort,
+ * Encapsulates the chat's user-facing actions (send, abort,
  * approve, deny). All returned callbacks have stable identities so that
  * memoized children don't re-render on every streaming chunk — `messages`
  * and `isLoading` are read via live refs that update via `useEffect`.
@@ -127,7 +101,6 @@ export function useChatActions({
   sessionModel,
   sendViaDashboard,
   execSlashViaDashboard,
-  runBackgroundViaDashboard,
   addAgentMessage,
   enqueueMessage,
   abortDashboard,
@@ -194,49 +167,6 @@ export function useChatActions({
     ],
   );
 
-  // Shared "side question" flow (the 💭 quick-ask button and a typed `/btw`).
-  // Renders a distinct user bubble and sends `/btw <question>` so the agent
-  // answers without folding it into the main context.
-  const runQuickAsk = useCallback(
-    async (question: string, attachments?: Attachment[]): Promise<void> => {
-      if (!question) return;
-      setIsLoading(true);
-      const turn = pushUser(`💭 ${question}`, "user-btw", attachments);
-      activeTurnRef.current = {
-        ...turn,
-        startIndex: messagesRef.current.length,
-        status: "running",
-      };
-      await sendToAgent(`/btw ${question}`, attachments);
-    },
-    [activeTurnRef, pushUser, sendToAgent, setIsLoading],
-  );
-
-  // Side question (`/btw` and the 💭 button). On the dashboard transport it runs
-  // on a concurrent background agent (`prompt.background`) that never blocks the
-  // main turn — so it must NOT set isLoading or own the active turn; the answer
-  // arrives later as a `background.complete` message. The legacy transport has
-  // no background RPC, so it falls back to the blocking quick-ask.
-  const runBackground = useCallback(
-    async (question: string, attachments?: Attachment[]): Promise<void> => {
-      if (!question) return;
-      // `prompt.background` is text-only — it can't carry attachments. When the
-      // side question has attachments, fall back to the (blocking) quick-ask
-      // path, which sends them via `prompt.submit` and shows them in the bubble,
-      // so they're never silently dropped. Concurrent background is used only
-      // for the attachment-free case.
-      const hasAttachments = (attachments?.length ?? 0) > 0;
-      if (runBackgroundViaDashboard && !hasAttachments) {
-        pushUser(`💭 ${question}`, "user-btw");
-        const r = await runBackgroundViaDashboard(question);
-        if (r.error) addAgentMessage?.(`error: ${r.error}`);
-        return;
-      }
-      if (!isLoadingRef.current) await runQuickAsk(question, attachments);
-    },
-    [runBackgroundViaDashboard, pushUser, addAgentMessage, runQuickAsk],
-  );
-
   const handleSend = useCallback(
     async (
       text: string,
@@ -250,16 +180,6 @@ export function useChatActions({
       const cmdName = text.startsWith("/")
         ? text.split(/\s+/)[0].toLowerCase()
         : "";
-
-      // Side-question commands (`/btw`, `/bg`, `/background`) run on a
-      // concurrent background agent, not the gateway slash pipeline. (Normally
-      // intercepted earlier so they bypass the busy queue; handled here too for
-      // the queue-drain path and completeness.)
-      const bgQuestion = parseBackgroundCommand(text);
-      if (bgQuestion !== null) {
-        if (bgQuestion) await runBackground(bgQuestion, attachments);
-        return;
-      }
 
       if (text.startsWith("/") && !RENDERER_NATIVE_SLASH.has(cmdName)) {
         const parsed = parseSlashCommand(text);
@@ -393,21 +313,12 @@ export function useChatActions({
       execSlashViaDashboard,
       addAgentMessage,
       enqueueMessage,
-      runBackground,
       pushUser,
       onSessionStarted,
       sendToAgent,
       setIsLoading,
       setMessages,
     ],
-  );
-
-  // The 💭 quick-ask button is a side question — same concurrent background flow.
-  const handleQuickAsk = useCallback(
-    async (text: string, attachments?: Attachment[]): Promise<void> => {
-      await runBackground(text.trim(), attachments);
-    },
-    [runBackground],
   );
 
   const handleAbort = useCallback(() => {
@@ -444,8 +355,6 @@ export function useChatActions({
 
   return {
     handleSend,
-    handleQuickAsk,
-    handleBackground: runBackground,
     handleAbort,
     handleApprove,
     handleDeny,

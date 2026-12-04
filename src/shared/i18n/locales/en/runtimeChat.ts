@@ -200,6 +200,10 @@ export default {
     noMetadata: "The remote agent did not provide model metadata",
   },
   thinking: {
+    unreportedLabel: "Thinking level: not reported",
+    unreportedTitle: "The runtime did not report an effective thinking level.",
+    lastRun: "Last run: {{level}}",
+    unreported: "Not reported",
     nativeDefault: "Managed by this Runtime or model",
     picker: "Choose a reasoning level for this conversation",
     title: "Reasoning",

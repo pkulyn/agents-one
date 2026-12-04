@@ -39,9 +39,7 @@ function renderInput(
   render(
     <ChatInput
       isLoading={false}
-      hasSession={true}
       onSubmit={onSubmit}
-      onQuickAsk={vi.fn()}
       onAbort={vi.fn()}
       slashCommands={slashCommands}
       {...options}
@@ -52,6 +50,14 @@ function renderInput(
   ) as HTMLTextAreaElement;
   return { onSubmit, textarea };
 }
+
+it("offers only the normal send action after text is entered", () => {
+  const { onSubmit, textarea } = renderInput();
+  fireEvent.change(textarea, { target: { value: "hello" } });
+  expect(screen.queryByTitle("chat.quickAskTitle")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByTitle("chat.send"));
+  expect(onSubmit).toHaveBeenCalledWith("hello", []);
+});
 
 describe("ChatInput — CJK IME Enter handling", () => {
   // Repro: typing Korean (or any CJK IME), the final syllable stays in

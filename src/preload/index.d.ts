@@ -185,6 +185,7 @@ interface CredentialPoolEntry {
 }
 
 interface AgentsOneAPI {
+  setTitleBarColors(background: string, symbols: string): Promise<void>;
   manageMobileWriteRecovery(
     profile: string | undefined,
     command: MobileWriteRecoveryCommand,

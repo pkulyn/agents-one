@@ -124,13 +124,6 @@ interface UseDashboardChatTransportResult {
     sys: (text: string) => void,
   ) => Promise<SlashExecOutcome>;
   getCommandCatalog: () => Promise<AgentCommandsCatalogResponse>;
-  /**
-   * Launch a background (`/btw`, `/bg`, `/background`) prompt via the gateway's
-   * `prompt.background` RPC. It runs a separate agent concurrently with the
-   * main turn — so it never blocks or queues — and the answer arrives later as
-   * a `background.complete` event rendered into the transcript.
-   */
-  runBackground: (text: string) => Promise<{ taskId?: string; error?: string }>;
 }
 
 interface DashboardSeedMessage {
@@ -1032,7 +1025,7 @@ export function useDashboardChatTransport({
       }
       logDashboardEvent(event, "accepted", runtimeSessionId);
 
-      // Background (`/btw`) prompts run on a separate agent and report back via
+      // Retain display support for gateway-originated background completions via
       // `background.complete` — outside the main turn lifecycle, so render the
       // answer as a standalone agent message without touching isLoading or the
       // active turn.
@@ -1763,31 +1756,6 @@ export function useDashboardChatTransport({
       );
     }, [enabled, ensureClient]);
 
-  const runBackground = useCallback(
-    async (text: string): Promise<{ taskId?: string; error?: string }> => {
-      if (!enabled) return { error: "dashboard transport disabled" };
-      try {
-        const client = await ensureClient();
-        const runtimeSessionId = await ensureRuntimeSession(client);
-        const sessionId = await ensureSelectedModel(client, runtimeSessionId);
-        const r = await client.request<{ task_id?: string }>(
-          "prompt.background",
-          {
-            session_id: sessionId,
-            text,
-            ...(profile && profile !== "default" ? { profile } : {}),
-          },
-        );
-        return { taskId: r?.task_id };
-      } catch (err) {
-        return {
-          error: err instanceof Error ? err.message : String(err),
-        };
-      }
-    },
-    [enabled, ensureClient, ensureRuntimeSession, ensureSelectedModel, profile],
-  );
-
   const abort = useCallback(() => {
     const client = clientRef.current;
     const sessionId = runtimeSessionIdRef.current;
@@ -1813,6 +1781,5 @@ export function useDashboardChatTransport({
     sendMessage,
     execSlash,
     getCommandCatalog,
-    runBackground,
   };
 }

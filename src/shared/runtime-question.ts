@@ -22,11 +22,12 @@ export function stripRuntimeDeliveryBlocks(content: string): string {
 
 export const RUNTIME_QUESTION_INSTRUCTION = [
   "[Agents One 提问格式]",
-  "当你确实需要用户补充信息、做选择或确认时，在回复末尾追加一个提问块；没有需要用户回答的问题时不要输出该块：",
+  "只有同时满足三项才在回复末尾追加提问块：用户已经提出明确任务；关键环节确有多个会影响结果的选项且缺少必要信息；自行选择很容易出错或造成实质返工。",
+  "问候、闲聊、问‘有什么需要帮忙’、普通跟进及低风险细节只用自然对话，不要生成选项或确认卡。可以合理推断或先做不受影响的部分时，不要用卡片打断。",
   RUNTIME_QUESTION_OPEN,
   '{"question":"需要用户回答的问题","choices":["选项一","选项二"],"allowFreeText":true}',
   RUNTIME_QUESTION_CLOSE,
-  "choices 可以为空数组；不要用它复述普通总结或自问自答。块之后停止，等待用户回答。",
+  "choices 只列与关键决策直接相关的具体选项，不列通用任务菜单。块之后等待用户回答。本格式不替代工具权限确认。",
 ].join("\n");
 
 export interface RuntimeQuestion {

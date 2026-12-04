@@ -173,6 +173,10 @@ export default {
     noMetadata: "远程智能体未提供模型元数据",
   },
   thinking: {
+    unreportedLabel: "思考等级：本轮未上报",
+    unreportedTitle: "当前运行时未上报实际思考等级。",
+    lastRun: "上轮：{{level}}",
+    unreported: "未上报",
     nativeDefault: "由当前智能体或模型自动管理",
     picker: "选择当前会话思考等级",
     title: "思考",

@@ -59,13 +59,7 @@ describe("ChatInput voice transcription", () => {
     // @lat: [[voice-input#Shared composer behavior]]
     const onSubmit = vi.fn();
     render(
-      <ChatInput
-        isLoading={false}
-        hasSession
-        onSubmit={onSubmit}
-        onQuickAsk={vi.fn()}
-        onAbort={vi.fn()}
-      />,
+      <ChatInput isLoading={false} onSubmit={onSubmit} onAbort={vi.fn()} />,
     );
     const textarea = screen.getByPlaceholderText(
       "chat.typeMessage",
@@ -84,13 +78,7 @@ describe("ChatInput voice transcription", () => {
   it("surfaces a transcription error without changing the draft", () => {
     voiceMock.state.error = "语音服务暂时不可用";
     render(
-      <ChatInput
-        isLoading={false}
-        hasSession
-        onSubmit={vi.fn()}
-        onQuickAsk={vi.fn()}
-        onAbort={vi.fn()}
-      />,
+      <ChatInput isLoading={false} onSubmit={vi.fn()} onAbort={vi.fn()} />,
     );
 
     expect(screen.getByRole("alert").textContent).toContain(
@@ -102,13 +90,7 @@ describe("ChatInput voice transcription", () => {
     voiceMock.state.recording = true;
     voiceMock.state.elapsedSeconds = 17;
     render(
-      <ChatInput
-        isLoading={false}
-        hasSession
-        onSubmit={vi.fn()}
-        onQuickAsk={vi.fn()}
-        onAbort={vi.fn()}
-      />,
+      <ChatInput isLoading={false} onSubmit={vi.fn()} onAbort={vi.fn()} />,
     );
 
     expect(screen.getByTestId("chat-voice-recording-indicator")).toBeTruthy();
@@ -121,13 +103,7 @@ describe("ChatInput voice transcription", () => {
 
   it("toggles recording with Ctrl+M", () => {
     render(
-      <ChatInput
-        isLoading={false}
-        hasSession
-        onSubmit={vi.fn()}
-        onQuickAsk={vi.fn()}
-        onAbort={vi.fn()}
-      />,
+      <ChatInput isLoading={false} onSubmit={vi.fn()} onAbort={vi.fn()} />,
     );
 
     fireEvent.keyDown(window, { key: "m", ctrlKey: true });
@@ -139,10 +115,8 @@ describe("ChatInput voice transcription", () => {
     render(
       <ChatInput
         isLoading={false}
-        hasSession
         toolbarExtras={<button aria-label="web globe" type="button" />}
         onSubmit={vi.fn()}
-        onQuickAsk={vi.fn()}
         onAbort={vi.fn()}
       />,
     );

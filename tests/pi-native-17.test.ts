@@ -175,6 +175,12 @@ describe.skipIf(!executable)("native Pi 1.7.0 compatibility", () => {
       const run = await start(mode);
       const result = await run.completion;
       expect(result.error, result.output.slice(-4800)).toBeUndefined();
+      expect(result.observedModel).toEqual({
+        id: "native-permissions",
+        provider: "fixture",
+        effectiveThinkingLevel: "off",
+      });
+      expect(result.output).not.toContain('"command":"get_state"');
       expect(result.output).toContain("Native interim note.");
       expect(result.output).toContain("original fixture");
       expect(result.output).toContain('"type":"agent_settled"');

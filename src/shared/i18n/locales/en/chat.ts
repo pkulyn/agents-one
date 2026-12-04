@@ -104,6 +104,7 @@ export default {
   contextTokens: "{{used}} / {{total}} tokens used",
   contextCache: "Cache: {{pct}}% hit ({{read}} read / {{write}} write)",
   contextGauge: {
+    estimatedMetadata: "Estimated because runtime metadata is incomplete",
     estimated:
       "Estimated after compaction; calibrated by the next model response",
     label: "{{usage}}, window {{window}}",

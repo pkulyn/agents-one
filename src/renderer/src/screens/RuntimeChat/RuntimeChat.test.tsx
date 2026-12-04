@@ -912,7 +912,7 @@ describe("RuntimeChat inputs and persistence", () => {
     ).toBeInTheDocument();
     expect(
       screen.getByRole("status", {
-        name: "Reasoning level: Auto; this Runtime did not provide switchable options",
+        name: "Thinking level: not reported",
       }),
     ).toBeInTheDocument();
     expect(
@@ -2102,7 +2102,7 @@ describe("RuntimeChat inputs and persistence", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("shows OpenCode's automatic reasoning status when ACP has no thinking picker", async () => {
+  it("does not claim an effective level when OpenCode ACP reports none", async () => {
     render(
       <RuntimeChat
         runId="chat-opencode-thinking-status"
@@ -2112,13 +2112,39 @@ describe("RuntimeChat inputs and persistence", () => {
     );
 
     const indicator = await screen.findByRole("status", {
-      name: "思考等级：自动；当前运行时未提供可切换选项",
+      name: "思考等级：本轮未上报",
     });
-    expect(indicator).toHaveTextContent("思考自动");
+    expect(indicator).toHaveTextContent("思考未上报");
     expect(indicator).toHaveAttribute(
       "title",
-      "当前运行时未声明可切换的思考等级，由模型或运行时自动决定。",
+      "当前运行时未上报实际思考等级。",
     );
+  });
+
+  it("shows a confirmed remote level without treating it as a request", () => {
+    render(
+      <RuntimeChat
+        runId="confirmed-effort"
+        runtime={hers2Runtime}
+        profile="default"
+        initialMessages={[
+          {
+            id: "answer-with-effort",
+            role: "agent",
+            content: "Done",
+            createdAt: Date.now(),
+            execution: {
+              runId: "run-with-effort",
+              events: [],
+              actualModel: { id: "real-model", effectiveThinkingLevel: "high" },
+            },
+          },
+        ]}
+      />,
+    );
+    expect(
+      screen.getByRole("status", { name: "上轮：高" }),
+    ).toBeInTheDocument();
   });
 
   it("dispatches full access without selecting a project and displays the new permission descriptions", async () => {
@@ -2515,11 +2541,34 @@ describe("RuntimeChat inputs and persistence", () => {
     fireEvent.click(screen.getByRole("button", { name: "发送测试输入" }));
 
     await screen.findByText("没有上下文占用元数据。");
-    // Remote prompt tokens are shown only as an explicitly estimated
-    // occupancy; the provider still did not report exact context metadata.
-    const context = screen.getByTestId("runtime-context");
-    expect(context).toHaveTextContent("120/1000000");
-    expect(context).toHaveAttribute("data-estimated", "true");
+    expect(screen.queryByTestId("runtime-context")).not.toBeInTheDocument();
+    expect(getAgentRuntimeModelContextWindow).not.toHaveBeenCalled();
+  });
+
+  it("does not substitute a desktop window for missing remote capacity", () => {
+    render(
+      <RuntimeChat
+        runId="chat-remote-unknown-context-capacity"
+        runtime={hers2Runtime}
+        profile="default"
+        initialMessages={[
+          {
+            id: "unknown-window-answer",
+            role: "agent",
+            content: "已完成",
+            createdAt: Date.now(),
+            execution: {
+              runId: "run-unknown-remote-window",
+              events: [],
+              model: { provider: "google", id: "gemini-4-hydrogen" },
+              usage: { contextUsedTokens: 49_872 },
+            },
+          },
+        ]}
+      />,
+    );
+    expect(screen.queryByTestId("runtime-context")).not.toBeInTheDocument();
+    expect(getAgentRuntimeModelContextWindow).not.toHaveBeenCalled();
   });
 
   it("restores local CLI context occupancy using Pi's selected model window", async () => {
