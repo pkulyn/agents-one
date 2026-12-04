@@ -7,7 +7,6 @@ import {
   useState,
 } from "react";
 import {
-  Bot,
   Check,
   ChevronDown,
   FileUp,
@@ -16,6 +15,7 @@ import {
   Paperclip,
   X,
 } from "lucide-react";
+import { AgentAvatar } from "../../components/common/AgentAvatar";
 import { ChatInput, type ChatInputHandle } from "../Chat/ChatInput";
 import { usesLegacyHermesChat } from "../Layout/chatRuns";
 import type { Attachment } from "../../../../shared/attachments";
@@ -24,15 +24,6 @@ import { addMigratedEventListener } from "../../utils/brandMigration";
 import { useI18n } from "../../components/useI18n";
 
 const DEFAULT_AGENT_RUNTIME_KEY = "agents-one.default-runtime-id.v1";
-
-const RUNTIME_LABELS: Record<string, string> = {
-  hermes: "Hermes Agent Runtime",
-  codex: "Codex",
-  "claude-code": "Claude Code",
-  pi: "Pi Agent CLI",
-  opencode: "OpenCode",
-  openclaw: "OpenClaw",
-};
 
 function initialRuntimeId(): string | null {
   try {
@@ -60,11 +51,10 @@ function RuntimeAvatar({
           : {}),
       }}
     >
-      {runtime?.avatar ? (
-        <img src={runtime.avatar} alt="" />
-      ) : (
-        <Bot size={Math.max(14, size - 10)} aria-hidden="true" />
-      )}
+      <AgentAvatar
+        runtime={runtime ?? { name: "Agents One" }}
+        size={size - 6}
+      />
       {runtime?.enabled !== false && (
         <span className="tray-composer-agent-online" aria-hidden="true" />
       )}
@@ -366,18 +356,6 @@ export default function QuickComposer(): React.JSX.Element {
                     <RuntimeAvatar runtime={runtime} size={28} />
                     <span className="tray-composer-agent-copy">
                       <strong>{runtime.name}</strong>
-                      <small>
-                        {RUNTIME_LABELS[runtime.kind] ||
-                          (runtime.kind === "web-agent"
-                            ? t("chat.quickComposer.webAgent")
-                            : runtime.kind)}{" "}
-                        ·{" "}
-                        {t(
-                          runtime.location === "local"
-                            ? "chat.quickComposer.local"
-                            : "chat.quickComposer.remote",
-                        )}
-                      </small>
                     </span>
                     {selected && <Check size={15} aria-hidden="true" />}
                   </button>

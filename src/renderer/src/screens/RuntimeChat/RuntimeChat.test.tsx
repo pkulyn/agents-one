@@ -1163,7 +1163,7 @@ describe("RuntimeChat inputs and persistence", () => {
     const view = render(
       <RuntimeChat runId="thinking-persist" runtime={one} profile="default" />,
     );
-    await screen.findByRole("button", { name: "思考等级：中" });
+    await screen.findByRole("button", { name: "思考等级：未上报" });
     fireEvent.click(
       await screen.findByRole("button", { name: /模型：.*first/ }),
     );
@@ -1173,7 +1173,7 @@ describe("RuntimeChat inputs and persistence", () => {
       expect(screen.getByRole("dialog")).toHaveAttribute("aria-busy", "false"),
     );
     expect(
-      screen.getByRole("button", { name: "思考等级：中" }),
+      screen.getByRole("button", { name: "思考等级：未上报" }),
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "高" })).toHaveAttribute(
       "aria-pressed",
@@ -1187,7 +1187,7 @@ describe("RuntimeChat inputs and persistence", () => {
     );
     fireEvent.keyDown(document, { key: "Escape" });
     expect(
-      screen.getByRole("button", { name: "思考等级：高" }),
+      screen.getByRole("button", { name: "思考等级：未上报" }),
     ).toBeInTheDocument();
     view.unmount();
     render(
@@ -1198,7 +1198,7 @@ describe("RuntimeChat inputs and persistence", () => {
       />,
     );
     expect(
-      await screen.findByRole("button", { name: "思考等级：高" }),
+      await screen.findByRole("button", { name: "思考等级：未上报" }),
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "发送测试输入" }));
     await waitFor(() =>
@@ -2142,9 +2142,9 @@ describe("RuntimeChat inputs and persistence", () => {
         ]}
       />,
     );
-    expect(
-      screen.getByRole("status", { name: "上轮：高" }),
-    ).toBeInTheDocument();
+    const level = screen.getByRole("status", { name: "上轮：高" });
+    expect(level).toHaveTextContent("思考高");
+    expect(level).not.toHaveTextContent(/自动|上轮/);
   });
 
   it("dispatches full access without selecting a project and displays the new permission descriptions", async () => {

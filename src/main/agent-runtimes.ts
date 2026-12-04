@@ -420,6 +420,7 @@ export interface AgentRuntimeRunFinishedEvent {
   runtimeId: string;
   runtimeName: string;
   runtimeKind: AgentRuntimeDefinition["kind"];
+  runtimeLocation: AgentRuntimeDefinition["location"];
   runtimeAvatar?: string | null;
   title: string;
   profile?: string;
@@ -6398,6 +6399,7 @@ function finishRuntimeRun(
       runtimeId: runtime.id,
       runtimeName: runtime.name,
       runtimeKind: runtime.kind,
+      runtimeLocation: runtime.location,
       runtimeAvatar: runtime.avatar,
       title: record.completionContext.title,
       profile: record.completionContext.profile,

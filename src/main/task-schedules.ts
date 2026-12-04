@@ -891,6 +891,7 @@ async function startRun(
     runtimeId: runtime.id,
     runtimeName: runtime.name,
     runtimeKind: runtime.kind,
+    runtimeLocation: runtime.location,
     runtimeAvatar: runtime.avatar,
     triggeredAt,
     ...(conversationId ? { conversationId } : {}),

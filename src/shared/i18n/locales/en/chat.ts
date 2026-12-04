@@ -304,6 +304,7 @@ export default {
     notNow: "Not Now",
   },
   taskExecution: {
+    underTenth: "<0.1s",
     running: "Task running",
     seconds: "{{seconds}}s",
     minutes: "{{minutes}}m {{seconds}}s",

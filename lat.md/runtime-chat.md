@@ -114,7 +114,9 @@ A later successful text response clears an earlier retry error, so Pi's built-in
 
 ## Local CLI context occupancy
 
-The composer separates the configured next-run thinking level from the previous run’s reported native level. Pi RPC supplies optional execution metadata; a missing report is never inferred from the requested setting.
+This section explains the provenance of thinking settings, token counts and context-window capacity.
+
+The toolbar displays only the reported effective thinking level or “Not reported”. The picker shows and changes the configured next-run value independently. Pi RPC supplies optional execution metadata; a missing report is never inferred from the requested setting.
 
 Local Runtime context gauges use current prompt occupancy rather than total billed tokens. [[src/main/agent-runtimes.ts#normalizeLocalRuntimeUsage]] produces the canonical `contextUsedTokens` value.
 
@@ -122,9 +124,9 @@ Remote gauges require reported context occupancy and capacity, or a newer explic
 
 Pi contributes `input/cacheRead/cacheWrite`; Claude Code contributes `input_tokens/cache_read_input_tokens/cache_creation_input_tokens`. Output tokens are excluded.
 
-[[src/renderer/src/screens/RuntimeChat/RuntimeChat.tsx]] restores the latest persisted usage when reopening a Runtime conversation. It prefers a provider-reported context window, then asynchronously resolves the selected Runtime model through the main process (local and remote); the shared model-family lookup is the final fallback. A fallback window or an input-token-only occupancy is marked as an estimate in the gauge tooltip instead of being presented as exact provider metadata. Provider-reported `contextUsedTokens`/`contextWindowTokens` always win.
+[[src/renderer/src/screens/RuntimeChat/RuntimeChat.tsx]] restores the latest persisted usage when reopening a Runtime conversation. It prefers a provider-reported context window, then asynchronously resolves the selected local Runtime model through the main process; the shared model-family lookup is the final fallback. A fallback window or an input-token-only occupancy is marked as an estimate in the gauge tooltip instead of being presented as exact provider metadata. Provider-reported `contextUsedTokens`/`contextWindowTokens` always win.
 
-Remote adapters contribute authoritative values where the native host exposes them: OpenCode's ACP usage, Pi's `get_session_stats`, and Claude's `modelUsage.contextWindow` with input+cache occupancy. Codex forwards native turn usage when the App Server reports it. A remote turn that provides only `inputTokens` may still show the same labelled estimate the local CLI path uses, but never a hidden or fabricated exact value.
+Remote adapters contribute authoritative values where the native host exposes them: OpenCode's ACP usage, Pi's `get_session_stats`, and Claude's `modelUsage.contextWindow` with input+cache occupancy. Codex forwards native turn usage when the App Server reports it. A remote turn that provides only `inputTokens` has no context gauge.
 
 ## Runtime model context window
 
@@ -148,7 +150,7 @@ The task ring is closed in every frame: its rainbow layer rotates in 8 seconds, 
 
 Quick chat opens on the current task agent; saved threads retain their own identity and replace the message view while browsing history. [[src/renderer/src/screens/Layout/QuickChatPanel.tsx]] does not display tool parameters or provisional output from either local Runtime polling or legacy Hermes IPC. Terminal responses and errors remain visible. Adding a reply only appends to the draft.
 
-[[src/renderer/src/screens/Chat/TaskExecutionIndicator.tsx#TaskExecutionIndicator]] uses the actual task start; collaboration uses its first started role. [[src/renderer/src/screens/RuntimeChat/runtimeChatMessageAdapter.ts#runtimeEventsToChatMessages]] passes reasoning timestamps until an observed tool, answer, or terminal event. A tool interval does not increase that reasoning counter. Time updates locally without changing polling, and reduced motion stops the color animations but not the clock.
+[[src/renderer/src/screens/Chat/TaskExecutionIndicator.tsx#TaskExecutionIndicator]] uses the actual task start; collaboration uses its first started role. [[src/renderer/src/screens/RuntimeChat/runtimeChatMessageAdapter.ts#runtimeEventsToChatMessages]] passes reasoning timestamps until an observed tool, answer, or terminal event. A tool interval does not increase that reasoning counter. Reasoning rows display tenths of a second; total task time still uses whole seconds. The runtime transcript pins the live tail before paint and lets the browser preserve the anchor while the user reads history. Time updates locally without changing polling, and reduced motion stops the color animations but not the clock.
 
 ## Localized chat entry points
 
@@ -208,7 +210,7 @@ Saved One artifact cards resolve within the producing conversation's private wor
 
 [[src/main/one-runtime/workspace-binding.ts#findOneConversationWorkspace]] reads existing directories only and requires a saved assistant artifact, local One runtime and current profile. Explicit project associations keep their existing authorization boundary. Neighboring conversations, profiles and runtimes, absolute/traversal references and escaping links cannot use the private-workspace fallback.
 
-[[src/renderer/src/components/ConversationFiles.tsx#ConversationFiles]] preserves Markdown structure, exposes hover paths and native menus. Compact document cards show filename, format and size without artifact-summary notes; revision diffs retain their actual line counts. Missing files retain their prose or an unavailable artifact card. No history migration, global filesystem grant or fabricated Undo state is involved. [[tests/conversation-files.test.ts]] covers local references, remote isolation and restored artifact ownership; component tests exercise links, menus, cards and diff headers.
+[[src/renderer/src/components/ConversationFiles.tsx#ConversationFiles]] preserves Markdown structure, exposes hover paths and native menus. Only persisted file artifacts create delivery cards; verified references in prose are inline links only. Compact cards show filename, format and size; revision diffs retain their actual line counts. Missing files retain their prose or an unavailable artifact card. No history migration, global filesystem grant or fabricated Undo state is involved. [[tests/conversation-files.test.ts]] covers local references, remote isolation and restored artifact ownership; component tests exercise links, menus, cards and diff headers.
 
 [[tests/ipc-handlers.test.ts]] includes the dedicated conversation-files registration module when checking that every preload invocation has a matching scoped Main handler.
 

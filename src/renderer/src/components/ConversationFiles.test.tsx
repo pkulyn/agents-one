@@ -21,7 +21,7 @@ beforeEach(() => {
   });
 });
 describe("delivered documents", () => {
-  it("keeps list structure, renders clickable filenames and cards, and routes the native menu to the same reply", async () => {
+  it("keeps list structure, renders clickable references without delivery cards, and routes the native menu to the same reply", async () => {
     const content = "1. 已完成文件：`" + path + "`\n2. 其他说明不变。";
     const { container } = render(
       <ConversationFiles delivery={delivery} content={content}>
@@ -50,14 +50,11 @@ describe("delivered documents", () => {
         copyRelative: "chat.files.copyRelative",
       }),
     );
-    expect(container.querySelectorAll(".chat-document-card")).toHaveLength(1);
+    expect(container.querySelectorAll(".chat-document-card")).toHaveLength(0);
     expect(link.querySelector(".file-type-icon")).toHaveAttribute(
       "data-file-type",
       "markdown",
     );
-    expect(
-      container.querySelector(".chat-document-card .file-type-icon"),
-    ).toHaveAttribute("data-file-type", "markdown");
   });
   it("renders a Markdown file link without navigating the browser", async () => {
     const content = "文件：[周报](<" + path + ">)";
@@ -102,9 +99,17 @@ describe("delivered documents", () => {
 });
 
 it("keeps resolved file cards mounted when progress recreates equivalent delivery objects", async () => {
-  const content = "文件：`" + path + "`";
+  const content = "生成完成。";
+  const artifact = {
+    id: "generated-1",
+    kind: "file" as const,
+    label: "报告.md",
+  };
   const view = render(
-    <ConversationFiles delivery={{ ...delivery }} content={content}>
+    <ConversationFiles
+      delivery={{ ...delivery, artifacts: [artifact] }}
+      content={content}
+    >
       <AgentMarkdown>{content}</AgentMarkdown>
     </ConversationFiles>,
   );
@@ -116,7 +121,7 @@ it("keeps resolved file cards mounted when progress recreates equivalent deliver
   for (let i = 0; i < 5; i++)
     view.rerender(
       <ConversationFiles
-        delivery={{ ...delivery, artifacts: [] }}
+        delivery={{ ...delivery, artifacts: [{ ...artifact }] }}
         content={content}
       >
         <AgentMarkdown>{content}</AgentMarkdown>

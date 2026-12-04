@@ -35,6 +35,10 @@ it("counts from the actual start time and does not wrap at one hour", () => {
       translate(key, "zh-CN", options);
     expect(formatTaskElapsed(-1, zh)).toBe("0秒");
     expect(formatTaskElapsed(19000, zh)).toBe("19秒");
+    expect(formatTaskElapsed(2108, zh, "tenth")).toBe("2.1秒");
+    expect(formatTaskElapsed(891, zh, "tenth")).toBe("0.8秒");
+    expect(formatTaskElapsed(6, zh, "tenth")).toBe("<0.1秒");
+    expect(formatTaskElapsed(60_125, zh, "tenth")).toBe("1分0.1秒");
     expect(formatTaskElapsed(134000, zh)).toBe("2分14秒");
     expect(formatTaskElapsed(3727000, zh)).toBe("1小时2分7秒");
   } finally {

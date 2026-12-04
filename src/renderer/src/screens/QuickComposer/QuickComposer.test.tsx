@@ -89,6 +89,22 @@ describe("QuickComposer", () => {
     });
   });
 
+  it("lists remote provider marks without a second label", async () => {
+    vi.mocked(window.agentsOneAPI.listAgentRuntimes).mockResolvedValueOnce([
+      ...runtimes,
+      { ...runtimes[1], id: "remote-codex", name: "Codex", location: "remote" },
+    ]);
+    render(<QuickComposer />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "当前智能体：默认智能体" }),
+    );
+    const row = screen.getByRole("menuitemradio", { name: "Codex" });
+    expect(
+      row.querySelector(".agent-avatar-mask.is-codex"),
+    ).toBeInTheDocument();
+    expect(row.querySelector("small")).toBeNull();
+  });
+
   it("uses the compact agent-first controls and switches the task runtime", async () => {
     render(<QuickComposer />);
 
@@ -199,7 +215,7 @@ describe("QuickComposer", () => {
 
     fireEvent.click(trigger);
     expect(screen.getByText("Switch agent")).toBeVisible();
-    expect(screen.getAllByText("Local", { exact: false })).toHaveLength(2);
+    expect(screen.queryByText(/· Local$/)).not.toBeInTheDocument();
 
     fireEvent.click(
       screen.getByRole("button", { name: "Add files or a project folder" }),

@@ -299,6 +299,7 @@ export function startMainProcess(): void {
         status: "scheduled_started",
         runtimeName: event.runtimeName,
         runtimeKind: event.runtimeKind,
+        runtimeLocation: event.runtimeLocation,
         runtimeAvatar: event.runtimeAvatar,
         ...(event.conversationId ? { taskId: event.conversationId } : {}),
         completedAt: event.triggeredAt,
@@ -330,6 +331,7 @@ export function startMainProcess(): void {
           : {}),
         runtimeName: event.runtimeName,
         runtimeKind: event.runtimeKind,
+        runtimeLocation: event.runtimeLocation,
         runtimeAvatar: event.runtimeAvatar,
         ...(conversation?.id ? { taskId: conversation.id } : {}),
         completedAt: event.completedAt,
@@ -416,7 +418,7 @@ function createWindow(): void {
     ...(process.platform === "win32"
       ? {
           titleBarOverlay: {
-            color: "#171717",
+            color: "#041426",
             symbolColor: "#ececec",
             height: 29,
           },
