@@ -6,6 +6,14 @@ Notable changes to Agents One are recorded here. Versions follow Semantic Versio
 
 Further Runtime and platform compatibility work is tracked in [known issues](KNOWN_ISSUES.md).
 
+## [1.2.0] - 2026-12-04
+
+- Directed collaboration follow-ups target the selected role. Review handoffs wait for a committed final answer, and native Pi can show progress before the final reply.
+- Verified project deliveries open the project original; simply mentioning an existing file no longer creates a delivery card.
+- Added One’s OpenCode Go preset and Windows support for local Pi 1.7.0. Remote Pi and Antigravity adapters can provide additional native telemetry when supported by their Host.
+- Improved model and reasoning controls, execution and discussion feedback, themed Windows caption, notification avatars, and live transcript following.
+- Windows x64 only: unsigned installer and portable ZIP with manual updates, SHA-256 verification and source identity. The Android preview remains independently versioned.
+
 ## [1.0.0] - 2026-11-13
 
 The first major release brings One, a built-in local agent, to the shared Agents One workspace.
@@ -88,7 +96,8 @@ The first major release brings One, a built-in local agent, to the shared Agents
 - Windows household core acceptance passed, including installer startup, native OpenCode tasks, permissions, cancellation, tray recovery and same-version project-registration backup/restore. The final tray gesture change has additional focused automated regression coverage.
 - Cross-version upgrades and downgrades, every Runtime/model combination, macOS and Linux remain unqualified. See [known issues](KNOWN_ISSUES.md).
 
-[Unreleased]: https://github.com/pkulyn/agents-one/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/pkulyn/agents-one/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/pkulyn/agents-one/releases/tag/v1.2.0
 [1.0.0]: https://github.com/pkulyn/agents-one/releases/tag/v1.0.0
 [0.1.2]: https://github.com/pkulyn/agents-one/releases/tag/v0.1.2
 [0.1.1]: https://github.com/pkulyn/agents-one/releases/tag/v0.1.1

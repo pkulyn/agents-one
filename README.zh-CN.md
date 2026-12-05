@@ -58,6 +58,13 @@ One 与 **Codex、Claude Code、Pi Agent、OpenCode** 并列使用。本地接�
 
 查看执行状态，按需停止任务，从可搜索的历史中继续。快捷输入条提供轻量入口；Android 手机端可通过独立配置的连接服务，访问已经授权的桌面端。
 
+## 1.2.0 有哪些变化
+
+- **协作交接更清楚。** 可以向选定角色补充要求，分别查看各智能体的进展；评审角色没有提交最终答复时，交接会暂停。
+- **文档卡打开项目原件。** 项目交付通过验证后才显示卡片，并打开项目中的原文件；正文里的引用不会再变成交付卡。
+- **模型配置更直观。** 内置 One 增加 OpenCode Go 预设。手动选择时显示所选思考档位；自动时有实报就显示实报。远端只有在报告上下文占用和容量时才显示用量。
+- **Windows 工作区更安静。** 顶栏跟随主题，连续输出时往上读历史不会被拉回底部，快捷窗口显示正确的智能体名称和头像。
+
 ## 快速开始
 
 ### 1. 安装 Agents One
@@ -103,6 +110,8 @@ One 支持 OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Goo
 <summary><strong>接入远程智能体</strong></summary>
 
 远程接入包含运行在智能体服务器上的 **Gateway Adapter**、主动向外连接的 **Connector**，以及负责配对与路由的 **Connect 服务**。也可直连自托管 Gateway。
+
+Pi 实际思考档位和 Antigravity 上下文占用需要由 Host 适配器上报；旧 Host 不提供这些字段时，请单独升级相应适配器。更新 Windows 桌面版不会自动更新 Host、Connector 或 Connect。
 
 普通模型 API 地址或聊天网页不是 Gateway。远端需实现 Gateway v1；配对成功不代表模型已就绪，不同适配器的能力和会话续接支持各有边界。
 
