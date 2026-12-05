@@ -58,6 +58,13 @@ Choose a project folder, continue an existing conversation, schedule recurring w
 
 See what is running, stop a task when needed, and continue from searchable history. Quick Chat keeps a lightweight entry nearby. The Android companion can access an authorized desktop through a separately configured connection service.
 
+## New in 1.2.0
+
+- **Clearer collaboration.** Send a follow-up to the selected role, see each agent’s progress, and pause the handoff if a reviewer has not submitted a final answer.
+- **Files you can trust.** A project document card opens the verified project original. Merely citing a document does not create a delivery card.
+- **Easier model setup.** One includes an OpenCode Go preset. Chat shows your selected reasoning level, or the runtime’s reported level when available in automatic mode. Remote context usage appears only when the runtime reports both occupancy and capacity.
+- **A quieter Windows workspace.** The title bar follows your theme, live output stays at the bottom without dragging readers away from history, and quick task controls show the correct agent names and avatars.
+
 ## Get started
 
 ### 1. Install Agents One
@@ -103,6 +110,8 @@ Open **Agents → Agent access management → Add agent → Local**, select the 
 <summary><strong>Connect a remote agent</strong></summary>
 
 Remote integration uses a **Gateway Adapter** on the agent server, an outbound **Connector**, and a reachable **Connect** service for pairing and routing. Direct self-hosted Gateway connections are also supported.
+
+To receive newer native telemetry such as Pi’s reported reasoning level or Antigravity’s context occupancy, update the Host adapter that runs that agent if it does not already report those fields. The Windows desktop update does not upgrade your Host, Connector or Connect service.
 
 A normal model API URL or chat website is not a Gateway. The remote service must implement Gateway v1; pairing alone does not establish model readiness. Remote adapters and session continuation have integration-specific limits.
 
