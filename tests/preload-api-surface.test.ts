@@ -34,7 +34,7 @@ function extractTypeMethods(src: string): string[] {
   );
   if (!interfaceMatch) return [];
   const body = interfaceMatch[1];
-  const re = /^\s{2}(\w+)\s*[:(]/gm;
+  const re = /^\s{2}(\w+)\??\s*[:(]/gm;
   let m: RegExpExecArray | null;
   while ((m = re.exec(body)) !== null) {
     methods.push(m[1]);
@@ -52,6 +52,10 @@ describe("Preload API Surface", () => {
 
   it("type declarations define methods", () => {
     expect(typeMethods.length).toBeGreaterThan(30);
+  });
+
+  it("recognizes optional API methods in the type declarations", () => {
+    expect(typeMethods).toContain("observeMobileComposerDefault");
   });
 
   it("every preload method has a type declaration", () => {
