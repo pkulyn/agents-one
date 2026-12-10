@@ -325,7 +325,7 @@ describe("real desktop conversation control routes", () => {
     }
   });
   it("keeps cursorless task and receipt polls usable without evicting live pagination", async () => {
-    const firstPage = (limit: string) =>
+    const firstPage = (limit: string): ReturnType<typeof body> =>
       body(request("/conversations", "GET", { query: { limit } }));
     for (let n = 0; n < 36; n++) {
       expect(await firstPage("30")).toMatchObject({ nextCursor: null });
@@ -412,7 +412,7 @@ describe("real desktop conversation control routes", () => {
       key: string,
       policy: string,
       revision: string,
-    ) => {
+    ): ReturnType<typeof body> => {
       const r = request(`/conversations/${target}/access-mode`, "POST", {
         headers: { "if-match": `"${revision}"`, "idempotency-key": key },
         body: { executionPolicyId: policy, clientMutationId: key },

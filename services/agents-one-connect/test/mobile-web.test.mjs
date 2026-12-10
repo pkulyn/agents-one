@@ -478,17 +478,8 @@ test("pairs with desktop approval, never returns native credentials, and complet
 });
 
 test("web-invitations require Owner admin, replace only that binding, and do not consume native capacity", async (t) => {
-  const {
-    admin,
-    android,
-    begin,
-    browser,
-    now,
-    old,
-    restart,
-    send,
-    webInvitation,
-  } = await setup(t, { secondOwner: true });
+  const { admin, begin, browser, now, old, restart, send, webInvitation } =
+    await setup(t, { secondOwner: true });
   checked(
     await send(ADMIN + "/web-invitations", { method: "POST", body: {} }),
     403,

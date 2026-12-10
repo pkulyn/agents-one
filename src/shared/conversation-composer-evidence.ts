@@ -6,7 +6,7 @@ import type { RuntimeConversationMessage } from "./runtime-conversations";
 
 export function lastConversationExecution(
   messages: readonly RuntimeConversationMessage[],
-) {
+): RuntimeConversationMessage | undefined {
   return messages.findLast(({ execution }) =>
     Boolean(
       execution?.model ||
