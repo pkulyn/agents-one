@@ -335,6 +335,8 @@ export const MOBILE_SCHEMAS: Record<string, MobileSchema> = {
       id,
       name: str(160),
       category: enumeration(["local", "web", "remote"]),
+      kind: str(80),
+      preferred: bool,
       color: { ...str(7, 7), pattern: "^#[A-Fa-f0-9]{6}$" },
       avatar: nullable(id),
       healthy: bool,
@@ -343,7 +345,7 @@ export const MOBILE_SCHEMAS: Record<string, MobileSchema> = {
       restrictionReason: nullable(ref("RestrictionReason")),
       model: nullable(str(512)),
     },
-    ["avatar", "color", "restrictionReason", "model"],
+    ["avatar", "color", "restrictionReason", "model", "kind", "preferred"],
   ),
   RuntimeAvatar: object(
     {
@@ -404,6 +406,18 @@ export const MOBILE_SCHEMAS: Record<string, MobileSchema> = {
       restrictionReason: nullable(ref("RestrictionReason")),
       model: nullable(str(512)),
       accessMode: nullable(enumeration(["auto", "analysis", "full_access"])),
+      accessModePolicyIds: array(id, 100),
+      canChooseModel: bool,
+      recentMessages: object({
+        items: array(ref("Message"), 30),
+        hasMoreBefore: bool,
+      }),
+      contextUsage: object({
+        used: { type: "integer", minimum: 0 },
+        window: { type: "integer", minimum: 1 },
+        estimated: bool,
+        estimateSource: enumeration(["compaction", "metadata"]),
+      }),
     },
     [
       "projectId",
@@ -412,6 +426,10 @@ export const MOBILE_SCHEMAS: Record<string, MobileSchema> = {
       "lastMessagePreview",
       "model",
       "accessMode",
+      "accessModePolicyIds",
+      "canChooseModel",
+      "recentMessages",
+      "contextUsage",
     ],
   ),
   Message: object(
@@ -555,6 +573,7 @@ export const MOBILE_SCHEMAS: Record<string, MobileSchema> = {
       turnId: id,
       messageId: id,
       conversationId: id,
+      conversationRevision: seq,
       scheduleId: id,
       runId: id,
       disposition: enumeration(["started", "queued", "skipped"]),
@@ -564,6 +583,7 @@ export const MOBILE_SCHEMAS: Record<string, MobileSchema> = {
       "turnId",
       "messageId",
       "conversationId",
+      "conversationRevision",
       "scheduleId",
       "runId",
       "disposition",
@@ -652,6 +672,29 @@ export const MOBILE_SCHEMAS: Record<string, MobileSchema> = {
     { refreshCredential: str(8192), rotationId: id },
     [],
     true,
+  ),
+  ConversationModelOptions: object({
+    items: array(
+      object(
+        {
+          id: str(512),
+          label: str(160),
+          provider: str(100),
+          imageInput: bool,
+          isDefault: bool,
+        },
+        ["provider", "imageInput", "isDefault"],
+      ),
+      200,
+    ),
+    selectedId: nullable(str(512)),
+  }),
+  SetConversationModelInput: object({ modelId: str(512), ...mutation }, [
+    "clientMutationId",
+  ]),
+  SetConversationAccessModeInput: object(
+    { executionPolicyId: id, ...mutation },
+    ["clientMutationId"],
   ),
   CreateConversationInput: object(
     { title: str(160), ...policyInput, ...mutation },
@@ -1063,6 +1106,39 @@ export const MOBILE_ROUTES: readonly MobileRoute[] = [
       revision: true,
     },
   ),
+  route(
+    "POST",
+    "/conversations/{id}/access-mode",
+    "setConversationAccessMode",
+    "OperationReceipt",
+    {
+      body: "SetConversationAccessModeInput",
+      status: 202,
+      scope: "conversation:advance",
+      mutation: true,
+      revision: true,
+    },
+  ),
+  route(
+    "GET",
+    "/conversations/{id}/models",
+    "listConversationModels",
+    "ConversationModelOptions",
+    { scope: "conversation:read" },
+  ),
+  route(
+    "POST",
+    "/conversations/{id}/model",
+    "setConversationModel",
+    "OperationReceipt",
+    {
+      body: "SetConversationModelInput",
+      status: 202,
+      scope: "conversation:advance",
+      mutation: true,
+      revision: true,
+    },
+  ),
   route("POST", "/conversations/{id}/turns", "createTurn", "OperationReceipt", {
     body: "CreateTurnInput",
     status: 202,
@@ -1214,12 +1290,17 @@ export function mobileQuerySchemas(
       ? page
       : {};
   const filters: Record<string, Record<string, MobileSchema>> = {
+    getBootstrap: { web: bool },
+    getRun: { activityOnly: bool },
+    createConversation: { initialRevision: bool },
+    listRuntimes: { display: bool },
     streamEvents: { cursor: str(4096) },
     listConversations: {
       projectId: id,
       state: ref("ConversationFilter"),
       archived: bool,
     },
+    getConversation: { composer: bool, recentMessages: bool },
     listMessages: { beforeSeq: seq },
     getSnapshot: { conversationId: id },
     listSchedules: { state: ref("ScheduleState") },

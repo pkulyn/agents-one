@@ -11,6 +11,7 @@ import { join, dirname } from "node:path";
 import { MobileOwnerLedger } from "../src/main/mobile-control/owner-ledger";
 import { MobileConversationController } from "../src/main/mobile-control/conversation-controller";
 import {
+  assertMobileSchema,
   MOBILE_CONTROL_BASE,
   resolveMobileRoute,
 } from "../src/shared/mobile-control";
@@ -40,6 +41,27 @@ let now: number;
 let repository: ConversationRepository;
 let ledger: MobileOwnerLedger;
 let controller: MobileConversationController;
+it.each([
+  ["win32", "windows"],
+  ["darwin", "mac"],
+  ["linux", "linux"],
+  ["freebsd", undefined],
+] as const)(
+  "projects %s only as a supported OwnerSpace platform",
+  (os, platform) => {
+    const processPlatform = vi
+      .spyOn(process, "platform", "get")
+      .mockReturnValue(os);
+    try {
+      const owner = controller.status();
+      if (platform) expect(owner.platform).toBe(platform);
+      else expect(owner).not.toHaveProperty("platform");
+      assertMobileSchema("OwnerSpace", owner);
+    } finally {
+      processPlatform.mockRestore();
+    }
+  },
+);
 it("rechecks execution availability for every status as proof appears and expires", () => {
   let verified = false;
   const execution = new MobileExecutionCoordinator(
@@ -171,6 +193,271 @@ const body = async (value: OwnerControlRequest): Promise<Json> =>
 const items = (value: Json): Json[] => value.items as Json[];
 
 describe("real desktop conversation control routes", () => {
+  it("returns the same authorized 30 latest messages inline only on opt-in", async () => {
+    const normal = await body(request("/conversations/a"));
+    expect(normal).not.toHaveProperty("recentMessages");
+    const combined = await body(
+      request("/conversations/a", "GET", { query: { recentMessages: "true" } }),
+    );
+    const page = await body(
+      request("/conversations/a/messages", "GET", { query: { limit: "30" } }),
+    );
+    expect(combined).toMatchObject({
+      id: "a",
+      revision: normal.revision,
+      recentMessages: { items: page.items, hasMoreBefore: true },
+    });
+    expect(
+      (combined.recentMessages as { items: unknown[] }).items,
+    ).toHaveLength(30);
+  });
+  it("leaves large transcripts on the original paged path", async () => {
+    const values = rows();
+    values[0].messages = values[0].messages.map((message) => ({
+      ...message,
+      content: "x".repeat(30_000),
+    }));
+    writeFileSync(file(), JSON.stringify({ conversations: values }));
+    const combined = await body(
+      request("/conversations/a", "GET", { query: { recentMessages: "true" } }),
+    );
+    expect(combined).toMatchObject({ id: "a" });
+    expect(combined).not.toHaveProperty("recentMessages");
+  });
+  it("returns the persisted creation revision only for opted-in creation receipts", async () => {
+    const create = vi.fn((id: string) => ({
+      ...rows()[0],
+      id,
+      revision: "11",
+      messages: [],
+      messageCount: 0,
+    }));
+    controller = new MobileConversationController(
+      repository,
+      ledger,
+      "Desktop",
+      () => now,
+      undefined,
+      { create, validate: vi.fn() },
+    );
+    const createInput = (key: string, optIn: boolean): OwnerControlRequest =>
+      request("/conversations", "POST", {
+        query: optIn ? { initialRevision: "true" } : {},
+        headers: { "idempotency-key": key, "x-client-mutation-id": key },
+        body: {
+          clientMutationId: key,
+          title: "New",
+          runtimeId: "runtime-1",
+          projectId: null,
+          executionPolicyId: "policy-1",
+        },
+        device: {
+          ...request("/bootstrap").device,
+          scopes: ["conversation:read", "conversation:create"],
+        },
+      });
+    const upgraded = createInput("mutation-revision", true);
+    const receipt = await body(upgraded);
+    const createdId = create.mock.calls[0][0];
+    expect(receipt).toMatchObject({
+      status: "applied",
+      resultRef: { conversationId: createdId, conversationRevision: "11" },
+    });
+    expect(await body(upgraded)).toMatchObject({
+      resultRef: { conversationRevision: "11" },
+    });
+    expect(create).toHaveBeenCalledTimes(1);
+    const original = await body(createInput("mutation-old", false));
+    expect(original.resultRef).not.toHaveProperty("conversationRevision");
+  });
+  it("distinguishes cancelled reads from a genuinely revoked grant", async () => {
+    const active = request("/bootstrap");
+    await expect(
+      controller.handle({ ...active, signal: AbortSignal.abort() }),
+    ).rejects.toMatchObject({ code: "owner_unavailable", status: 503 });
+    await expect(
+      controller.handle({
+        ...active,
+        device: { ...active.device, revoked: true },
+      }),
+    ).rejects.toMatchObject({ code: "revoked", status: 403 });
+  });
+  it("answers a Web binding poll even while the native history refresh is blocked", async () => {
+    let unblock!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      unblock = resolve;
+    });
+    const sync = vi.fn(() => blocked);
+    controller = new MobileConversationController(
+      repository,
+      ledger,
+      "Desktop",
+      () => now,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      () => {},
+      undefined,
+      undefined,
+      undefined,
+      { sync, list: () => [], get: () => undefined },
+    );
+    let nativeFinished = false;
+    const native = body(request("/bootstrap")).then((snapshot) => {
+      nativeFinished = true;
+      return snapshot;
+    });
+    try {
+      const web = await body(
+        request("/bootstrap", "GET", { query: { web: "true" } }),
+      );
+      expect(web).toMatchObject({
+        dataEpoch: ledger.dataEpoch,
+        ownerSpace: { ownerId: "owner-1", spaceId: "space-1", online: true },
+      });
+      expect(nativeFinished).toBe(false);
+      expect(sync).toHaveBeenCalledTimes(1);
+    } finally {
+      unblock();
+      expect(await native).toMatchObject({ dataEpoch: ledger.dataEpoch });
+    }
+  });
+  it("keeps cursorless task and receipt polls usable without evicting live pagination", async () => {
+    const firstPage = (limit: string) =>
+      body(request("/conversations", "GET", { query: { limit } }));
+    for (let n = 0; n < 36; n++) {
+      expect(await firstPage("30")).toMatchObject({ nextCursor: null });
+      expect(
+        await body(
+          request("/operations", "GET", {
+            query: { clientMutationId: "original-create-key", limit: "2" },
+          }),
+        ),
+      ).toMatchObject({ nextCursor: null });
+    }
+    const pinned = await firstPage("1");
+    for (let n = 1; n < 32; n++)
+      expect((await firstPage("1")).nextCursor).toEqual(expect.any(String));
+    await expect(firstPage("1")).rejects.toMatchObject({
+      code: "rate_limited",
+      status: 429,
+    });
+    expect(await firstPage("30")).toMatchObject({ nextCursor: null });
+    const resumed = await body(
+      request("/conversations", "GET", {
+        query: { cursor: String(pinned.nextCursor), limit: "1" },
+      }),
+    );
+    expect(items(resumed)[0].id).toBe("b");
+  });
+  it("projects the saved composer only on opt-in detail reads", async () => {
+    const conversations = rows();
+    conversations[0].accessMode = "analysis";
+    conversations[0].messages.at(-1)!.execution = {
+      runId: "run-1",
+      events: [],
+      actualModel: { id: "real-model", provider: "native" },
+      usage: { contextUsedTokens: 512, contextWindowTokens: 4096 },
+    };
+    writeFileSync(file(), JSON.stringify({ conversations }));
+    const legacy = await body(request("/conversations/a"));
+    expect(legacy).not.toHaveProperty("accessMode");
+    expect(legacy).not.toHaveProperty("model");
+    expect(legacy).not.toHaveProperty("contextUsage");
+    const detail = await body(
+      request("/conversations/a", "GET", { query: { composer: "true" } }),
+    );
+    expect(detail).toMatchObject({
+      accessMode: "analysis",
+      model: "native / real-model",
+      contextUsage: { used: 512, window: 4096, estimated: false },
+    });
+    assertMobileSchema("Conversation", detail);
+  });
+  it("changes only the saved original task mode with its exact Owner policy, revision and receipt", async () => {
+    const conversations = rows();
+    conversations[0].runtimeSessionId = "original-session";
+    conversations[2].activeRuntimeRunId = "active-run";
+    writeFileSync(file(), JSON.stringify({ conversations }));
+    const analysis = {
+      id: "analysis-policy",
+      mode: "desktop_analysis",
+      runtimeId: "runtime-1",
+      projectId: null,
+      enforced: true,
+      allowedActions: ["advance"],
+    };
+    controller = new MobileConversationController(
+      repository,
+      ledger,
+      "Desktop",
+      () => now,
+      undefined,
+      undefined,
+      {
+        snapshot: () => ({
+          runtimes: [],
+          projects: [],
+          policies: [
+            analysis,
+            { ...analysis, id: "wrong-project", projectId: "another" },
+          ],
+        }),
+      },
+    );
+    const send = (
+      target: string,
+      key: string,
+      policy: string,
+      revision: string,
+    ) => {
+      const r = request(`/conversations/${target}/access-mode`, "POST", {
+        headers: { "if-match": `"${revision}"`, "idempotency-key": key },
+        body: { executionPolicyId: policy, clientMutationId: key },
+      });
+      r.device.scopes.push("conversation:advance");
+      return body(r);
+    };
+    const started = request("/conversations/a", "GET", {
+      query: { composer: "true" },
+    });
+    started.device.scopes.push("conversation:advance");
+    expect(await body(started)).toMatchObject({
+      revision: "1",
+      accessMode: "auto",
+      accessModePolicyIds: ["analysis-policy"],
+    });
+    await expect(
+      send("a", "mode-1", "wrong-project", "1"),
+    ).rejects.toMatchObject({ code: "unverified_policy" });
+    await expect(
+      send("c", "mode-active", "analysis-policy", "1"),
+    ).rejects.toMatchObject({ code: "run_active" });
+    const result = await send("a", "mode-2", "analysis-policy", "1");
+    expect(result).toMatchObject({
+      action: "setConversationAccessMode",
+      status: "applied",
+      resultRef: { conversationId: "a" },
+    });
+    expect(await send("a", "mode-2", "analysis-policy", "1")).toEqual(result);
+    await expect(
+      send("a", "mode-3", "analysis-policy", "1"),
+    ).rejects.toMatchObject({ code: "revision_conflict" });
+    const { getRuntimeConversation } =
+      await import("../src/main/runtime-conversation-store");
+    expect(getRuntimeConversation("a", "owner")).toMatchObject({
+      accessMode: "analysis",
+      runtimeSessionId: "original-session",
+      messageCount: 120,
+    });
+    expect(getRuntimeConversation("b", "owner")).toMatchObject({
+      accessMode: "auto",
+      revision: "1",
+    });
+  });
+
   it("offers advance for an original conversation only with matching execution authority and device scope", async () => {
     const execution = new MobileExecutionCoordinator(
       {

@@ -120,18 +120,17 @@ export class OwnerTunnelMainBridge {
         this.entries.set(m.id, entry);
         try {
           // Main may have been blocked while a grant was revoked in the child.
-          if (
-            !(await this.authorized(m.id)) ||
-            entry.controller.signal.aborted ||
-            !this.alive
-          )
-            throw failure("revoked", 401);
+          const authorized = await this.authorized(m.id);
+          if (entry.controller.signal.aborted || !this.alive) throw failure();
+          if (!authorized) throw failure("revoked", 401);
           const request = {
             ...m.request,
             signal: entry.controller.signal,
           } as OwnerControlRequest;
           this.diagnostic({
             event: "handler_dispatch",
+            operationId: request.operationId,
+            requestId: request.requestId,
             queueWaitMs: Math.max(
               0,
               Date.now() - Number(m.sentAt || Date.now()),

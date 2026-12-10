@@ -4,7 +4,13 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { DesktopSecretStore } from "../src/main/desktop-secret-store";
-import { MobileConnectionManager } from "../src/main/mobile-connection";
+import {
+  isMobileConnectionChanging,
+  manageMobileConnection,
+  MobileConnectionManager,
+  onMobileConnectionChanged,
+} from "../src/main/mobile-connection";
+import { assertAgentsOneWritesAllowed } from "../src/main/restore-write-lock";
 const fixtures = JSON.parse(
   readFileSync(
     new URL("../contracts/mobile-control/v1/fixtures.json", import.meta.url),
@@ -19,7 +25,7 @@ vi.mock("../src/main/utils", () => {
   return { ...mocked, agentsOneProfileHome: mocked.profileHome };
 });
 vi.mock("../src/main/restore-write-lock", () => ({
-  assertAgentsOneWritesAllowed: () => {},
+  assertAgentsOneWritesAllowed: vi.fn(),
 }));
 const folders: string[] = [];
 afterEach(() => {
@@ -46,9 +52,11 @@ function setup(available = true) {
     enabled: false,
     taskChannelReady: false,
     owner: fixtures.objects.OwnerSpace,
-    claims: [],
+    claims: [] as unknown[],
     devices: [],
     allowedScopes: ["conversation:read", "schedule:read"],
+    webRemoteUrl: undefined as unknown,
+    webInvitationVersion: undefined as unknown,
   };
   const request = vi.fn(
     async () =>
@@ -65,6 +73,31 @@ function setup(available = true) {
   };
 }
 describe("desktop mobile connection", () => {
+  it("guards Web issuance during restore without invalidating the active Owner tunnel", async () => {
+    const listener = vi.fn();
+    const unsubscribe = onMobileConnectionChanged(listener);
+    const execute = vi
+      .spyOn(MobileConnectionManager.prototype, "execute")
+      .mockResolvedValue({ status: { configured: true } });
+    const command = { action: "inviteWeb" } as const;
+    try {
+      vi.mocked(assertAgentsOneWritesAllowed).mockImplementationOnce(() => {
+        throw Error("restore blocked");
+      });
+      expect(() => manageMobileConnection("profile-a", command)).toThrow(
+        "restore blocked",
+      );
+      expect(execute).not.toHaveBeenCalled();
+      const result = manageMobileConnection("profile-a", command);
+      expect(isMobileConnectionChanging()).toBe(false);
+      await result;
+      expect(execute).toHaveBeenCalledExactlyOnceWith("profile-a", command);
+      expect(listener).not.toHaveBeenCalled();
+    } finally {
+      unsubscribe();
+      execute.mockRestore();
+    }
+  });
   it("registers Host trust once in the protected profile binding and never projects it to renderer", async () => {
     const s = setup();
     const signingPublicKey = generateKeyPairSync("ed25519")
@@ -153,6 +186,219 @@ describe("desktop mobile connection", () => {
         ).execute("profile-a", { action: "status" })
       ).status.configured,
     ).toBe(true);
+  });
+  it("projects a canonical Web URL from the configured Connect origin without saving it", async () => {
+    const s = setup();
+    const saved = await s.manager.execute("p", {
+      action: "save",
+      endpoint: "https://connect.example:8443",
+      managementToken: token,
+    });
+    expect(saved.status).not.toHaveProperty("webRemoteUrl");
+    const before = readFileSync(s.file, "utf8");
+    s.view.webRemoteUrl = "https://CONNECT.EXAMPLE:8443/mobile-web/";
+    s.view.webInvitationVersion = 1;
+    expect(
+      (await s.manager.execute("p", { action: "status" })).status,
+    ).toMatchObject({
+      webRemoteUrl: "https://connect.example:8443/mobile-web/",
+      webInvitationVersion: 1,
+    });
+    expect(readFileSync(s.file, "utf8")).toBe(before);
+  });
+  it("omits invalid Web advertisements without breaking App invitations or management", async () => {
+    const s = setup();
+    await s.manager.execute("p", {
+      action: "save",
+      endpoint: "https://connect.example",
+      managementToken: token,
+    });
+    s.view.enabled = true;
+    s.view.webInvitationVersion = 1;
+    for (const invalid of [
+      42,
+      "/mobile-web/",
+      "http://connect.example/mobile-web/",
+      "https://other.example/mobile-web/",
+      "https://connect.example:8443/mobile-web/",
+      Object.assign(new URL("https://connect.example/mobile-web/"), {
+        username: "fixture",
+        password: "synthetic",
+      }).href,
+      "https://@connect.example/mobile-web/",
+      "https://connect.example/mobile-web",
+      "https://connect.example/MOBILE-WEB/",
+      "https://connect.example/other/../mobile-web/",
+      "https://connect.example/%2e/mobile-web/",
+      "https://connect.example\\mobile-web/",
+      "https://connect.example/mobile-web/?",
+      "https://connect.example/mobile-web/?secret=value",
+      "https://connect.example/mobile-web/#",
+      "https://connect.example/mobile-web/#invite=value",
+    ]) {
+      s.view.webRemoteUrl = invalid;
+      const { status } = await s.manager.execute("p", { action: "status" });
+      expect(status, String(invalid)).not.toHaveProperty("webRemoteUrl");
+      expect(status).not.toHaveProperty("webInvitationVersion");
+      expect(status).toMatchObject({ configured: true, enabled: true });
+    }
+    s.request
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(s.view), {
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            invitation: "synthetic-app-invite",
+            expiresAt: "2099-01-01T00:00:00Z",
+          }),
+          { headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    const result = await s.manager.execute("p", { action: "invite" });
+    expect(result.status).not.toHaveProperty("webRemoteUrl");
+    expect(result.invitation?.invitation).toBe("synthetic-app-invite");
+  });
+  it("requires a verified Web advertisement and uses the existing profile management path without changing saved data", async () => {
+    const s = setup();
+    const profile = "profile-a";
+    const origin = "https://connect.example";
+    const admin = `${origin}/agents-one/mobile/admin/v1`;
+    const webRemoteUrl = `${origin}/mobile-web/`;
+    await s.manager.execute(profile, {
+      action: "save",
+      endpoint: origin,
+      managementToken: token,
+    });
+    const before = readFileSync(s.file, "utf8");
+    s.view.enabled = true;
+    for (const [url, version] of [
+      [webRemoteUrl, undefined],
+      [webRemoteUrl, "1"],
+      [webRemoteUrl, 2],
+      ["https://other.example/mobile-web/", 1],
+      [undefined, 1],
+    ]) {
+      s.view.webRemoteUrl = url;
+      s.view.webInvitationVersion = version;
+      s.request.mockClear();
+      await expect(
+        s.manager.execute(profile, { action: "inviteWeb" }),
+      ).rejects.toThrow("protocol_incompatible");
+      expect(s.request).toHaveBeenCalledExactlyOnceWith(
+        `${admin}/status`,
+        expect.objectContaining({ method: "GET" }),
+      );
+    }
+    s.request.mockClear();
+    await expect(
+      s.manager.execute("profile-b", { action: "inviteWeb" }),
+    ).rejects.toThrow("connection_required");
+    expect(s.request).not.toHaveBeenCalled();
+
+    s.view.webRemoteUrl = webRemoteUrl;
+    s.view.webInvitationVersion = 1;
+    s.view.enabled = false;
+    await expect(
+      s.manager.execute(profile, { action: "inviteWeb" }),
+    ).rejects.toThrow("service_unavailable");
+    expect(s.request).toHaveBeenCalledExactlyOnceWith(
+      `${admin}/status`,
+      expect.objectContaining({ method: "GET" }),
+    );
+    s.view.enabled = true;
+    const expiresAt = new Date(Date.now() + 86_400_000).toISOString();
+    const invitation = "synthetic-web-invitation";
+    const webReply = {
+      invitation,
+      expiresAt,
+      owner: s.view.owner,
+      privateField: token,
+    };
+    let reply: unknown = webReply;
+    s.request.mockImplementation(
+      async (...args: unknown[]) =>
+        new Response(
+          JSON.stringify(String(args[0]).endsWith("/status") ? s.view : reply),
+          {
+            headers: { "Content-Type": "application/json" },
+          },
+        ),
+    );
+    const result = await s.manager.execute(profile, { action: "inviteWeb" });
+    expect(result.invitation).toEqual({
+      invitation,
+      expiresAt,
+      endpoint: origin,
+    });
+    expect(result.status).toMatchObject({
+      webRemoteUrl,
+      webInvitationVersion: 1,
+    });
+    expect(JSON.stringify(result)).not.toContain(token);
+    expect(s.request).toHaveBeenLastCalledWith(
+      `${admin}/web-invitations`,
+      expect.objectContaining({
+        method: "POST",
+        redirect: "error",
+        body: "{}",
+        headers: expect.objectContaining({ Authorization: `Bearer ${token}` }),
+      }),
+    );
+    for (const invalid of [
+      null,
+      { ...webReply, invitation: "x".repeat(4097) },
+      { ...webReply, invitation: " " },
+      { ...webReply, expiresAt: "not a timestamp" },
+      { ...webReply, owner: { ...s.view.owner, spaceId: "other-space" } },
+    ]) {
+      reply = invalid;
+      await expect(
+        s.manager.execute(profile, { action: "inviteWeb" }),
+      ).rejects.toThrow("protocol_incompatible");
+    }
+    reply = { ...webReply, expiresAt: "2000-01-01T00:00:00Z" };
+    await expect(
+      s.manager.execute(profile, { action: "inviteWeb" }),
+    ).rejects.toThrow("invitation_expired");
+    reply = { ...webReply, invitation: "synthetic-android-invitation" };
+    expect(
+      (await s.manager.execute(profile, { action: "invite" })).invitation
+        ?.invitation,
+    ).toBe("synthetic-android-invitation");
+    expect(s.request).toHaveBeenLastCalledWith(
+      `${admin}/invitations`,
+      expect.objectContaining({ method: "POST", body: "{}" }),
+    );
+    expect(readFileSync(s.file, "utf8")).toBe(before);
+  });
+  it("projects only the recognized Web claim channel and never the claim proof", async () => {
+    const s = setup();
+    const claim = {
+      state: "pending",
+      expiresAt: "2099-01-01T00:00:00Z",
+      deviceLabel: "Phone",
+      verificationPhrase: "same phrase",
+      claimProof: "secret-proof",
+    };
+    s.view.claims = [
+      { ...claim, id: "web", channel: "web" },
+      { ...claim, id: "app" },
+      { ...claim, id: "unknown", channel: "future-channel" },
+    ];
+    const { status } = await s.manager.execute("p", {
+      action: "save",
+      endpoint: "https://connect.example",
+      managementToken: token,
+    });
+    expect(status.claims?.map(({ id, channel }) => [id, channel])).toEqual([
+      ["web", "web"],
+      ["app", undefined],
+      ["unknown", undefined],
+    ]);
+    expect(JSON.stringify(status)).not.toContain(claim.claimProof);
   });
   it("rejects insecure endpoints and unavailable protection before saving", async () => {
     const s = setup();

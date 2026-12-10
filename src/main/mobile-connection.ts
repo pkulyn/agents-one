@@ -114,7 +114,27 @@ function endpoint(value: unknown): string {
     throw Error("invalid_input");
   return url.origin;
 }
-function status(value: unknown): Omit<MobileConnectionStatus, "configured"> {
+function normalizeWebRemoteUrl(
+  value: unknown,
+  connectEndpoint: string,
+): string | undefined {
+  if (typeof value !== "string" || value.length > 2048) return;
+  const candidate = value.trim();
+  // Check the literal path and delimiters before WHATWG URL normalization.
+  const match = /^https:\/\/[^/?#\\@\s]+(\/mobile-web\/)$/i.exec(candidate);
+  if (match?.[1] !== "/mobile-web/") return;
+  try {
+    const url = new URL(candidate);
+    if (url.origin === endpoint(connectEndpoint)) return url.href;
+  } catch {
+    // An invalid optional advertisement does not disable Android management.
+  }
+  return undefined;
+}
+function status(
+  value: unknown,
+  connectEndpoint?: string,
+): Omit<MobileConnectionStatus, "configured"> {
   if (!value || typeof value !== "object") throw Error("protocol_incompatible");
   const data = value as Record<string, unknown>;
   if (
@@ -152,8 +172,15 @@ function status(value: unknown): Omit<MobileConnectionStatus, "configured"> {
     label: string;
     online: boolean;
   };
+  const webRemoteUrl = connectEndpoint
+    ? normalizeWebRemoteUrl(data.webRemoteUrl, connectEndpoint)
+    : undefined;
   return {
     protocolVersion: "mobile-control/1.0",
+    ...(webRemoteUrl ? { webRemoteUrl } : {}),
+    ...(webRemoteUrl && data.webInvitationVersion === 1
+      ? { webInvitationVersion: 1 }
+      : {}),
     enabled: data.enabled,
     taskChannelReady: data.taskChannelReady,
     owner: {
@@ -169,6 +196,7 @@ function status(value: unknown): Omit<MobileConnectionStatus, "configured"> {
       verificationPhrase: c.verificationPhrase,
       expiresAt: c.expiresAt,
       state: c.state,
+      ...(c.channel === "web" ? { channel: "web" as const } : {}),
     })),
     devices: data.devices.map((d) => ({
       deviceId: d.deviceId,
@@ -389,6 +417,7 @@ export class MobileConnectionManager {
         "save",
         "enabled",
         "invite",
+        "inviteWeb",
         "approve",
         "reject",
         "revoke",
@@ -429,7 +458,10 @@ export class MobileConnectionManager {
         ownerId: "",
         spaceId: "",
       };
-      const verified = status(await this.remote(config, "GET", "/status"));
+      const verified = status(
+        await this.remote(config, "GET", "/status"),
+        config.endpoint,
+      );
       if (
         saved &&
         (saved.endpoint !== config.endpoint ||
@@ -449,7 +481,10 @@ export class MobileConnectionManager {
     if (!saved) throw Error("connection_required");
     let current: Omit<MobileConnectionStatus, "configured">;
     try {
-      current = status(await this.remote(saved, "GET", "/status"));
+      current = status(
+        await this.remote(saved, "GET", "/status"),
+        saved.endpoint,
+      );
     } catch (error) {
       if (command.action === "status")
         return {
@@ -470,18 +505,35 @@ export class MobileConnectionManager {
       return {
         status: { ...current, configured: true, endpoint: saved.endpoint },
       };
-    if (command.action === "invite") {
-      const value = (await this.remote(saved, "POST", "/invitations", {})) as {
-        invitation: string;
-        expiresAt: string;
-      };
+    if (command.action === "invite" || command.action === "inviteWeb") {
+      const web = command.action === "inviteWeb";
+      if (web && (!current.webRemoteUrl || current.webInvitationVersion !== 1))
+        throw Error("protocol_incompatible");
+      if (web && !current.enabled) throw Error("service_unavailable");
+      const value = (await this.remote(
+        saved,
+        "POST",
+        web ? "/web-invitations" : "/invitations",
+        {},
+      )) as {
+        invitation?: unknown;
+        expiresAt?: unknown;
+        owner?: { ownerId?: unknown; spaceId?: unknown };
+      } | null;
       if (
-        typeof value.invitation !== "string" ||
+        typeof value?.invitation !== "string" ||
         value.invitation.length > 4096 ||
         typeof value.expiresAt !== "string" ||
-        !Number.isFinite(Date.parse(value.expiresAt))
+        (web &&
+          (!value.invitation.trim() ||
+            value.expiresAt.length > 64 ||
+            value.owner?.ownerId !== saved.ownerId ||
+            value.owner?.spaceId !== saved.spaceId))
       )
         throw Error("protocol_incompatible");
+      const expires = Date.parse(value.expiresAt);
+      if (!Number.isFinite(expires)) throw Error("protocol_incompatible");
+      if (web && expires <= Date.now()) throw Error("invitation_expired");
       return {
         status: { ...current, configured: true, endpoint: saved.endpoint },
         invitation: {
@@ -530,7 +582,7 @@ export class MobileConnectionManager {
       else
         response = await this.remote(saved, "DELETE", `/devices/${command.id}`);
     }
-    const next = status(response);
+    const next = status(response, saved.endpoint);
     if (
       next.owner!.ownerId !== saved.ownerId ||
       next.owner!.spaceId !== saved.spaceId
@@ -572,7 +624,9 @@ export function manageMobileConnection(
   const name = profile || getActiveProfileNameSync();
   const home = agentsOneProfileHome(name); // Existing validation prevents arbitrary profile paths.
   if (command?.action !== "status") assertAgentsOneWritesAllowed();
-  if (command?.action === "status") return manager.execute(home, command);
+  // Issuing a Web invitation changes neither the Owner binding nor existing grants.
+  if (command?.action === "status" || command?.action === "inviteWeb")
+    return manager.execute(home, command);
   pendingConnectionChanges++;
   notifyMobileConnectionChanged();
   return manager.execute(home, command).finally(() => {

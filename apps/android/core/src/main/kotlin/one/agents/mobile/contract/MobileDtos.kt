@@ -82,6 +82,8 @@ data class Runtime(
     val id: String,
     val name: String,
     val category: String,
+    val kind: String? = null,
+    val preferred: Boolean? = null,
     val color: String? = null,
     val avatar: String? = null,
     val healthy: Boolean,
@@ -141,7 +143,11 @@ data class Conversation(
     val allowedActions: List<String>,
     val restrictionReason: String? = null,
     val model: String? = null,
-    val accessMode: String? = null
+    val accessMode: String? = null,
+    val accessModePolicyIds: List<String>? = null,
+    val canChooseModel: Boolean? = null,
+    val recentMessages: JsonObject? = null,
+    val contextUsage: JsonObject? = null
 )
 
 @Serializable
@@ -258,6 +264,7 @@ data class OperationResult(
     val turnId: String? = null,
     val messageId: String? = null,
     val conversationId: String? = null,
+    val conversationRevision: String? = null,
     val scheduleId: String? = null,
     val runId: String? = null,
     val disposition: String? = null,
@@ -356,6 +363,16 @@ typealias PairingClaimInput = JsonObject
 typealias ExchangeInput = JsonObject
 
 typealias RefreshInput = JsonObject
+
+@Serializable
+data class ConversationModelOptions(
+    val items: List<JsonObject>,
+    val selectedId: String?
+)
+
+typealias SetConversationModelInput = JsonObject
+
+typealias SetConversationAccessModeInput = JsonObject
 
 typealias CreateConversationInput = JsonObject
 

@@ -4,6 +4,7 @@ import {
 } from "../shared/runtime-event-retention";
 import { existsSync, readFileSync } from "fs";
 import { join } from "path";
+import { validConversationModelId } from "../shared/conversation-model-id";
 import {
   getActiveProfileNameSync,
   agentsOneProfileHome,
@@ -128,6 +129,7 @@ const CONVERSATION_KEYS = [
   "workspace",
   "workspaceId",
   "accessMode",
+  "modelChoice",
   "branch",
   "messageCount",
   "messages",
@@ -675,6 +677,7 @@ function normalizeConversation(
       record.accessMode === "analysis" || record.accessMode === "full_access"
         ? record.accessMode
         : "auto",
+    modelChoice: modelChoice(record.modelChoice),
     branch: cleanBranch(record.branch),
     messageCount: messages.length,
     messages,
@@ -713,6 +716,7 @@ function summaryFromConversation(
     workspace: conversation.workspace,
     workspaceId: conversation.workspaceId,
     accessMode: conversation.accessMode,
+    modelChoice: conversation.modelChoice,
     branch: conversation.branch,
     messageCount: conversation.messageCount,
   };
@@ -1212,6 +1216,84 @@ export function patchRuntimeConversation(
   writeStore(profile, data);
   return value;
 }
+/** Compare-and-set only the next-turn mode; leave the native session and transcript untouched. */
+export function setRuntimeConversationAccessMode(
+  id: string,
+  accessMode: NonNullable<RuntimeConversation["accessMode"]>,
+  expectedRevision: string,
+  profile?: string,
+): RuntimeConversation {
+  const data = readStore(profile);
+  const value = data.conversations.find((item) => item.id === id);
+  if (!value)
+    throw Object.assign(Error("resource_not_found"), {
+      code: "resource_not_found",
+      status: 404,
+    });
+  assertRevision(value.revision, expectedRevision);
+  if (!["auto", "analysis", "full_access"].includes(accessMode))
+    throw Error("invalid_input");
+  if (value.activeRuntimeRunId)
+    throw Object.assign(Error("run_active"), {
+      code: "run_active",
+      status: 409,
+    });
+  if ((value.accessMode ?? "auto") !== accessMode) {
+    value.accessMode = accessMode;
+    value.updatedAt = Date.now();
+    writeStore(profile, data);
+  }
+  return value;
+}
+
+function modelChoice(value: unknown): RuntimeConversation["modelChoice"] {
+  const candidate = value as Partial<
+    NonNullable<RuntimeConversation["modelChoice"]>
+  > | null;
+  return candidate &&
+    validConversationModelId(candidate.id) &&
+    typeof candidate.selectedAt === "number" &&
+    Number.isSafeInteger(candidate.selectedAt) &&
+    candidate.selectedAt > 0
+    ? { id: candidate.id, selectedAt: candidate.selectedAt }
+    : undefined;
+}
+
+/** Validate the current Runtime catalogue inside the revision-checked write. */
+export function setRuntimeConversationModelChoice(
+  id: string,
+  selectedId: string,
+  expectedRevision: string,
+  isAvailable: (value: RuntimeConversation, modelId: string) => boolean,
+  profile?: string,
+): RuntimeConversation {
+  const data = readStore(profile);
+  const value = data.conversations.find((item) => item.id === id);
+  if (!value)
+    throw Object.assign(Error("resource_not_found"), {
+      code: "resource_not_found",
+      status: 404,
+    });
+  assertRevision(value.revision, expectedRevision);
+  if (value.activeRuntimeRunId)
+    throw Object.assign(Error("run_active"), {
+      code: "run_active",
+      status: 409,
+    });
+  const next = modelChoice({ id: selectedId, selectedAt: Date.now() });
+  if (!next || !isAvailable(value, next.id))
+    throw Object.assign(Error("invalid_input"), {
+      code: "invalid_input",
+      status: 422,
+    });
+  if (value.modelChoice?.id !== next.id) {
+    value.modelChoice = next;
+    value.updatedAt = next.selectedAt;
+    writeStore(profile, data);
+  }
+  return value;
+}
+
 export function patchQuickChat(
   id: string,
   patch: RuntimeConversationPatch,

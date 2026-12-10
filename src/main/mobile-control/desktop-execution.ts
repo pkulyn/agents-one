@@ -11,12 +11,14 @@ import {
   getRuntimeConversation,
 } from "../runtime-conversation-store";
 import { getActiveProfileNameSync } from "../utils";
+import { desktopComposerDefault } from "./desktop-composer-default";
 import {
   deriveAgentTransport,
   type AgentRuntimeDefinition,
 } from "../../shared/agent-runtimes";
 import type { RuntimeConversation } from "../../shared/runtime-conversations";
 import { DesktopMobileCatalog } from "./desktop-catalog";
+import { sharedConversationModels } from "./conversation-models";
 import type { DesktopConversationRepository } from "./desktop-conversations";
 import type {
   OwnerExecutionBackend,
@@ -69,6 +71,7 @@ export function createDesktopMobileCatalog(
           fail("profile_inactive");
         return listAgentRuntimes();
       },
+      preferredRuntimeId: () => desktopComposerDefault(profile),
       projects: () => repository.projects(),
       policies: () => policies.list(),
     },
@@ -230,6 +233,16 @@ export function createDesktopExecutionBackend(
     authorize,
     start: (runtimeId, input, options) => {
       const runtime = listAgentRuntimes().find((item) => item.id === runtimeId);
+      if (
+        input.model &&
+        !sharedConversationModels(runtime).some(
+          (option) => option.id === input.model,
+        )
+      )
+        throw Object.assign(Error("invalid_input"), {
+          code: "invalid_input",
+          status: 422,
+        });
       return startAgentRuntimeTask(
         runtimeId,
         { ...input, profile },

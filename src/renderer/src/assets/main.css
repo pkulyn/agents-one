@@ -13306,6 +13306,116 @@ button.task-collaboration-inline-avatar:focus-visible {
   color: var(--text-primary);
 }
 
+.mobile-connection-header,
+.mobile-connection-context,
+.mobile-connection-android > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.mobile-connection-header h3,
+.mobile-connection-context label,
+.mobile-connection-android > summary > span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mobile-connection-header h3 {
+  margin: 0 0 8px;
+}
+
+.mobile-connection-service {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 3px 9px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.mobile-connection-service[data-available="true"] {
+  background: var(--success-bg);
+}
+
+.mobile-connection-web {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  padding: 22px 14px;
+  border: 1px solid var(--border-bright);
+  border-radius: 12px;
+  background: var(--bg-secondary);
+  text-align: center;
+}
+
+.mobile-connection-qr {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+.mobile-connection-web-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.mobile-connection-web-claims {
+  display: grid;
+  justify-self: stretch;
+  gap: 8px;
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.mobile-connection-web-claims h5 {
+  margin: 0;
+}
+
+.mobile-connection-web button[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.mobile-connection-android,
+.mobile-connection-setup {
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+}
+
+.mobile-connection-android > summary,
+.mobile-connection-setup > summary {
+  cursor: pointer;
+}
+
+.mobile-connection-android > summary {
+  list-style: none;
+}
+
+.mobile-connection-android > summary::-webkit-details-marker {
+  display: none;
+}
+
+.mobile-connection-android > summary > span:last-child {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.mobile-connection-android[open] > summary > span:last-child > svg {
+  transform: rotate(90deg);
+}
+
+.mobile-connection-android[open] > summary,
+.mobile-connection-setup[open] > summary {
+  margin-bottom: 12px;
+}
+
 /* Log file selector tabs (Logs & Diagnostics). */
 .settings-log-tabs {
   display: flex;

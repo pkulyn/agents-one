@@ -32,7 +32,7 @@ export function createDesktopMobileRunReader(
       },
       native: async (id) => {
         guard();
-        const value = await getAgentRuntimeRun(id);
+        const value = await getAgentRuntimeRun(id, { historyRead: true });
         guard();
         return value;
       },

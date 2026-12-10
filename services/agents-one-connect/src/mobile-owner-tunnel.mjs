@@ -314,6 +314,20 @@ export function createMobileOwnerTunnel({
         const pending = peer.pending.get(frame.requestId);
         if (!pending) return;
         authorizeDevice(pending.deviceId, pending.grantRevision);
+        if (pending.checkBrowserSession) {
+          try {
+            pending.checkBrowserSession();
+          } catch (error) {
+            send(peer, { type: "cancel_request", requestId: frame.requestId });
+            finish(
+              peer,
+              frame.requestId,
+              error.status || 401,
+              failure(error.code),
+            );
+            return;
+          }
+        }
         if (frame.type === "end") {
           if (pending.download) {
             if (
@@ -419,8 +433,17 @@ export function createMobileOwnerTunnel({
           });
           pending.res.flushHeaders();
           return;
-        } else if (pending.route.responseSchema)
+        } else if (pending.route.responseSchema) {
           validate(pending.route.responseSchema, frame.body);
+          if (
+            pending.checkBrowserSession &&
+            pending.route.operationId === "getRuntimeAvatar" &&
+            (frame.status !== 200 ||
+              frame.body.runtimeId !== pending.route.params.id ||
+              frame.body.id !== pending.route.params.avatarId)
+          )
+            throw tunnelError("protocol_incompatible");
+        }
         finish(peer, frame.requestId, frame.status, frame.body);
       } catch {
         socket.close(4000, "invalid owner frame");
@@ -475,15 +498,26 @@ export function createMobileOwnerTunnel({
         ? peer.ownerView
         : null;
     },
-    async forward(req, res, url, device) {
+    async forward(req, res, url, device, browserSession) {
       const route = resolveBusinessRoute(req.method, url.pathname);
       if (
         !route ||
+        (browserSession && !browserSession.operations.has(route.operationId)) ||
+        (!browserSession &&
+          [
+            "setConversationAccessMode",
+            "listConversationModels",
+            "setConversationModel",
+          ].includes(route.operationId)) ||
         route.params.ownerId !== device.ownerId ||
         route.params.spaceId !== device.spaceId
       )
         throw tunnelError("resource_not_found", 404);
-      if (route.scope && !device.scopes.includes(route.scope))
+      const scope =
+        browserSession && route.operationId === "getRuntimeAvatar"
+          ? "conversation:read"
+          : route.scope;
+      if (scope && !device.scopes.includes(scope))
         throw tunnelError("scope_denied", 403);
       if (
         route.operationId === "cancelRun" &&
@@ -493,6 +527,14 @@ export function createMobileOwnerTunnel({
       )
         throw tunnelError("scope_denied", 403);
       const query = Object.fromEntries(url.searchParams);
+      if (
+        !browserSession &&
+        ((route.operationId === "getBootstrap" &&
+          Object.hasOwn(query, "web")) ||
+          (route.operationId === "createConversation" &&
+            Object.hasOwn(query, "initialRevision")))
+      )
+        throw tunnelError("invalid_input", 422);
       if ([...url.searchParams.keys()].length !== Object.keys(query).length)
         throw tunnelError("invalid_input");
       const chunks = [];
@@ -512,6 +554,7 @@ export function createMobileOwnerTunnel({
       }
       const headers = Object.fromEntries(
         ["if-match", "idempotency-key", "x-client-mutation-id", "last-event-id"]
+          .filter((key) => !browserSession || key !== "last-event-id")
           .filter((key) => req.headers[key] !== undefined)
           .map((key) => [key, req.headers[key]]),
       );
@@ -525,15 +568,47 @@ export function createMobileOwnerTunnel({
         throw tunnelError("invalid_input");
       validateRequest(route, headers, body, query);
       authorizeDevice(device.deviceId, device.grantRevision);
+      browserSession?.check();
       const rateKey = `${device.deviceId}:${route.mutation ? "write" : "read"}`;
       for (const [key, value] of rates)
         if (value.start + 60_000 <= now()) rates.delete(key);
-      const rate = rates.get(rateKey) || { start: now(), count: 0 };
+      const rate = rates.get(rateKey) || {
+        start: now(),
+        count: 0,
+        reserved: new Map(),
+      };
+      const webRead = browserSession && !route.mutation;
+      // Assessment, receipts, first task page, and active task reads each have
+      // four slots that other groups cannot consume. They may borrow from the
+      // common pool; the combined per-device limit is still sixty.
+      const group = webRead
+        ? route.operationId === "getBootstrap"
+          ? "bootstrap"
+          : route.operationId === "listOperations" && query.clientMutationId
+            ? "receipt"
+            : route.operationId === "listConversations" && !query.cursor
+              ? "task-list"
+              : route.operationId === "getConversation" ||
+                  route.operationId === "getRun"
+                ? "task-detail"
+                : undefined
+        : undefined;
+      const reserved = group ? (rate.reserved.get(group) ?? 0) : 4;
+      const useReserve = !!group && reserved < 4;
+      const limit = route.mutation ? 10 : webRead ? 44 : 60;
       if (
-        ++rate.count > (route.mutation ? 10 : 60) ||
+        (!useReserve && rate.count >= limit) ||
         (!rates.has(rateKey) && rates.size >= 4096)
-      )
+      ) {
+        if (browserSession && !route.mutation)
+          res.setHeader(
+            "Retry-After",
+            Math.max(1, Math.ceil((rate.start + 60_000 - now()) / 1000)),
+          );
         throw tunnelError("rate_limited", 429);
+      }
+      if (group && useReserve) rate.reserved.set(group, reserved + 1);
+      else rate.count++;
       rates.set(rateKey, rate);
       const peer = peers.get(device.ownerId);
       // A confirmed, unexpired connection may be refreshing its grant lease.
@@ -564,7 +639,11 @@ export function createMobileOwnerTunnel({
           throw tunnelError("owner_offline", 503);
       }
       authorizeDevice(device.deviceId, device.grantRevision);
-      if (Date.parse(device.credentials.accessExpiresAt) <= now())
+      browserSession?.check();
+      const accessExpiresAt =
+        browserSession?.expiresAt ??
+        Date.parse(device.credentials.accessExpiresAt);
+      if (accessExpiresAt <= now())
         throw tunnelError("credential_expired", 401);
       if (
         peers.get(device.ownerId) !== peer ||
@@ -589,14 +668,11 @@ export function createMobileOwnerTunnel({
         headers,
         requestId,
         nonce: randomUUID(),
-        expiresAt: Math.min(
-          now() + 30_000,
-          Date.parse(device.credentials.accessExpiresAt),
-        ),
+        expiresAt: Math.min(now() + 30_000, accessExpiresAt),
       };
-      const accessExpiresAt = Date.parse(device.credentials.accessExpiresAt);
       const pending = {
         res,
+        checkBrowserSession: browserSession?.check,
         deviceId: device.deviceId,
         grantRevision: device.grantRevision,
         route,
@@ -616,6 +692,7 @@ export function createMobileOwnerTunnel({
         guard: setInterval(() => {
           try {
             authorizeDevice(device.deviceId, device.grantRevision);
+            browserSession?.check();
             if (accessExpiresAt <= now())
               throw tunnelError("credential_expired", 401);
           } catch (error) {

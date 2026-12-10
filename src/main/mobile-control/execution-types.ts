@@ -1,3 +1,5 @@
+import type { ConversationAccessMode } from "../../shared/conversation-access-mode";
+import type { EnforcedDesktopExecutionPolicy } from "./desktop-execution";
 import type {
   AgentRuntimeDefinition,
   AgentRuntimeRun,
@@ -48,6 +50,8 @@ export interface ApprovedExecution {
   policyId: string;
   runtime: AgentRuntimeDefinition;
   projectId?: string;
+  /** Desktop policy choice, distinct from a transport that enforces read-only. */
+  selectedAccessMode?: ConversationAccessMode;
   /** Main policy provider must supply an enforced, Runtime/project-bound policy. */
   task: Pick<
     AgentRuntimeTaskInput,
@@ -68,6 +72,11 @@ export interface ApprovedExecution {
   >;
 }
 export interface OwnerExecutionBackend {
+  /** Only for trusted freshly listed catalogue rows; never used for dispatch. */
+  describeListed?(
+    policy: EnforcedDesktopExecutionPolicy,
+    runtime: AgentRuntimeDefinition,
+  ): ApprovedExecution | undefined;
   authorize(
     policyId: string,
     runtimeId: string,

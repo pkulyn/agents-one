@@ -38,7 +38,7 @@ export function createDesktopMobileArtifacts(
     ledger.dataEpoch,
     {
       guard,
-      getRun: (id) => getAgentRuntimeRun(id),
+      getRun: (id) => getAgentRuntimeRun(id, { historyRead: true }),
       resolvePath: (runId, artifactId) =>
         resolveAgentRuntimeArtifactPath(runId, artifactId),
       knownRuns: async () => {

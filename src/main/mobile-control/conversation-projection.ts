@@ -5,6 +5,11 @@ import {
 } from "../../shared/runtime-conversations";
 import type { TaskCollaborationRecord } from "../../shared/task-collaboration";
 import { redactSensitiveText } from "../../shared/redaction";
+import {
+  conversationContextUsage,
+  lastConversationExecution,
+  type ConversationContextUsage,
+} from "../../shared/conversation-composer-evidence";
 
 export type Json = Record<string, unknown>;
 export interface SourceMessage {
@@ -26,6 +31,12 @@ export interface SourceConversation {
   runtimeId: string;
   runtimeName: string;
   runtimeAvatar?: string | null;
+  composer?: {
+    accessMode: NonNullable<RuntimeConversation["accessMode"]>;
+    model?: string;
+    modelChoice?: NonNullable<RuntimeConversation["modelChoice"]>;
+    contextUsage?: ConversationContextUsage;
+  };
   projectId?: string;
   revision?: string;
   pinned: boolean;
@@ -76,9 +87,37 @@ export function publicConversationPreview(
   }
   return null;
 }
+function runtimeComposer(
+  value: RuntimeConversation,
+): NonNullable<SourceConversation["composer"]> {
+  const reportedMessage = lastConversationExecution(value.messages);
+  const execution = reportedMessage?.execution;
+  const reportedModel = execution?.actualModel ?? execution?.model;
+  const model = reportedModel?.id?.trim()
+    ? publicPlatformText(
+        [reportedModel.provider, reportedModel.id].filter(Boolean).join(" / "),
+      )
+        .trim()
+        .slice(0, 512)
+    : undefined;
+  const contextUsage = conversationContextUsage({
+    messages: value.messages,
+    model: reportedModel,
+    usage: execution?.usage,
+    usageReportedAt: reportedMessage?.createdAt ?? 0,
+    local: value.runtimeLocation === "local",
+  });
+  return {
+    accessMode: value.accessMode ?? "auto",
+    ...(value.modelChoice && { modelChoice: value.modelChoice }),
+    ...(model && { model }),
+    ...(contextUsage && { contextUsage }),
+  };
+}
 export function projectRuntimeConversation(
   value: RuntimeConversation,
   projectId = value.workspaceId,
+  includeComposer = false,
 ): SourceConversation {
   return {
     id: value.id,
@@ -87,6 +126,7 @@ export function projectRuntimeConversation(
     runtimeId: value.runtimeId,
     runtimeName: value.runtimeName,
     runtimeAvatar: value.runtimeAvatar,
+    ...(includeComposer && { composer: runtimeComposer(value) }),
     projectId,
     revision: value.revision ?? "1",
     pinned: value.pinned === true,
@@ -159,9 +199,11 @@ export function projectCollaboration(
   value: TaskCollaborationRecord,
   linked?: SourceConversation,
 ): SourceConversation {
-  if (linked)
+  if (linked) {
+    const { composer: ignoredComposer, ...original } = linked;
+    void ignoredComposer;
     return {
-      ...linked,
+      ...original,
       revision: undefined,
       updatedAt: Math.max(
         linked.updatedAt,
@@ -180,6 +222,7 @@ export function projectCollaboration(
       manageable: false,
       restrictionReason: "requires_owner_action",
     };
+  }
   return {
     id: value.taskId,
     sourceKind: "collaboration",
@@ -211,7 +254,13 @@ export function projectCollaboration(
   };
 }
 export interface ConversationRepository {
-  list(): SourceConversation[];
+  list(composerFor?: string): SourceConversation[];
+  setModelChoice?(id: string, modelId: string, revision: string): void;
+  setAccessMode?(
+    id: string,
+    accessMode: NonNullable<RuntimeConversation["accessMode"]>,
+    revision: string,
+  ): void;
   patch(
     id: string,
     patch: {

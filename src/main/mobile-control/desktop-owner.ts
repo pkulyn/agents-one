@@ -8,6 +8,7 @@ import {
 import { getActiveProfileNameSync, agentsOneProfileHome } from "../utils";
 import { isAgentsOneRestoreWriteLocked } from "../restore-write-lock";
 import { DesktopConversationRepository } from "./desktop-conversations";
+import { listAgentRuntimes } from "../agent-runtimes";
 import { MobileOwnerLedgerClient } from "./owner-ledger-client";
 import { MobileConversationController } from "./conversation-controller";
 import { isTaskScheduleRunnerOnline } from "../task-schedules";
@@ -76,7 +77,10 @@ export function startDesktopMobileOwner(
       isAgentsOneRestoreWriteLocked() || isMobileConnectionChanging(),
     binding: (scope) => mobileOwnerBinding(scope.profile),
     handler: async (scope, binding) => {
-      const repository = new DesktopConversationRepository(scope.profile);
+      const repository = new DesktopConversationRepository(
+        scope.profile,
+        (id) => listAgentRuntimes().find((runtime) => runtime.id === id),
+      );
       if (repository.home !== scope.home) throw Error("profile_inactive");
       const ledger = new MobileOwnerLedgerClient(
         mobileOwnerLedgerPath(
@@ -170,7 +174,7 @@ export function startDesktopMobileOwner(
         sourceGuard,
         () =>
           catalog
-            .snapshot()
+            .readSnapshot()
             .policies.some((policy) => policy.enforced === true),
         () => isTaskScheduleRunnerOnline(scope.profile),
         artifacts,
@@ -188,7 +192,15 @@ export function startDesktopMobileOwner(
           return controller.status();
         },
         handle: async (request) => {
-          await refreshDesktopExecutionApprovals(scope.profile, repository);
+          // Reads show verified evidence that is already available; they must
+          // not queue behind the provider CLI. The timer and write gates still
+          // refresh it, and native bootstrap keeps the same refresh semantics.
+          if (
+            request.method !== "GET" ||
+            (request.operationId === "getBootstrap" &&
+              request.query.web !== "true")
+          )
+            await refreshDesktopExecutionApprovals(scope.profile, repository);
           return controller.handle(request);
         },
         dispose: () => {

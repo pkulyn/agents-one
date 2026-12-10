@@ -119,6 +119,8 @@ export interface RuntimeConversationSummary {
   workspaceId?: string;
   /** Permission selected for this conversation or scheduled execution. */
   accessMode?: "auto" | "analysis" | "full_access";
+  /** Model override verified for this conversation, not a Runtime default. */
+  modelChoice?: { id: string; selectedAt: number };
   branch?: ConversationBranchRef;
   messageCount: number;
 }

@@ -45,8 +45,23 @@ export default {
     "After pairing, manage conversations and schedules on your phone and start tasks with agents configured on this computer.",
   advancedRecovery: "Advanced: task recovery",
   connectionSetup: "Connection service settings",
-  description:
-    "Pair the Android app and manage connected phones. Choose the agent, project and execution mode when starting a task on your phone.",
+  description: "Continue this computer’s tasks on your phone.",
+  webTitle: "Browser access QR code",
+  webHint:
+    "Scan with WeChat, your browser, or your phone camera. First-time access must be approved on this computer.",
+  webPreparing: "Preparing QR code…",
+  webRetry: "Try again",
+  webRegenerate: "Generate a new link",
+  webCopy: "Copy link",
+  webQrLabel: "Browser pairing QR code",
+  webPending: "Browser requests awaiting approval",
+  webUnsupported:
+    "This connection service does not support Web invitations. You can still pair the Android app.",
+  webInviteFailed:
+    "Could not create a usable scan link. Try generating it again.",
+  webCopyFailed: "Could not copy the link. Scan the QR code instead.",
+  androidTitle: "Android app access",
+  androidOpen: "App pairing",
   endpoint: "Connection service HTTPS address",
   token: "Owner management key",
   save: "Save and connect",
@@ -59,7 +74,9 @@ export default {
   enabledHint:
     "Disabling blocks phone requests and expires pending invitations. Existing tasks and schedules keep running.",
   owner: "Data space",
-  ready: "Connection management is available",
+  ready: "Connection service available",
+  serviceUnavailable: "Connection service unavailable",
+  serviceNotConfigured: "Connection service not configured",
   taskPending:
     "The desktop task channel is not ready. Keep the desktop running and check its connection.",
   invite: "Create invitation",
@@ -72,7 +89,6 @@ export default {
   instructions:
     "In the Android app, open Account, enter this HTTPS address and invitation, then compare the verification phrase on both screens before approving.",
   pending: "Waiting for approval",
-  noPending: "No pairing requests",
   phrase: "Verification phrase",
   match: "I checked that the phone displays this phrase",
   permissions: "Access permissions",

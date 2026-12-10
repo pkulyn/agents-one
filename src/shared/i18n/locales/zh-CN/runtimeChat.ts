@@ -283,6 +283,7 @@ export default {
     },
   },
   permissions: {
+    saveFailed: "未能更改执行策略，请确认当前策略后再试。",
     manage: "管理本轮任务权限",
     auto: "自动",
     readOnly: "只读",

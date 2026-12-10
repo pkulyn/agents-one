@@ -392,6 +392,8 @@ interface RuntimeRunRecord {
     hasRecoveryReceipt?: boolean;
     restoredProfile?: string;
     restoredSnapshotObserved?: boolean;
+    restoredActiveObserved?: boolean;
+    historyReplay?: boolean;
     collaboration?: {
       taskId: string;
       assignmentId: string;
@@ -427,6 +429,7 @@ export interface AgentRuntimeRunFinishedEvent {
   status: Exclude<AgentRuntimeRun["status"], "running">;
   error?: string;
   completedAt: number;
+  historyReplay?: true;
 }
 
 const runtimeRuns = new Map<string, RuntimeRunRecord>();
@@ -6406,6 +6409,7 @@ function finishRuntimeRun(
       status,
       ...(record.run.error ? { error: record.run.error } : {}),
       completedAt: record.run.completedAt ?? Date.now(),
+      ...(record.remoteGateway?.historyReplay ? { historyReplay: true } : {}),
     };
     setImmediate(() => {
       for (const listener of runtimeRunFinishedListeners) {
@@ -8443,6 +8447,7 @@ function runtimeRunForControl(runId: string): RuntimeRunRecord | undefined {
 
 export async function getAgentRuntimeRun(
   runId: string,
+  options?: { historyRead?: boolean },
 ): Promise<AgentRuntimeRun | null> {
   const record = runtimeRunForControl(runId);
   if (!record) return null;
@@ -8466,6 +8471,17 @@ export async function getAgentRuntimeRun(
         throw new Error("Gateway 返回的运行标识与恢复记录不一致。");
       }
       const gateway = record.remoteGateway;
+      // A restored receipt starts as provisionally running. If a background
+      // history scan first finds a terminal snapshot, it did not observe a
+      // live completion. The result still belongs in history and the API.
+      if (gateway.restoredProfile) {
+        if (remoteRun.status === "running") {
+          gateway.restoredActiveObserved = true;
+          gateway.historyReplay = false;
+        } else if (options?.historyRead && !gateway.restoredActiveObserved) {
+          gateway.historyReplay = true;
+        }
+      }
       if (
         gateway.restoredProfile &&
         !gateway.restoredSnapshotObserved &&
