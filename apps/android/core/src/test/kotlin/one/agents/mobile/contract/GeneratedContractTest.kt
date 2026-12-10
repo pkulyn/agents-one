@@ -39,6 +39,7 @@ class GeneratedContractTest {
         json.decodeFromJsonElement<DeviceGrant>(objects["DeviceGrant"]!!)
         json.decodeFromJsonElement<PairingClaim>(objects["PairingClaim"]!!)
         json.decodeFromJsonElement<Credentials>(objects["Credentials"]!!)
+        json.decodeFromJsonElement<ConversationModelOptions>(objects["ConversationModelOptions"]!!)
         json.decodeFromJsonElement<MessageUpsert>(objects["MessageUpsert"]!!)
         json.decodeFromJsonElement<ScheduleSummary>(objects["ScheduleSummary"]!!)
         json.decodeFromJsonElement<ConversationPage>(objects["ConversationPage"]!!)

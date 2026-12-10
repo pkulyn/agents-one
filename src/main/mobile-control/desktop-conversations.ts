@@ -11,6 +11,8 @@ import {
   listQuickChats,
   patchQuickChat,
   patchRuntimeConversation,
+  setRuntimeConversationAccessMode,
+  setRuntimeConversationModelChoice,
 } from "../runtime-conversation-store";
 import { listTaskCollaborations } from "../task-collaboration-store";
 import { projectFolderIdForPath } from "../project-folders";
@@ -38,6 +40,8 @@ import {
   type SourceConversation,
   type SourceMessage,
 } from "./conversation-projection";
+import type { AgentRuntimeDefinition } from "../../shared/agent-runtimes";
+import { canUseSharedConversationModel } from "./conversation-models";
 
 function fail(code: string, status = 409): never {
   throw Object.assign(Error(code), { code, status });
@@ -104,7 +108,12 @@ function projectMessages(
 /** Profile-bound reads never borrow the active-profile connection or caches. */
 export class DesktopConversationRepository implements ConversationRepository {
   readonly home: string;
-  constructor(readonly profile: string) {
+  constructor(
+    readonly profile: string,
+    private readonly runtimeForModel?: (
+      id: string,
+    ) => AgentRuntimeDefinition | undefined,
+  ) {
     this.home = agentsOneProfileHome(profile);
   }
   projects(): Project[] {
@@ -310,7 +319,7 @@ export class DesktopConversationRepository implements ConversationRepository {
       desktopDb?.close();
     }
   }
-  list(): SourceConversation[] {
+  list(composerFor?: string): SourceConversation[] {
     // Validate the original shape before using legacy readers that deliberately tolerate corruption in the desktop UI.
     readCollection(
       join(this.home, "desktop", "runtime-conversations.json"),
@@ -332,6 +341,7 @@ export class DesktopConversationRepository implements ConversationRepository {
               value.workspace &&
               projectPathKey(value.workspace) === projectPathKey(project.path),
           )?.id,
+        value.id === composerFor,
       ),
     );
     all.push(
@@ -382,6 +392,25 @@ export class DesktopConversationRepository implements ConversationRepository {
       byId.set(value.id, value);
     }
     return [...byId.values()];
+  }
+  setModelChoice(id: string, modelId: string, revision: string): void {
+    setRuntimeConversationModelChoice(
+      id,
+      modelId,
+      revision,
+      (value, selectedId) =>
+        canUseSharedConversationModel(
+          this.runtimeForModel?.(value.runtimeId),
+          value,
+          selectedId,
+        ),
+      this.profile,
+    );
+  }
+  setAccessMode(
+    ...args: Parameters<NonNullable<ConversationRepository["setAccessMode"]>>
+  ): void {
+    setRuntimeConversationAccessMode(...args, this.profile);
   }
   patch(
     id: string,

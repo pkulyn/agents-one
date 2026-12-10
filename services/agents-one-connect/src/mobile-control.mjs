@@ -14,9 +14,12 @@ import {
 } from "node:fs";
 import { dirname } from "node:path";
 import { createMobileOwnerTunnel } from "./mobile-owner-tunnel.mjs";
+import { createMobileWebService } from "./mobile-web.mjs";
 
 const BASE = "/agents-one/mobile/v1";
 const ADMIN = "/agents-one/mobile/admin/v1";
+const SHORT_INVITATION_TTL_MS = 5 * 60_000;
+const WEB_INVITATION_TTL_MS = 24 * 60 * 60_000;
 const SCOPES = [
   "conversation:read",
   "conversation:create",
@@ -29,6 +32,8 @@ const SCOPES = [
   "artifact:read",
 ];
 const hash = (value) => createHash("sha256").update(value).digest("hex");
+// A legacy Connect binary cannot look up a Web invitation as a native code.
+const webInvitationKey = (digest) => `web:${digest}`;
 const secret = () => randomBytes(32).toString("base64url");
 const id = (value) =>
   typeof value === "string" &&
@@ -79,6 +84,7 @@ export function createMobileControlService({
   owners = [],
   storagePath,
   stateKey,
+  web,
   now = Date.now,
 } = {}) {
   if (!Array.isArray(owners)) throw Error("Mobile Owners must be an array.");
@@ -164,12 +170,13 @@ export function createMobileControlService({
     renameSync(temporary, storagePath);
   }
   let tunnel;
-  function mutate(fn) {
+  function mutate(fn, { syncAuthorization = true } = {}) {
     const prior = structuredClone(state);
     try {
       const result = fn();
       persist();
-      for (const ownerId of ownerById.keys()) tunnel?.changed(ownerId);
+      if (syncAuthorization)
+        for (const ownerId of ownerById.keys()) tunnel?.changed(ownerId);
       return result;
     } catch (error) {
       state = prior;
@@ -315,6 +322,145 @@ export function createMobileControlService({
       return device;
     },
   });
+  function startClaim(input, channel) {
+    if (
+      typeof input.invitation !== "string" ||
+      typeof input.deviceLabel !== "string" ||
+      !input.deviceLabel.trim() ||
+      input.deviceLabel.length > 80
+    )
+      fail("invalid_input");
+    const digest = hash(input.invitation),
+      claimedAt = now();
+    const invitation =
+      (channel === "web" && state.invitations[webInvitationKey(digest)]) ||
+      state.invitations[digest];
+    if (
+      !invitation ||
+      invitation.used ||
+      invitation.expires <= claimedAt ||
+      (invitation.channel === "web" && channel !== "web") ||
+      ownerById.get(invitation.ownerId)?.spaceId !== invitation.spaceId
+    )
+      fail("invitation_expired", 401);
+    if (!enabled(invitation.ownerId)) fail("owner_offline", 503);
+    const proof = secret(),
+      claim = {
+        id: randomUUID(),
+        ownerId: invitation.ownerId,
+        spaceId: invitation.spaceId,
+        deviceLabel: input.deviceLabel.trim(),
+        state: "pending",
+        expires:
+          channel === "web"
+            ? Math.min(invitation.expires, claimedAt + SHORT_INVITATION_TTL_MS)
+            : invitation.expires,
+        ...(channel === "web" && { channel }),
+        phrase: randomBytes(6).toString("hex").match(/.{4}/g).join(" "),
+        proof: hash(proof),
+      };
+    mutate(() => {
+      for (const [key, value] of Object.entries(state.claims))
+        if (value.expires + 30_000 < now()) delete state.claims[key];
+      if (Object.keys(state.claims).length >= 1000) fail("rate_limited", 429);
+      invitation.used = true;
+      state.claims[claim.id] = claim;
+    });
+    return { claim, proof };
+  }
+  function exchangeClaim(claim, key) {
+    if (claim.deviceId) {
+      const device = active(state.devices[claim.deviceId]);
+      if (
+        claim.exchangeKey !== key ||
+        now() - claim.exchangedAt > 120_000 ||
+        device.rotations.length
+      )
+        fail("idempotency_conflict", 409);
+      return device;
+    }
+    if (claim.expires <= now()) fail("invitation_expired", 401);
+    if (claim.state !== "approved")
+      fail(claim.state === "rejected" ? "claim_rejected" : "scope_denied", 403);
+    const owner = ownerById.get(claim.ownerId);
+    if (!owner) fail("owner_offline", 503);
+    const device = {
+      deviceId: randomUUID(),
+      deviceLabel: claim.deviceLabel,
+      ownerId: owner.ownerId,
+      spaceId: owner.spaceId,
+      scopes: claim.scopes,
+      grantRevision: "1",
+      expiresAt: iso(now() + 30 * 86400_000),
+      revoked: false,
+      createdAt: iso(now()),
+      lastSeenAt: iso(now()),
+      rotations: [],
+    };
+    device.credentials = issue(device);
+    mutate(() => {
+      if (
+        Object.values(state.devices).filter((d) => d.ownerId === owner.ownerId)
+          .length >= 200
+      )
+        fail("rate_limited", 429);
+      state.devices[device.deviceId] = device;
+      claim.deviceId = device.deviceId;
+      claim.state = "exchanged";
+      claim.exchangeKey = key;
+      claim.exchangedAt = now();
+    });
+    return device;
+  }
+  function browserClaim({ claimId, ownerId, spaceId }) {
+    const claim = state.claims[claimId];
+    if (
+      claim?.ownerId !== ownerId ||
+      claim.spaceId !== spaceId ||
+      ownerById.get(ownerId)?.spaceId !== spaceId
+    )
+      return null;
+    return claim;
+  }
+  const mobileWeb = createMobileWebService(web, {
+    now,
+    admitPairing: (req) => rate(req, "web-pairing"),
+    start(input) {
+      const { claim } = startClaim(input, "web");
+      return {
+        claimId: claim.id,
+        ownerId: claim.ownerId,
+        spaceId: claim.spaceId,
+      };
+    },
+    claimStatus(binding) {
+      const claim = browserClaim(binding);
+      if (!claim) return { state: "expired" };
+      if (!enabled(binding.ownerId)) return { state: "rejected" };
+      return claimView(claim);
+    },
+    complete(binding, key) {
+      const claim = browserClaim(binding);
+      if (!claim) fail("invitation_expired", 401);
+      if (!enabled(binding.ownerId)) fail("owner_offline", 503);
+      return grant(exchangeClaim(claim, key));
+    },
+    owner({ ownerId, spaceId }) {
+      return { ownerId, spaceId, label: ownerById.get(ownerId).label };
+    },
+    authorize({ ownerId, spaceId }, { deviceId, grantRevision }) {
+      const device = active(state.devices[deviceId]);
+      if (
+        device.ownerId !== ownerId ||
+        device.spaceId !== spaceId ||
+        device.grantRevision !== grantRevision
+      )
+        fail("revoked", 401);
+      return device;
+    },
+    forward: (req, res, url, device, session) =>
+      tunnel.forward(req, res, url, device, session),
+  });
   function status(owner) {
     return {
       protocolVersion: "mobile-control/1.0",
@@ -326,20 +472,30 @@ export function createMobileControlService({
         .filter(
           (c) =>
             c.ownerId === owner.ownerId &&
+            c.spaceId === owner.spaceId &&
             c.state === "pending" &&
             c.expires > now(),
         )
-        .map((c) => ({ ...claimView(c), deviceLabel: c.deviceLabel })),
+        .map((c) => ({
+          ...claimView(c),
+          deviceLabel: c.deviceLabel,
+          ...(c.channel === "web" && { channel: c.channel }),
+        })),
       devices: Object.values(state.devices)
         .filter((d) => d.ownerId === owner.ownerId)
         .map(grant),
       allowedScopes: SCOPES,
+      ...(mobileWeb.url && {
+        webRemoteUrl: mobileWeb.url,
+        webInvitationVersion: 1,
+      }),
     };
   }
   return {
     upgrade: (req, socket, head) => tunnel.upgrade(req, socket, head),
     close: () => tunnel.close(),
     async handle(req, res, url) {
+      if (await mobileWeb.handle(req, res, url)) return true;
       if (
         !url.pathname.startsWith(BASE + "/") &&
         !url.pathname.startsWith(ADMIN + "/")
@@ -400,20 +556,56 @@ export function createMobileControlService({
                     claim.state = "rejected";
               }
             });
+            if (!input.enabled) mobileWeb.expireOwner(owner.ownerId);
             send(res, 200, status(owner));
+            return true;
+          }
+          if (method === "POST" && suffix === "/web-invitations") {
+            if (!mobileWeb.url) fail("resource_not_found", 404);
+            await body(req, []);
+            if (!enabled(owner.ownerId)) fail("owner_offline", 503);
+            const invitation = secret(),
+              expires = now() + WEB_INVITATION_TTL_MS;
+            mutate(
+              () => {
+                for (const [key, value] of Object.entries(state.invitations))
+                  if (
+                    value.channel === "web" &&
+                    value.ownerId === owner.ownerId &&
+                    value.spaceId === owner.spaceId
+                  )
+                    delete state.invitations[key];
+                state.invitations[webInvitationKey(hash(invitation))] = {
+                  ownerId: owner.ownerId,
+                  spaceId: owner.spaceId,
+                  channel: "web",
+                  expires,
+                  used: false,
+                };
+              },
+              { syncAuthorization: false },
+            );
+            send(res, 201, {
+              invitation,
+              expiresAt: iso(expires),
+              owner: ownerView(owner),
+            });
             return true;
           }
           if (method === "POST" && suffix === "/invitations") {
             await body(req, []);
             if (!enabled(owner.ownerId)) fail("owner_offline", 503);
             const invitation = secret(),
-              expires = now() + 300_000;
+              expires = now() + SHORT_INVITATION_TTL_MS;
             mutate(() => {
               for (const [key, value] of Object.entries(state.invitations))
                 if (value.expires <= now()) delete state.invitations[key];
               if (
                 Object.values(state.invitations).filter(
-                  (v) => v.ownerId === owner.ownerId && !v.used,
+                  (v) =>
+                    v.ownerId === owner.ownerId &&
+                    v.channel !== "web" &&
+                    !v.used,
                 ).length >= 5
               )
                 fail("rate_limited", 429);
@@ -481,42 +673,8 @@ export function createMobileControlService({
         if (method === "POST" && path === BASE + "/pairing/claims") {
           rate(req);
           const input = await body(req, ["invitation", "code", "deviceLabel"]);
-          if (
-            typeof input.invitation !== "string" ||
-            input.code !== undefined ||
-            typeof input.deviceLabel !== "string" ||
-            !input.deviceLabel.trim() ||
-            input.deviceLabel.length > 80
-          )
-            fail("invalid_input");
-          const invitation = state.invitations[hash(input.invitation)];
-          if (
-            !invitation ||
-            invitation.used ||
-            invitation.expires <= now() ||
-            ownerById.get(invitation.ownerId)?.spaceId !== invitation.spaceId
-          )
-            fail("invitation_expired", 401);
-          if (!enabled(invitation.ownerId)) fail("owner_offline", 503);
-          const proof = secret(),
-            claim = {
-              id: randomUUID(),
-              ownerId: invitation.ownerId,
-              spaceId: invitation.spaceId,
-              deviceLabel: input.deviceLabel.trim(),
-              state: "pending",
-              expires: invitation.expires,
-              phrase: randomBytes(6).toString("hex").match(/.{4}/g).join(" "),
-              proof: hash(proof),
-            };
-          mutate(() => {
-            for (const [key, value] of Object.entries(state.claims))
-              if (value.expires + 30_000 < now()) delete state.claims[key];
-            if (Object.keys(state.claims).length >= 1000)
-              fail("rate_limited", 429);
-            invitation.used = true;
-            state.claims[claim.id] = claim;
-          });
+          if (input.code !== undefined) fail("invalid_input");
+          const { claim, proof } = startClaim(input);
           send(res, 201, { ...claimView(claim), claimProof: proof });
           return true;
         }
@@ -532,6 +690,7 @@ export function createMobileControlService({
           const claim = state.claims[claimPath[1]];
           if (
             !claim ||
+            claim.channel === "web" ||
             claim.proof !== hash(bearer(req)) ||
             ownerById.get(claim.ownerId)?.spaceId !== claim.spaceId
           )
@@ -549,52 +708,7 @@ export function createMobileControlService({
               input.clientMutationId !== key
             )
               fail("invalid_input");
-            if (claim.deviceId) {
-              const device = active(state.devices[claim.deviceId]);
-              if (
-                claim.exchangeKey !== key ||
-                now() - claim.exchangedAt > 120_000 ||
-                device.rotations.length
-              )
-                fail("idempotency_conflict", 409);
-              send(res, 200, device.credentials);
-              return true;
-            }
-            if (claim.expires <= now()) fail("invitation_expired", 401);
-            if (claim.state !== "approved")
-              fail(
-                claim.state === "rejected" ? "claim_rejected" : "scope_denied",
-                403,
-              );
-            const owner = ownerById.get(claim.ownerId);
-            if (!owner) fail("owner_offline", 503);
-            const device = {
-              deviceId: randomUUID(),
-              deviceLabel: claim.deviceLabel,
-              ownerId: owner.ownerId,
-              spaceId: owner.spaceId,
-              scopes: claim.scopes,
-              grantRevision: "1",
-              expiresAt: iso(now() + 30 * 86400_000),
-              revoked: false,
-              createdAt: iso(now()),
-              lastSeenAt: iso(now()),
-              rotations: [],
-            };
-            device.credentials = issue(device);
-            mutate(() => {
-              if (
-                Object.values(state.devices).filter(
-                  (d) => d.ownerId === owner.ownerId,
-                ).length >= 200
-              )
-                fail("rate_limited", 429);
-              state.devices[device.deviceId] = device;
-              claim.deviceId = device.deviceId;
-              claim.state = "exchanged";
-              claim.exchangeKey = key;
-              claim.exchangedAt = now();
-            });
+            const device = exchangeClaim(claim, key);
             send(res, 200, device.credentials);
             return true;
           }

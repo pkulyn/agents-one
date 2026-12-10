@@ -84,11 +84,12 @@ export class DesktopConversationCreation implements MobileConversationCreation {
       runtimeColor: runtime.color,
       workspaceId: approved.projectId,
       accessMode:
-        approved.task.mode === "analysis"
+        approved.selectedAccessMode ??
+        (approved.task.mode === "analysis"
           ? "analysis"
           : approved.task.mode === "full_access"
             ? "full_access"
-            : "auto",
+            : "auto"),
       messages: [],
     });
   }

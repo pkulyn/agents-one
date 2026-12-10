@@ -771,22 +771,25 @@ describe("agent runtime registry", () => {
       restarted.saveAgentRuntime(registration);
       restarted.setAgentRuntimeBearerToken(registration.id, "fixture-secret");
 
-      await expect(restarted.getAgentRuntimeRun(run.id)).resolves.toMatchObject(
-        { status: "running" },
-      );
+      const liveCompletion = vi.fn();
+      const unsubscribeLive =
+        restarted.onAgentRuntimeRunFinished(liveCompletion);
+      await expect(
+        restarted.getAgentRuntimeRun(run.id, { historyRead: true }),
+      ).resolves.toMatchObject({ status: "running" });
       terminal = true;
-      await expect(restarted.getAgentRuntimeRun(run.id)).resolves.toMatchObject(
-        {
-          id: run.id,
-          startedAt: run.startedAt,
-          status: "succeeded",
-          output: "Answer from the original run",
-          sessionId: "gateway-chat",
-          events: expect.arrayContaining([
-            expect.objectContaining({ code: "gateway_history_partial" }),
-          ]),
-        },
-      );
+      await expect(
+        restarted.getAgentRuntimeRun(run.id, { historyRead: true }),
+      ).resolves.toMatchObject({
+        id: run.id,
+        startedAt: run.startedAt,
+        status: "succeeded",
+        output: "Answer from the original run",
+        sessionId: "gateway-chat",
+        events: expect.arrayContaining([
+          expect.objectContaining({ code: "gateway_history_partial" }),
+        ]),
+      });
       writeFileSync(activeProfile, "other-profile");
       await expect(restarted.getAgentRuntimeRun(run.id)).resolves.toBeNull();
       expect(
@@ -800,6 +803,34 @@ describe("agent runtime registry", () => {
         ["original.example", "POST"], // Denial of the outstanding approval.
         ["original.example", "GET"],
       ]);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(liveCompletion).toHaveBeenCalledTimes(1);
+      expect(liveCompletion.mock.calls[0][0].historyReplay).toBeUndefined();
+      unsubscribeLive();
+
+      writeFileSync(activeProfile, "default");
+      const { runtimes: historyReader } = await loadModules();
+      const historicalCompletion = vi.fn();
+      const unsubscribeHistory =
+        historyReader.onAgentRuntimeRunFinished(historicalCompletion);
+      await expect(
+        historyReader.getAgentRuntimeRun(run.id, { historyRead: true }),
+      ).resolves.toMatchObject({
+        id: run.id,
+        status: "succeeded",
+        output: "Answer from the original run",
+      });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(historicalCompletion).toHaveBeenCalledTimes(1);
+      expect(historicalCompletion).toHaveBeenCalledWith(
+        expect.objectContaining({ historyReplay: true }),
+      );
+      expect(
+        fetchMock.mock.calls
+          .slice(4)
+          .map(([, options]) => options?.method || "GET"),
+      ).toEqual(["GET"]);
+      unsubscribeHistory();
     } finally {
       fetchMock.mockRestore();
     }

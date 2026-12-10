@@ -131,6 +131,11 @@ const electronAPI = {
 const agentsOneAPI = {
   setTitleBarColors: (background: string, symbols: string): Promise<void> =>
     ipcRenderer.invoke("set-main-window-title-bar-colors", background, symbols),
+  observeMobileComposerDefault: (
+    profile: string,
+    id: string | null,
+  ): Promise<void> =>
+    ipcRenderer.invoke("mobile-composer-default", profile, id),
   manageMobileWriteRecovery: (
     profile: string | undefined,
     command: MobileWriteRecoveryCommand,
@@ -1464,6 +1469,32 @@ const agentsOneAPI = {
     profile?: string,
   ): Promise<RuntimeConversation | null> =>
     ipcRenderer.invoke("get-runtime-conversation", id, profile),
+  setRuntimeConversationAccessMode: (
+    id: string,
+    mode: NonNullable<RuntimeConversation["accessMode"]>,
+    revision: string,
+    profile?: string,
+  ): Promise<RuntimeConversation> =>
+    ipcRenderer.invoke(
+      "set-runtime-conversation-access-mode",
+      id,
+      mode,
+      revision,
+      profile,
+    ),
+  setRuntimeConversationModelChoice: (
+    id: string,
+    model: string,
+    revision: string,
+    profile?: string,
+  ): Promise<RuntimeConversation> =>
+    ipcRenderer.invoke(
+      "set-runtime-conversation-model-choice",
+      id,
+      model,
+      revision,
+      profile,
+    ),
   onRuntimeConversationChanged: (
     callback: (
       change: import("../shared/runtime-conversations").RuntimeConversationChange,

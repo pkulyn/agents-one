@@ -5,6 +5,7 @@ import {
   createDesktopMobileCatalog,
   desktopRuntimePolicyFingerprint,
 } from "../src/main/mobile-control/desktop-execution";
+import { DesktopConversationCreation } from "../src/main/mobile-control/conversation-creation";
 import type { DesktopConversationRepository } from "../src/main/mobile-control/desktop-conversations";
 
 const mock = vi.hoisted(() => ({
@@ -13,6 +14,7 @@ const mock = vi.hoisted(() => ({
   start: vi.fn(),
   get: vi.fn(),
   cancel: vi.fn(),
+  save: vi.fn((input: unknown) => input),
 }));
 vi.mock("../src/main/utils", () => ({
   getActiveProfileNameSync: () => mock.profile,
@@ -27,6 +29,7 @@ vi.mock("../src/main/runtime-conversation-store", () => ({
   beginRuntimeConversationTurn: vi.fn(),
   completeRuntimeConversationTurn: vi.fn(),
   getRuntimeConversation: vi.fn(),
+  saveRuntimeConversation: mock.save,
 }));
 beforeEach(() => {
   vi.clearAllMocks();
@@ -44,6 +47,28 @@ beforeEach(() => {
   ];
 });
 describe("Desktop execution Main bridge", () => {
+  it("stores the selected Automatic icon without raising an analysis-only transport's authority", () => {
+    const backend = createDesktopExecutionBackend("owner", {
+      authorize: vi.fn(),
+    });
+    const runtime = mock.runtimes[0];
+    const authorize = vi.fn(() => ({
+      policyId: "desktop-task-automatic",
+      runtime,
+      selectedAccessMode: "auto" as const,
+      task: { mode: "analysis" as const },
+    }));
+    backend.authorize = authorize;
+    const creation = new DesktopConversationCreation("owner", backend);
+    creation.create("new-conversation", {
+      runtimeId: runtime.id,
+      executionPolicyId: "desktop-task-automatic",
+    });
+    expect(mock.save).toHaveBeenCalledWith(
+      expect.objectContaining({ accessMode: "auto" }),
+    );
+    expect(authorize.mock.results[0].value.task.mode).toBe("analysis");
+  });
   it("passes controlled write authority and revokes it after mode, workspace or configuration changes", async () => {
     const policy = {
       id: "write-policy",

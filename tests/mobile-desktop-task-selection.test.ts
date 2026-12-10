@@ -1,3 +1,4 @@
+import { DesktopMobileCatalog } from "../src/main/mobile-control/desktop-catalog";
 import { describe, expect, it, vi } from "vitest";
 import {
   DesktopTaskSelectionCatalog,
@@ -137,6 +138,63 @@ describe("desktop task-time selections", () => {
     expect(
       desktopTaskInput("desktop_full_access", runtime("codex-1"), undefined),
     ).toEqual({ mode: "full_access", fullAccessConfirmed: true });
+  });
+  it("projects a large catalogue without reauthorizing each generated policy or trusting a copied row", () => {
+    const value = fixture();
+    value.runtimes.push(
+      ...Array.from({ length: 6 }, (_, i) => runtime(`runtime-${i}`)),
+    );
+    value.projects.push(
+      ...Array.from({ length: 6 }, (_, i) => ({
+        id: `scope-${i}`,
+        identity: `scope-identity-${i}`,
+      })),
+    );
+    const runtimes = vi.spyOn(value.source, "runtimes");
+    const authorize = vi.fn(() => {
+      throw Error("Must use real authorization when mutating");
+    });
+    const catalog = new DesktopMobileCatalog(
+      {
+        ...value.source,
+        projects: () => value.projects.map((p) => ({ ...p, name: p.id })),
+        policies: () => value.catalog.list(),
+      },
+      {
+        describeListed: value.catalog.describeListed,
+        authorize,
+        start: vi.fn(),
+        get: vi.fn(),
+        cancel: vi.fn(),
+      },
+    );
+    expect(
+      catalog.readSnapshot().policies.filter((row) => row.enforced),
+    ).toHaveLength(192);
+    expect(catalog.readSnapshot(true).policies).toHaveLength(192);
+    expect(runtimes).toHaveBeenCalledTimes(2);
+    expect(authorize).not.toHaveBeenCalled();
+    const row = value.catalog.list()[0];
+    expect(
+      value.catalog.describeListed({ ...row }, value.runtimes[0]),
+    ).toBeUndefined();
+  });
+  it("distinguishes the Automatic display selection from a remote transport that enforces analysis", () => {
+    const value = fixture();
+    value.runtimes[0].location = "remote";
+    value.runtimes[0].kind = "web-agent";
+    const row = value.catalog
+      .list()
+      .find(
+        (p) =>
+          p.runtimeId === value.runtimes[0].id &&
+          !p.projectId &&
+          p.mode === "desktop_auto",
+      )!;
+    expect(value.catalog.describeListed(row, value.runtimes[0])).toMatchObject({
+      selectedAccessMode: "auto",
+      task: { mode: "analysis" },
+    });
   });
   it("refuses disabled, removed, reauthorization and inactive sources", () => {
     const value = fixture(),

@@ -46,8 +46,8 @@ export class MobileExecutionCoordinator {
     scope = "conversation:advance",
   ): Json {
     if (this.stopped) fail("requires_owner_action", 503);
+    if (request.signal.aborted) fail("owner_unavailable", 503);
     if (
-      request.signal.aborted ||
       request.device.revoked ||
       !Number.isFinite(Date.parse(request.device.expiresAt)) ||
       Date.parse(request.device.expiresAt) <= this.now()
@@ -142,6 +142,7 @@ export class MobileExecutionCoordinator {
       timeoutMs: approved.task.timeoutMs,
       prompt: String(input.text),
       conversation: true,
+      ...(source.modelChoice && { model: source.modelChoice.id }),
       ...(source.runtimeSessionId
         ? { sessionId: source.runtimeSessionId }
         : {}),

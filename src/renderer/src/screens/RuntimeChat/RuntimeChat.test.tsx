@@ -1537,6 +1537,55 @@ describe("RuntimeChat inputs and persistence", () => {
     expect(screen.getByText("完全访问")).toBeInTheDocument();
   });
 
+  it("persists an explicit desktop policy on the observed revision and follows a later Owner update", async () => {
+    const record = {
+      id: "shared-policy-task",
+      revision: "3",
+      title: "Shared task",
+      createdAt: 1,
+      updatedAt: 2,
+      runtimeId: "pi-local",
+      runtimeName: "Pi",
+      runtimeKind: "pi",
+      runtimeLocation: "local",
+      accessMode: "auto",
+      messageCount: 0,
+      messages: [],
+    };
+    getRuntimeConversation.mockResolvedValue(record);
+    const patch = vi
+      .fn()
+      .mockResolvedValue({ ...record, revision: "4", accessMode: "analysis" });
+    window.agentsOneAPI.setRuntimeConversationAccessMode = patch;
+    render(
+      <RuntimeChat
+        runId="shared-policy"
+        runtime={piRuntime}
+        profile="default"
+        initialConversationId={record.id}
+      />,
+    );
+    const trigger = screen.getByRole("button", { name: "管理本轮任务权限" });
+    expect(trigger).toHaveTextContent("自动");
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("menuitemradio", { name: /^只读/ }));
+    await waitFor(() => expect(trigger).toHaveTextContent("只读"));
+    expect(patch).toHaveBeenCalledWith(record.id, "analysis", "3", "default");
+    expect(saveRuntimeConversation).not.toHaveBeenCalled();
+    getRuntimeConversation.mockResolvedValue({
+      ...record,
+      revision: "5",
+      accessMode: "full_access",
+    });
+    window.dispatchEvent(
+      new CustomEvent("agents-one:runtime-conversation-updated", {
+        detail: { profile: "default", conversationId: record.id },
+      }),
+    );
+    await waitFor(() => expect(trigger).toHaveTextContent("完全访问"));
+    expect(patch).toHaveBeenCalledTimes(1);
+  });
+
   it("resumes a scheduled Runtime run immediately when its conversation opens", async () => {
     getAgentRuntimeRun
       .mockResolvedValueOnce({

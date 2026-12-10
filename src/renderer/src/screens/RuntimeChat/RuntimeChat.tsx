@@ -1,3 +1,7 @@
+import {
+  conversationContextUsage,
+  lastConversationExecution,
+} from "../../../../shared/conversation-composer-evidence";
 import { useLatestOutputMotion } from "./useLatestOutputMotion";
 import {
   readOneThinkingPreference,
@@ -2184,6 +2188,27 @@ export default function RuntimeChat({
             conversation.branch?.parentConversationId,
           );
           setAccessMode(conversation.accessMode || "auto");
+          if (conversation.modelChoice) {
+            setSelectedRuntimeModel(conversation.modelChoice.id);
+            setModelSelectedAt(conversation.modelChoice.selectedAt);
+            if (
+              typeof window.agentsOneAPI.listAgentRuntimeModels === "function"
+            ) {
+              void window.agentsOneAPI
+                .listAgentRuntimeModels(
+                  conversation.runtimeId,
+                  conversation.runtimeSessionId,
+                )
+                .then((models) => {
+                  if (
+                    !disposed &&
+                    conversationIdRef.current === conversation.id
+                  )
+                    setRuntimeModels(models);
+                })
+                .catch(() => undefined);
+            }
+          }
           setWorkspaceId(conversation.workspaceId || "");
           setWorkspace(conversation.workspace || "");
           if (conversation.activeRuntimeRunId) {
@@ -2226,6 +2251,47 @@ export default function RuntimeChat({
       );
     };
   }, [currentRunId, onSessionIdChange, profile, runId]);
+
+  const permissionChanging = useRef(false);
+  const [permissionSaving, setPermissionSaving] = useState(false);
+  const [permissionSaveFailed, setPermissionSaveFailed] = useState(false);
+  const chooseAccessMode = async (
+    mode: NonNullable<RuntimeConversation["accessMode"]>,
+  ): Promise<void> => {
+    if (loading || permissionChanging.current) return;
+    setPermissionMenuOpen(false);
+    setPermissionSaveFailed(false);
+    const id = conversationIdRef.current;
+    const patch = window.agentsOneAPI.setRuntimeConversationAccessMode;
+    if (!id || typeof patch !== "function") {
+      setAccessMode(mode);
+      return;
+    }
+    permissionChanging.current = true;
+    setPermissionSaving(true);
+    try {
+      const saved = await conversationWriterRef.current!.patchComposer(
+        id,
+        profile,
+        mode,
+        patch,
+      );
+      if (conversationIdRef.current === id)
+        setAccessMode(saved?.accessMode ?? mode);
+    } catch {
+      if (conversationIdRef.current === id) {
+        setPermissionSaveFailed(true);
+        window.dispatchEvent(
+          new CustomEvent("agents-one:runtime-conversation-updated", {
+            detail: { profile, conversationId: id },
+          }),
+        );
+      }
+    } finally {
+      permissionChanging.current = false;
+      setPermissionSaving(false);
+    }
+  };
 
   const persistConversation = useCallback(
     async (
@@ -5141,8 +5207,39 @@ ${reason}`,
     }
     if (result.type === "handled") {
       if (result.statePatch?.model !== undefined) {
+        const id = conversationIdRef.current;
+        const patch = window.agentsOneAPI.setRuntimeConversationModelChoice;
+        let selectedAt = Date.now();
+        if (
+          id &&
+          runtime.kind === "one" &&
+          runtime.location === "local" &&
+          typeof patch === "function"
+        ) {
+          try {
+            const saved = await conversationWriterRef.current!.patchComposer(
+              id,
+              profile,
+              result.statePatch.model,
+              patch,
+            );
+            selectedAt = saved?.modelChoice?.selectedAt ?? selectedAt;
+          } catch {
+            settleOptimisticModel(false);
+            appendRuntimeControlMessage(
+              t("runtimeChat.feedback.commandFailed"),
+            );
+            window.dispatchEvent(
+              new CustomEvent("agents-one:runtime-conversation-updated", {
+                detail: { profile, conversationId: id },
+              }),
+            );
+            finishRuntimeCommand();
+            return;
+          }
+        }
         setSelectedRuntimeModel(result.statePatch.model);
-        setModelSelectedAt(Date.now());
+        setModelSelectedAt(selectedAt);
       }
       if (result.statePatch?.thinkingLevel !== undefined) {
         setSelectedRuntimeThinkingLevel(result.statePatch.thinkingLevel);
@@ -5520,15 +5617,7 @@ ${reason}`,
   const configuredLocalModel =
     selectedRuntimeModel.trim() ||
     (runtime.location === "local" ? runtime.config.model?.trim() : undefined);
-  const lastReportedMessage = [...messages]
-    .reverse()
-    .find(
-      (message) =>
-        message.execution?.model ||
-        message.execution?.actualModel ||
-        message.execution?.usage ||
-        message.execution?.isolation,
-    );
+  const lastReportedMessage = lastConversationExecution(messages);
   const lastReportedExecution = lastReportedMessage?.execution;
   const lastReportedModel =
     taskRun?.actualModel ||
@@ -5678,79 +5767,22 @@ ${reason}`,
   });
   const toolbarModelSwitching = !modelPickerOpen && modelSwitching;
   const toolbarThinkingSwitching = !modelPickerOpen && thinkingSwitching;
-  const reportedContextWindow =
-    lastReportedUsage?.contextWindowTokens ??
-    lastReportedModel?.contextWindowTokens;
-  const resolvedContextWindow =
-    resolvedRuntimeContextWindow === undefined ||
-    resolvedRuntimeContextWindow === null
-      ? undefined
-      : resolvedRuntimeContextWindow;
-  const heuristicContextWindow = contextWindowForModel(runtimeModelId);
-  const runtimeContextWindow =
-    reportedContextWindow ??
-    (runtime.location === "remote" ? undefined : resolvedContextWindow) ??
-    (runtime.location === "local" &&
-    runtimeModelId &&
-    (lastReportedUsage?.contextUsedTokens !== undefined ||
-      lastReportedUsage?.inputTokens !== undefined)
-      ? heuristicContextWindow
-      : undefined);
-  const runtimeContextWindowEstimated =
-    reportedContextWindow === undefined &&
-    resolvedContextWindow === undefined &&
-    runtimeContextWindow !== undefined;
-  const latestCompactionMessage = [...messages]
-    .reverse()
-    .find(
-      (message) =>
-        message.controlAudit?.outcome === "handled" &&
-        message.controlAudit.compaction?.tokensAfter !== undefined,
-    );
-  const latestCompaction = latestCompactionMessage?.controlAudit?.compaction;
-  const compactedAt =
-    latestCompactionMessage?.controlAudit?.completedAt ||
-    latestCompactionMessage?.createdAt ||
-    0;
-  const usageReportedAt = taskRun?.usage
-    ? taskRun.startedAt || 0
-    : lastReportedMessage?.createdAt || 0;
-  const useCompactedUsage = !!latestCompaction && compactedAt > usageReportedAt;
-  const runtimeContextUsed = useCompactedUsage
-    ? latestCompaction.tokensAfter
-    : (lastReportedUsage?.contextUsedTokens ??
-      // Remote turn input may sum multiple calls and is not occupancy.
-      (runtime.location === "remote"
-        ? undefined
-        : lastReportedUsage?.inputTokens));
-  const runtimeContextUsedIsEstimated =
-    !useCompactedUsage &&
-    lastReportedUsage?.contextUsedTokens === undefined &&
-    lastReportedUsage?.inputTokens !== undefined;
-  const contextWindowForGauge = useCompactedUsage
-    ? latestCompaction?.contextWindowTokens || runtimeContextWindow
-    : runtimeContextWindow;
-  const runtimeContextUsage: ContextUsage | null =
-    typeof contextWindowForGauge === "number" &&
-    Number.isFinite(contextWindowForGauge) &&
-    contextWindowForGauge > 0 &&
-    typeof runtimeContextUsed === "number" &&
-    Number.isFinite(runtimeContextUsed) &&
-    runtimeContextUsed >= 0
-      ? {
-          used: runtimeContextUsed,
-          window: contextWindowForGauge,
-          estimateSource:
-            useCompactedUsage && latestCompaction?.tokensAfterEstimated
-              ? "compaction"
-              : "metadata",
-          estimated:
-            runtimeContextWindowEstimated ||
-            runtimeContextUsedIsEstimated ||
-            (useCompactedUsage &&
-              latestCompaction?.tokensAfterEstimated === true),
-        }
-      : null;
+  const runtimeContextUsage: ContextUsage | null = conversationContextUsage({
+    messages,
+    model: lastReportedModel,
+    usage: lastReportedUsage,
+    usageReportedAt: taskRun?.usage
+      ? taskRun.startedAt || 0
+      : lastReportedMessage?.createdAt || 0,
+    local: runtime.location === "local",
+    resolvedWindow: resolvedRuntimeContextWindow ?? undefined,
+    heuristicWindow:
+      runtimeModelId &&
+      (lastReportedUsage?.contextUsedTokens !== undefined ||
+        lastReportedUsage?.inputTokens !== undefined)
+        ? contextWindowForModel(runtimeModelId)
+        : undefined,
+  });
   const unavailableRuntimeArtifacts = (taskRun?.artifacts || []).filter(
     (artifact) => Boolean(artifact.id && artifact.unavailableReason),
   );
@@ -6198,7 +6230,9 @@ ${reason}`,
                 attachmentsEnabled={!retiredWebRuntime && attachmentInputs}
                 allowAttachmentsWhileLoading={true}
                 placeholder={t("chat.typeMessage")}
-                onSubmit={(text, attachments) => void send(text, attachments)}
+                onSubmit={(text, attachments) => {
+                  if (!permissionChanging.current) void send(text, attachments);
+                }}
                 onAbort={() => void stop()}
                 slashCommands={runtimeSlashCommands}
                 toolbarExtras={
@@ -6226,6 +6260,7 @@ ${reason}`,
                           aria-expanded={permissionMenuOpen}
                           aria-label={t("runtimeChat.permissions.manage")}
                           title={t("runtimeChat.permissions.manage")}
+                          disabled={loading || permissionSaving}
                           onClick={() => setPermissionMenuOpen((open) => !open)}
                         >
                           <ShieldCheck size={14} />
@@ -6238,6 +6273,11 @@ ${reason}`,
                           </span>
                           <ChevronDown size={13} />
                         </button>
+                        {permissionSaveFailed && (
+                          <small role="status">
+                            {t("runtimeChat.permissions.saveFailed")}
+                          </small>
+                        )}
                         {permissionMenuOpen ? (
                           <span className="runtime-permission-menu" role="menu">
                             <button
@@ -6245,8 +6285,7 @@ ${reason}`,
                               role="menuitemradio"
                               aria-checked={accessMode === "auto"}
                               onClick={() => {
-                                setAccessMode("auto");
-                                setPermissionMenuOpen(false);
+                                void chooseAccessMode("auto");
                               }}
                             >
                               <strong>
@@ -6265,8 +6304,7 @@ ${reason}`,
                               role="menuitemradio"
                               aria-checked={accessMode === "analysis"}
                               onClick={() => {
-                                setAccessMode("analysis");
-                                setPermissionMenuOpen(false);
+                                void chooseAccessMode("analysis");
                               }}
                             >
                               <strong>
@@ -6284,8 +6322,7 @@ ${reason}`,
                               title={fullAccessUnavailableHint}
                               onClick={() => {
                                 if (!remoteFullAccess) return;
-                                setAccessMode("full_access");
-                                setPermissionMenuOpen(false);
+                                void chooseAccessMode("full_access");
                               }}
                             >
                               <strong>

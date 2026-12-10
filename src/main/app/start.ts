@@ -310,7 +310,7 @@ export function startMainProcess(): void {
     });
     startTaskScheduleRunner();
     removeAgentRuntimeFinishedListener = onAgentRuntimeRunFinished((event) => {
-      if (quitRequested) return;
+      if (quitRequested || event.historyReplay) return;
       const conversation = (() => {
         try {
           return listRuntimeConversations(event.profile, 200).find(

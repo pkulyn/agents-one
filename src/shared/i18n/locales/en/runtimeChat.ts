@@ -318,6 +318,8 @@ export default {
     },
   },
   permissions: {
+    saveFailed:
+      "Could not change the execution policy. Check the current policy and try again.",
     manage: "Manage permissions for this task",
     auto: "Auto",
     readOnly: "Read only",

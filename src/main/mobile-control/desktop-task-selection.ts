@@ -1,3 +1,4 @@
+import { conversationAccessModeForPolicy } from "../../shared/conversation-access-mode";
 import { createHash } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
 import { listAgentRuntimes, startAgentRuntimeTask } from "../agent-runtimes";
@@ -31,6 +32,7 @@ type Policy = EnforcedDesktopExecutionPolicy & { unattendedApproved: boolean };
 
 /** Desktop modes selected at task creation, without a second approval document. */
 export class DesktopTaskSelectionCatalog implements DesktopExecutionPolicyCatalog {
+  private readonly listedSelections = new WeakSet<Policy>();
   constructor(
     private readonly source: SelectionSource,
     private readonly legacy: DesktopExecutionPolicyCatalog,
@@ -72,7 +74,7 @@ export class DesktopTaskSelectionCatalog implements DesktopExecutionPolicyCatalo
                 ]),
               )
               .digest("hex");
-          rows.push({
+          const row: Policy = {
             id,
             runtimeId: runtime.id,
             projectId: project?.id,
@@ -80,7 +82,9 @@ export class DesktopTaskSelectionCatalog implements DesktopExecutionPolicyCatalo
             enforced: true,
             runtimeConfigurationHash,
             unattendedApproved: mode !== "desktop_full_access",
-          });
+          };
+          this.listedSelections.add(row);
+          rows.push(row);
         }
       }
     }
@@ -93,6 +97,28 @@ export class DesktopTaskSelectionCatalog implements DesktopExecutionPolicyCatalo
       })),
     ];
   }
+  describeListed: NonNullable<OwnerExecutionBackend["describeListed"]> = (
+    policy,
+    runtime,
+  ) => {
+    const selectedAccessMode = conversationAccessModeForPolicy(policy.mode);
+    if (
+      !this.listedSelections.has(policy as Policy) ||
+      !selectedAccessMode ||
+      !policy.enforced ||
+      policy.runtimeId !== runtime.id ||
+      policy.runtimeConfigurationHash !==
+        desktopRuntimePolicyFingerprint(runtime)
+    )
+      return undefined;
+    return {
+      policyId: policy.id,
+      runtime,
+      projectId: policy.projectId,
+      selectedAccessMode,
+      task: desktopTaskInput(policy.mode, runtime, policy.projectId),
+    };
+  };
   authorize(id: string): Policy {
     this.source.guard();
     if (!id.startsWith(prefix)) return this.legacy.authorize(id) as Policy;
@@ -178,6 +204,7 @@ export function createDesktopTaskAccess(
   );
   const old = createDesktopExecutionBackend(profile, legacy);
   const backend: OwnerExecutionBackend = {
+    describeListed: policies.describeListed,
     authorize(policyId, runtimeId, projectId) {
       guard();
       if (!policyId.startsWith(prefix)) {
@@ -210,6 +237,7 @@ export function createDesktopTaskAccess(
         policyId,
         runtime,
         projectId,
+        selectedAccessMode: conversationAccessModeForPolicy(policy.mode),
         task: desktopTaskInput(policy.mode, runtime, projectId),
       };
     },

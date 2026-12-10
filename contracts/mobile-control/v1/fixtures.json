@@ -596,6 +596,15 @@
       "refreshExpiresAt": "2026-10-04T03:00:00Z",
       "grantRevision": "9007199254740993"
     },
+    "ConversationModelOptions": {
+      "items": [
+        {
+          "id": "fixture-value",
+          "label": "fixture-value"
+        }
+      ],
+      "selectedId": "fixture-value"
+    },
     "ResourceDeletion": {
       "kind": "conversation",
       "id": "fixture-value"

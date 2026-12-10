@@ -7,10 +7,12 @@ import type { OwnerExecutionBackend } from "./execution-types";
 import type { EnforcedDesktopExecutionPolicy } from "./desktop-execution";
 import type { Json } from "./conversation-projection";
 import { projectRuntimeAvatar } from "./runtime-avatar";
+import { sharedConversationModels } from "./conversation-models";
 import { automaticRuntimeTaskMode } from "../../shared/runtime-permissions";
 
 export interface DesktopCatalogSource {
   runtimes(): AgentRuntimeDefinition[];
+  preferredRuntimeId?(): string | undefined;
   projects(): Array<{ id: string; name: string }>;
   policies(): Array<
     EnforcedDesktopExecutionPolicy & { unattendedApproved?: boolean }
@@ -22,8 +24,10 @@ export interface MobileCatalogSnapshot {
   policies: Json[];
 }
 export interface MobileDesktopCatalog {
-  snapshot(): MobileCatalogSnapshot;
+  snapshot(display?: boolean): MobileCatalogSnapshot;
+  readSnapshot?(display?: boolean): MobileCatalogSnapshot;
   avatar?(runtimeId: string, avatarId: string): Json;
+  modelOptions?(runtimeId: string): ReturnType<typeof sharedConversationModels>;
 }
 const capabilities = [
   "chat",
@@ -57,7 +61,31 @@ export class DesktopMobileCatalog implements MobileDesktopCatalog {
     private readonly backend: OwnerExecutionBackend,
     private readonly now: () => number = Date.now,
   ) {}
-  snapshot(): MobileCatalogSnapshot {
+  modelOptions(runtimeId: string): ReturnType<typeof sharedConversationModels> {
+    return sharedConversationModels(
+      this.source.runtimes().find(({ id }) => id === runtimeId),
+    );
+  }
+  private lastRead?: { expires: number; view: MobileCatalogSnapshot };
+  readSnapshot(display = false): MobileCatalogSnapshot {
+    if (!this.lastRead || this.lastRead.expires <= this.now()) {
+      const view = this.snapshot(true);
+      this.lastRead = { view, expires: this.now() + 3_000 };
+    }
+    const view = this.lastRead.view;
+    if (display) return view;
+    return {
+      ...view,
+      runtimes: view.runtimes.map(
+        ({ kind: _kind, preferred: _preferred, ...row }) => {
+          void _kind;
+          void _preferred;
+          return row;
+        },
+      ),
+    };
+  }
+  snapshot(display = false): MobileCatalogSnapshot {
     const runtimes = this.source.runtimes(),
       projects = this.source.projects(),
       policies = this.source.policies();
@@ -79,11 +107,13 @@ export class DesktopMobileCatalog implements MobileDesktopCatalog {
         (!policy.projectId || projectIds.has(policy.projectId))
       ) {
         try {
-          const approved = this.backend.authorize(
-            policy.id,
-            policy.runtimeId,
-            policy.projectId,
-          );
+          const approved =
+            this.backend.describeListed?.(policy, candidate) ??
+            this.backend.authorize(
+              policy.id,
+              policy.runtimeId,
+              policy.projectId,
+            );
           verified =
             policy.enforced &&
             approved.policyId === policy.id &&
@@ -154,6 +184,14 @@ export class DesktopMobileCatalog implements MobileDesktopCatalog {
               ? "web"
               : runtime.location,
           avatar: projectRuntimeAvatar(runtime.avatar)?.id ?? null,
+          ...(display && /^[a-z0-9._:-]{1,80}$/i.test(runtime.kind)
+            ? { kind: runtime.kind }
+            : {}),
+          ...(display &&
+          executable &&
+          this.source.preferredRuntimeId?.() === runtime.id
+            ? { preferred: true }
+            : {}),
           healthy:
             available &&
             probe?.state === "healthy" &&

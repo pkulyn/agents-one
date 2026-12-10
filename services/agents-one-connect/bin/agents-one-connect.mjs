@@ -43,6 +43,10 @@ const service = createConnectService({
         ),
         storagePath: process.env.CONNECT_MOBILE_STATE_FILE,
         stateKey: process.env.CONNECT_MOBILE_STATE_KEY,
+        web: {
+          origin: process.env.CONNECT_MOBILE_WEB_ORIGIN,
+          distDir: process.env.CONNECT_MOBILE_WEB_DIST_DIR,
+        },
       }
     : undefined,
   storagePath: process.env.CONNECT_STATE_FILE?.trim() || undefined,

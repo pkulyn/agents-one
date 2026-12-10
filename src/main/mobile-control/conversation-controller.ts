@@ -8,6 +8,7 @@ import {
   validateMobileMutationHeaders,
   validateMobileQuery,
 } from "../../shared/mobile-control";
+import { conversationAccessModeForPolicy } from "../../shared/conversation-access-mode";
 import type {
   OwnerControlHandler,
   OwnerControlRequest,
@@ -81,7 +82,9 @@ export class MobileConversationController implements OwnerControlHandler {
   private policiesForRequest(request: OwnerControlRequest): Json[] {
     let policies = this.continuationPolicies.get(request);
     if (!policies) {
-      policies = this.catalog?.snapshot().policies ?? [];
+      policies =
+        (this.catalog?.readSnapshot?.() ?? this.catalog?.snapshot())
+          ?.policies ?? [];
       this.continuationPolicies.set(request, policies);
     }
     return policies;
@@ -118,11 +121,20 @@ export class MobileConversationController implements OwnerControlHandler {
   status(): Json {
     const available = this.executionAvailable();
     const executable = Boolean(this.execution) && available;
+    const platform =
+      process.platform === "win32"
+        ? "windows"
+        : process.platform === "darwin"
+          ? "mac"
+          : process.platform === "linux"
+            ? "linux"
+            : undefined;
     return {
       ownerId: this.ledger.ownerId,
       spaceId: this.ledger.spaceId,
       label: this.label,
       ownerType: "desktop",
+      ...(platform ? { platform } : {}),
       online: true,
       executionAvailable: executable,
       schedulerOnline: this.schedulerOnline() === true,
@@ -227,6 +239,20 @@ export class MobileConversationController implements OwnerControlHandler {
         : (value.restrictionReason ?? "requires_owner_action"),
     };
   }
+  private accessModePolicies(
+    value: SourceConversation,
+    policies: Json[],
+  ): Json[] {
+    return policies.filter(
+      (policy) =>
+        policy.enforced === true &&
+        policy.runtimeId === value.runtimeId &&
+        (policy.projectId ?? undefined) === value.projectId &&
+        Array.isArray(policy.allowedActions) &&
+        policy.allowedActions.includes("advance") &&
+        conversationAccessModeForPolicy(policy.mode) !== undefined,
+    );
+  }
   private requireRead(request: OwnerControlRequest): void {
     if (!request.device.scopes.includes("conversation:read"))
       fail("scope_denied", 403);
@@ -270,8 +296,10 @@ export class MobileConversationController implements OwnerControlHandler {
         : [],
     };
   }
-  private source(id: string): SourceConversation {
-    const value = this.repository.list().find((item) => item.id === id);
+  private source(id: string, includeComposer = false): SourceConversation {
+    const value = this.repository
+      .list(includeComposer ? id : undefined)
+      .find((item) => item.id === id);
     if (!value) fail("resource_not_found", 404);
     return value;
   }
@@ -281,6 +309,7 @@ export class MobileConversationController implements OwnerControlHandler {
     filters: Json,
     cursor: unknown,
     create: () => Json[] | Promise<Json[]>,
+    retain: (items: Json[]) => boolean = () => true,
   ): Promise<{ snapshot: Snapshot; position: number }> {
     for (const [key, value] of this.snapshots)
       if (value.expiresAt <= this.now()) this.snapshots.delete(key);
@@ -305,24 +334,9 @@ export class MobileConversationController implements OwnerControlHandler {
         fail("cursor_expired", 410);
       return { snapshot, position: Number(parsed.position) };
     }
-    if (
-      this.snapshots.size >= 128 ||
-      [...this.snapshots.values()].filter(
-        (value) => value.deviceId === request.device.deviceId,
-      ).length >= 32
-    )
-      fail("rate_limited", 429);
     const items = await create();
-    const bytes = Buffer.byteLength(JSON.stringify(items));
-    if (
-      bytes +
-        [...this.snapshots.values()].reduce(
-          (total, item) => total + item.bytes,
-          0,
-        ) >
-      64 * 1024 * 1024
-    )
-      fail("rate_limited", 429);
+    const keep = retain(items);
+    const bytes = keep ? Buffer.byteLength(JSON.stringify(items)) : 0;
     const snapshot: Snapshot = {
       bytes,
       id: randomUUID(),
@@ -330,7 +344,7 @@ export class MobileConversationController implements OwnerControlHandler {
       grantRevision: request.device.grantRevision,
       kind,
       filter,
-      items: structuredClone(items),
+      items,
       expiresAt: this.now() + MOBILE_LIMITS.previewTtlMs,
       revision: this.ledger.changeSeq,
       eventCursor: await this.ledger.cursor(
@@ -338,7 +352,21 @@ export class MobileConversationController implements OwnerControlHandler {
         request.device.grantRevision,
       ),
     };
-    this.snapshots.set(snapshot.id, snapshot);
+    if (keep) {
+      // No cursor is issued on one-page lists. Do not allocate a retained
+      // slot to polls that the client can never use to resume pagination.
+      const live = [...this.snapshots.values()];
+      if (
+        live.length >= 128 ||
+        live.filter((value) => value.deviceId === request.device.deviceId)
+          .length >= 32 ||
+        bytes + live.reduce((total, item) => total + item.bytes, 0) >
+          64 * 1024 * 1024
+      )
+        fail("rate_limited", 429);
+      snapshot.items = structuredClone(items);
+      this.snapshots.set(snapshot.id, snapshot);
+    }
     return {
       snapshot,
       position: kind === "messages" ? snapshot.items.length : 0,
@@ -366,6 +394,7 @@ export class MobileConversationController implements OwnerControlHandler {
       filters,
       cursor,
       create,
+      (items) => items.length > limit,
     );
     const end = Math.min(position + limit, snapshot.items.length);
     return {
@@ -377,8 +406,8 @@ export class MobileConversationController implements OwnerControlHandler {
   }
   async handle(request: OwnerControlRequest): Promise<OwnerControlResponse> {
     this.continuationPolicies.delete(request);
+    if (request.signal.aborted) fail("owner_unavailable", 503);
     if (
-      request.signal.aborted ||
       request.device.revoked ||
       !Number.isFinite(Date.parse(request.device.expiresAt)) ||
       Date.parse(request.device.expiresAt) <= this.now()
@@ -543,8 +572,12 @@ export class MobileConversationController implements OwnerControlHandler {
         break;
       }
       case "getBootstrap": {
-        await this.originalRuns?.sync();
-        await this.sourcePublisher?.sync();
+        // Web polls this binding check and does not consume the event cursor.
+        // Native snapshot/SSE clients keep the original refresh semantics.
+        if (request.query.web !== "true") {
+          await this.originalRuns?.sync();
+          await this.sourcePublisher?.sync();
+        }
         const owner = this.status();
         const capabilities = (owner.capabilities as string[]).filter((scope) =>
           request.device.scopes.includes(scope),
@@ -557,6 +590,9 @@ export class MobileConversationController implements OwnerControlHandler {
           dataEpoch: this.ledger.dataEpoch,
           capabilities,
           limits: LIMITS,
+          ...(request.query.web === "true" && this.creation
+            ? { protocolFeatures: ["web-created-revision"] }
+            : {}),
           snapshotCursor: await this.ledger.cursor(
             request.device.deviceId,
             request.device.grantRevision,
@@ -587,7 +623,9 @@ export class MobileConversationController implements OwnerControlHandler {
           cursor,
           Number(limit ?? 50),
           () => {
-            const rows = this.catalog!.snapshot()[kind];
+            const display = kind === "runtimes" && filters.display === "true";
+            const rows = (this.catalog!.readSnapshot?.(display) ??
+              this.catalog!.snapshot(display))[kind];
             return rows.map((row) => {
               if (kind === "projects") return row;
               const actions = (row.allowedActions as string[]).filter(
@@ -757,7 +795,86 @@ export class MobileConversationController implements OwnerControlHandler {
       }
       case "getConversation": {
         this.requireRead(request);
-        body = await this.conversation(this.source(request.params.id), request);
+        const includeComposer = request.query.composer === "true";
+        const value = this.source(request.params.id, includeComposer);
+        const indexed =
+          request.query.recentMessages === "true"
+            ? await this.messages(value)
+            : undefined;
+        body = await this.conversation(value, request, indexed);
+        if (indexed && !request.signal.aborted) {
+          const items = indexed.slice(-30);
+          const recent = {
+            items,
+            hasMoreBefore: indexed.length > items.length,
+          };
+          if (Buffer.byteLength(JSON.stringify(recent)) <= 768 * 1024) {
+            await this.ledger.delivered(
+              request.device.deviceId,
+              value.id,
+              items.map((item) => String(item.messageSeq)),
+            );
+            body = { ...data(body), recentMessages: recent };
+          }
+        }
+        if (
+          includeComposer &&
+          value.sourceKind === "runtime_conversation" &&
+          value.composer
+        ) {
+          const { modelChoice, ...evidence } = value.composer;
+          const models = this.catalog?.modelOptions?.(value.runtimeId) ?? [];
+          const selected = models.find(({ id }) => id === modelChoice?.id);
+          body = {
+            ...data(body),
+            ...evidence,
+            ...(selected && {
+              model: [selected.provider, selected.label]
+                .filter(Boolean)
+                .join(" / "),
+            }),
+            ...(models.length > 0 &&
+              this.repository.setModelChoice && {
+                canChooseModel: (
+                  data(body).allowedActions as string[]
+                ).includes("advance"),
+              }),
+          };
+          if (
+            this.repository.setAccessMode &&
+            request.device.scopes.includes("conversation:advance")
+          ) {
+            body = {
+              ...data(body),
+              accessModePolicyIds: this.accessModePolicies(
+                value,
+                this.policiesForRequest(request),
+              )
+                .map(({ id }) => id)
+                .slice(0, 100),
+            };
+          }
+        }
+        break;
+      }
+      case "listConversationModels": {
+        this.requireRead(request);
+        const value = this.source(request.params.id, true);
+        if (
+          value.sourceKind !== "runtime_conversation" ||
+          !this.repository.setModelChoice
+        )
+          fail("resource_not_found", 404);
+        const items = (
+          this.catalog?.modelOptions?.(value.runtimeId) ?? []
+        ).slice(0, 200);
+        body = {
+          items,
+          selectedId:
+            value.composer?.modelChoice?.id ??
+            items.find(({ isDefault }) => isDefault)?.id ??
+            null,
+        };
         break;
       }
       case "listMessages": {
@@ -857,8 +974,9 @@ export class MobileConversationController implements OwnerControlHandler {
         this.creation.validate(value);
         const id = `conversation-${randomUUID()}`;
         await this.ledger.accept(request, { type: "conversation", id });
+        let created: ReturnType<MobileConversationCreation["create"]>;
         try {
-          this.creation.create(id, value);
+          created = this.creation.create(id, value);
         } catch (error) {
           const failure = error as { code?: string; status?: number };
           if (
@@ -874,7 +992,13 @@ export class MobileConversationController implements OwnerControlHandler {
           throw error;
         }
         try {
-          body = await this.ledger.complete(request, { conversationId: id });
+          body = await this.ledger.complete(request, {
+            conversationId: id,
+            ...(request.query.initialRevision === "true" &&
+            /^(0|[1-9][0-9]{0,63})$/.test(created?.revision ?? "")
+              ? { conversationRevision: created.revision! }
+              : {}),
+          });
         } catch {
           try {
             await this.ledger.uncertain(request);
@@ -896,6 +1020,104 @@ export class MobileConversationController implements OwnerControlHandler {
         body = await this.scheduleControl.handle(request);
         break;
       }
+      case "setConversationModel":
+      case "setConversationAccessMode": {
+        const changingModel = request.operationId === "setConversationModel";
+        this.requireRead(request);
+        const replay = await this.ledger.operation(request);
+        if (replay) {
+          body = replay;
+          break;
+        }
+        const value = this.source(request.params.id);
+        if (
+          value.sourceKind !== "runtime_conversation" ||
+          !(changingModel
+            ? this.repository.setModelChoice
+            : this.repository.setAccessMode)
+        )
+          fail("requires_owner_action", 403);
+        const revision = request.headers["if-match"].slice(1, -1);
+        if (revision !== value.revision) fail("revision_conflict");
+        if (value.activeRunIds.length) fail("run_active");
+        const selected = (): ReturnType<
+          typeof conversationAccessModeForPolicy
+        > =>
+          conversationAccessModeForPolicy(
+            this.accessModePolicies(
+              value,
+              this.catalog?.snapshot().policies ?? [],
+            ).find(({ id }) => id === input.executionPolicyId)?.mode,
+          );
+        const requireModel = (): void => {
+          if (
+            !this.execution ||
+            !this.catalog
+              ?.snapshot()
+              .policies.some(
+                (policy) =>
+                  policy.enforced === true &&
+                  policy.runtimeId === value.runtimeId &&
+                  (policy.projectId ?? undefined) === value.projectId &&
+                  Array.isArray(policy.allowedActions) &&
+                  policy.allowedActions.includes("advance"),
+              )
+          )
+            fail("unverified_policy", 403);
+          if (
+            !this.catalog
+              .modelOptions?.(value.runtimeId)
+              .some(({ id }) => id === input.modelId)
+          )
+            fail("invalid_input", 422);
+        };
+        if (changingModel) requireModel();
+        else if (!selected()) fail("unverified_policy", 403);
+        await this.ledger.accept(request, {
+          type: "conversation",
+          id: value.id,
+        });
+        try {
+          if (request.signal.aborted) fail("scope_denied", 403);
+          if (changingModel) {
+            requireModel();
+            this.repository.setModelChoice!(
+              value.id,
+              String(input.modelId),
+              revision,
+            );
+          } else {
+            const mode = selected();
+            if (!mode) fail("unverified_policy", 403);
+            this.repository.setAccessMode!(value.id, mode, revision);
+          }
+        } catch (error) {
+          const failure = error as { code?: string; status?: number };
+          if (
+            [
+              "scope_denied",
+              "unverified_policy",
+              "revision_conflict",
+              "run_active",
+              "resource_not_found",
+              "invalid_input",
+            ].includes(failure.code ?? "")
+          ) {
+            await this.ledger.reject(request, failure);
+            throw error;
+          }
+          await this.ledger.uncertain(request);
+          fail("reconciliation_required");
+        }
+        try {
+          body = await this.ledger.complete(request, {
+            conversationId: value.id,
+          });
+        } catch {
+          fail("reconciliation_required");
+        }
+        break;
+      }
       case "createTurn": {
         if (!this.execution) fail("requires_owner_action", 503);
         if (
@@ -906,8 +1128,10 @@ export class MobileConversationController implements OwnerControlHandler {
         break;
       }
       case "getRun": {
-        if (request.device.scopes.includes("artifact:read"))
-          await this.artifacts?.sync();
+        const includeArtifacts =
+          request.query.activityOnly !== "true" &&
+          request.device.scopes.includes("artifact:read");
+        if (includeArtifacts) await this.artifacts?.sync();
         if (await this.ledger.execution(request.params.id)) {
           if (!this.execution) fail("requires_owner_action", 503);
           body = await this.execution.getRun(request);
@@ -920,7 +1144,7 @@ export class MobileConversationController implements OwnerControlHandler {
         body = await this.run(
           {
             ...run,
-            artifacts: request.device.scopes.includes("artifact:read")
+            artifacts: includeArtifacts
               ? ((await this.artifacts?.list(request.params.id)) ??
                 run.artifacts)
               : [],

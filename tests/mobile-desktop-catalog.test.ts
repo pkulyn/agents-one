@@ -75,6 +75,22 @@ function fixture(): {
   };
 }
 describe("desktop public mobile catalog", () => {
+  it("only exposes the desktop composer hint and kind on opt-in display reads", () => {
+    const value = fixture();
+    value.source.preferredRuntimeId = () => value.runtime.id;
+    expect(value.catalog.snapshot().runtimes[0]).not.toHaveProperty("kind");
+    expect(value.catalog.snapshot().runtimes[0]).not.toHaveProperty(
+      "preferred",
+    );
+    expect(value.catalog.snapshot(true).runtimes[0]).toMatchObject({
+      kind: "codex",
+      preferred: true,
+    });
+    value.runtime.enabled = false;
+    expect(value.catalog.snapshot(true).runtimes[0]).not.toHaveProperty(
+      "preferred",
+    );
+  });
   it("advertises an opaque image reference and serves only the current original runtime image without modifying configuration", () => {
     const value = fixture();
     const png =

@@ -186,6 +186,10 @@ interface CredentialPoolEntry {
 
 interface AgentsOneAPI {
   setTitleBarColors(background: string, symbols: string): Promise<void>;
+  observeMobileComposerDefault?(
+    profile: string,
+    id: string | null,
+  ): Promise<void>;
   manageMobileWriteRecovery(
     profile: string | undefined,
     command: MobileWriteRecoveryCommand,
@@ -1020,8 +1024,20 @@ interface AgentsOneAPI {
     id: string,
     profile?: string,
   ) => Promise<RuntimeConversation | null>;
+  setRuntimeConversationAccessMode: (
+    id: string,
+    mode: NonNullable<RuntimeConversation["accessMode"]>,
+    revision: string,
+    profile?: string,
+  ) => Promise<RuntimeConversation>;
   saveRuntimeConversation: (
     input: SaveRuntimeConversationInput,
+  ) => Promise<RuntimeConversation>;
+  setRuntimeConversationModelChoice: (
+    id: string,
+    model: string,
+    revision: string,
+    profile?: string,
   ) => Promise<RuntimeConversation>;
   onRuntimeConversationChanged: (
     callback: (

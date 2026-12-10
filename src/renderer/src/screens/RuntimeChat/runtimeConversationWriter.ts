@@ -30,6 +30,37 @@ export class RuntimeConversationWriter {
     this.profile = profile;
     return true;
   }
+  patchComposer<T extends string>(
+    id: string,
+    profile: string | undefined,
+    choice: T,
+    patch: (
+      id: string,
+      choice: T,
+      revision: string,
+      profile?: string,
+    ) => Promise<RuntimeConversation>,
+  ): Promise<RuntimeConversation | null> {
+    this.pending++;
+    const work = this.tail.then(async () => {
+      const previous =
+        this.profile === profile && this.record?.id === id
+          ? this.record
+          : await this.read(id, profile);
+      if (!previous) return null;
+      const saved = await patch(id, choice, previous.revision ?? "1", profile);
+      if (saved?.id !== id || saved.runtimeId !== previous.runtimeId)
+        throw Error("invalid_conversation_checkpoint");
+      this.record = structuredClone(saved);
+      this.profile = profile;
+      return saved;
+    });
+    this.tail = work.catch(() => undefined);
+    return work.finally(() => {
+      this.pending--;
+    });
+  }
+
   save(input: SaveRuntimeConversationInput): Promise<RuntimeConversation> {
     // Freeze the caller's messages before another turn or event can mutate them.
     const checkpoint = structuredClone(input);

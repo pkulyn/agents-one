@@ -231,11 +231,14 @@ import {
   listRuntimeConversations,
   saveQuickChats,
   saveRuntimeConversation,
+  setRuntimeConversationAccessMode,
+  setRuntimeConversationModelChoice,
   onRuntimeConversationChanged,
   updateRuntimeConversationTitle,
   clearRuntimeConversationWorkspace,
   clearRuntimeConversationWorkspaceId,
 } from "../runtime-conversation-store";
+import { canUseSharedConversationModel } from "../mobile-control/conversation-models";
 import { detectLocalCliPaths } from "../local-cli-detect";
 import { listRuntimeAdapterManifests } from "../runtime-adapters/registry";
 import type { ConnectRuntimeDescriptor } from "../../shared/agents-one-connect";
@@ -2240,6 +2243,53 @@ export function registerIpcHandlers(context: IpcContext): void {
     "get-runtime-conversation",
     (_event, id: string, profile?: string) =>
       getRuntimeConversation(id, profile),
+  );
+
+  ipcMain.handle(
+    "set-runtime-conversation-access-mode",
+    (
+      _event,
+      id: string,
+      mode: Parameters<typeof setRuntimeConversationAccessMode>[1],
+      revision: string,
+      profile?: string,
+    ) => {
+      if (
+        typeof id !== "string" ||
+        !id ||
+        typeof revision !== "string" ||
+        !/^[1-9][0-9]{0,63}$/.test(revision)
+      )
+        throw Error("invalid_input");
+      return setRuntimeConversationAccessMode(id, mode, revision, profile);
+    },
+  );
+
+  ipcMain.handle(
+    "set-runtime-conversation-model-choice",
+    (_event, id: string, model: string, revision: string, profile?: string) => {
+      if (
+        typeof id !== "string" ||
+        !id ||
+        typeof revision !== "string" ||
+        !/^[1-9][0-9]{0,63}$/.test(revision)
+      )
+        throw Error("invalid_input");
+      return setRuntimeConversationModelChoice(
+        id,
+        model,
+        revision,
+        (value, selected) =>
+          canUseSharedConversationModel(
+            listAgentRuntimes().find(
+              (runtime) => runtime.id === value.runtimeId,
+            ),
+            value,
+            selected,
+          ),
+        profile,
+      );
+    },
   );
 
   ipcMain.handle(

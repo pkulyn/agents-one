@@ -46,9 +46,11 @@ Desktop builds include a generated production dependency inventory and original 
 
 The Claude Agent SDK and any bundled Anthropic native component retain their own Anthropic terms and are not relicensed under this project’s MIT license. See the included upstream LICENSE.md, the [Agent SDK overview](https://code.claude.com/docs/en/agent-sdk/overview) and [legal and compliance terms](https://code.claude.com/docs/en/legal-and-compliance). Anthropic authentication, branding and service conditions continue to apply. Agents One does not provide a Claude account login service or resell Claude usage; users authenticate through their own provider or the unmodified native tool.
 
-## MIT dependencies without a standalone notice file
+## MIT dependencies and bundled code without a standalone notice file
 
 Some npm archives declare MIT but omit a standalone license file. The generated inventory preserves their original author metadata and README declarations. The following attributions accompany the full MIT terms below; years absent from upstream metadata are not inferred.
+
+The desktop renderer uses `qrcode.react` 4.2.0 (ISC; the package license is in the generated inventory). Its bundled QR Code Generator (TypeScript) is Copyright (c) Project Nayuki and is covered by the MIT terms below.
 
 | Package                 | Version | Upstream attribution                                                  |
 | ----------------------- | ------- | --------------------------------------------------------------------- |

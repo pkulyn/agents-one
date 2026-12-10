@@ -13,6 +13,8 @@ export interface MobileConnectionStatus {
   configured: boolean;
   connectionError?: string;
   endpoint?: string;
+  webRemoteUrl?: string;
+  webInvitationVersion?: 1;
   protocolVersion?: string;
   enabled?: boolean;
   taskChannelReady?: boolean;
@@ -23,6 +25,7 @@ export interface MobileConnectionStatus {
     verificationPhrase: string;
     expiresAt: string;
     state: string;
+    channel?: "web";
   }[];
   devices?: {
     deviceId: string;
@@ -46,6 +49,7 @@ export type MobileConnectionCommand =
   | { action: "save"; endpoint: string; managementToken: string }
   | { action: "enabled"; enabled: boolean }
   | { action: "invite" }
+  | { action: "inviteWeb" }
   | {
       action: "approve";
       id: string;

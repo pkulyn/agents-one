@@ -94,7 +94,7 @@ The tray quick composer must create the same durable Runtime conversation as the
 
 #### Task completion toast
 
-Every terminal task outcome raises one non-focusing, tray-anchored status card so background work remains visible without taking keyboard focus.
+A live terminal task outcome raises one non-focusing, tray-anchored status card so background work remains visible without taking keyboard focus. Historical terminal snapshots first discovered by mobile background reads are not new completions.
 
 [[src/main/agent-runtimes.ts#onAgentRuntimeRunFinished]] emits presentation-only terminal metadata after a Runtime run finishes; the event is process-local and does not add fields to persisted run, Runtime, or conversation records. [[src/main/app/start.ts#startMainProcess]] forwards successful, failed, cancelled and timed-out outcomes, resolves an existing Runtime conversation by its active run id when available, and passes bounded title/error detail, task id, Runtime identity and configured avatar to [[src/main/app/tray.ts#setupTray]]. Legacy Hermes chat uses the same in-memory path: explicit aborts produce one cancelled outcome, timeout-shaped errors are classified as timed out, other errors are failed, and a per-run guard prevents an abort's later error callback from raising a duplicate card. The previous native error notification is removed so one terminal outcome has one status surface. Task-schedule start events also carry the selected Runtime's display identity and raise a `scheduled_started` card after the tray controller exists; clicking it opens the newly created Runtime conversation when available, and the later Runtime terminal event still reports its final outcome.
 

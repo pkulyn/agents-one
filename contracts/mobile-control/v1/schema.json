@@ -477,6 +477,14 @@
           "type": "string",
           "enum": ["local", "web", "remote"]
         },
+        "kind": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "preferred": {
+          "type": "boolean"
+        },
         "color": {
           "type": "string",
           "minLength": 7,
@@ -835,6 +843,58 @@
               "type": "null"
             }
           ]
+        },
+        "accessModePolicyIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$"
+          },
+          "maxItems": 100
+        },
+        "canChooseModel": {
+          "type": "boolean"
+        },
+        "recentMessages": {
+          "type": "object",
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Message"
+              },
+              "maxItems": 30
+            },
+            "hasMoreBefore": {
+              "type": "boolean"
+            }
+          },
+          "required": ["items", "hasMoreBefore"],
+          "additionalProperties": true
+        },
+        "contextUsage": {
+          "type": "object",
+          "properties": {
+            "used": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "window": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "estimated": {
+              "type": "boolean"
+            },
+            "estimateSource": {
+              "type": "string",
+              "enum": ["compaction", "metadata"]
+            }
+          },
+          "required": ["used", "window", "estimated", "estimateSource"],
+          "additionalProperties": true
         }
       },
       "required": [
@@ -1502,6 +1562,10 @@
           "maxLength": 160,
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$"
         },
+        "conversationRevision": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,63})$"
+        },
         "scheduleId": {
           "type": "string",
           "minLength": 1,
@@ -1961,6 +2025,94 @@
       },
       "required": ["refreshCredential", "rotationId"],
       "additionalProperties": false
+    },
+    "ConversationModelOptions": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 160
+              },
+              "provider": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              },
+              "imageInput": {
+                "type": "boolean"
+              },
+              "isDefault": {
+                "type": "boolean"
+              }
+            },
+            "required": ["id", "label"],
+            "additionalProperties": true
+          },
+          "maxItems": 200
+        },
+        "selectedId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": ["items", "selectedId"],
+      "additionalProperties": true
+    },
+    "SetConversationModelInput": {
+      "type": "object",
+      "properties": {
+        "modelId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "clientMutationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$"
+        }
+      },
+      "required": ["modelId"],
+      "additionalProperties": true
+    },
+    "SetConversationAccessModeInput": {
+      "type": "object",
+      "properties": {
+        "executionPolicyId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$"
+        },
+        "clientMutationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$"
+        }
+      },
+      "required": ["executionPolicyId"],
+      "additionalProperties": true
     },
     "CreateConversationInput": {
       "type": "object",

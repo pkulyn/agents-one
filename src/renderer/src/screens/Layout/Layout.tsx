@@ -172,6 +172,12 @@ function Layout(): React.JSX.Element {
       runtimeList[0],
     [defaultRuntimeId, runtimeList],
   );
+  const mobileDefaultId = defaultRuntime?.id ?? null;
+  useEffect(() => {
+    void window.agentsOneAPI
+      ?.observeMobileComposerDefault?.(activeProfile, mobileDefaultId)
+      .catch(() => undefined);
+  }, [activeProfile, mobileDefaultId]);
   const builtinHermesRuntime = useMemo(
     () =>
       runtimeList.find(
