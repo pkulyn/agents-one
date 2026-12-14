@@ -486,17 +486,14 @@ test("runs OpenCode and a Hers Gateway fixture through one Connector", async (t)
     "else if(m.method==='session/new')send({id:m.id,result:{sessionId:'e2e-session'}});",
     "else if(m.method==='session/prompt'){send({method:'session/update',params:{sessionId:'e2e-session',update:{sessionUpdate:'agent_message_chunk',model:'openai/gpt-e2e',content:{type:'text',text:'OpenCode over Connect'}}}});send({id:m.id,result:{stopReason:'end_turn',model:'openai/gpt-e2e'}});}});",
   ].join("");
+  const adapter = createOpenCodeAcpAdapter({
+    executablePath: process.execPath,
+    acpArgs: ["-e", acpScript],
+  });
+  t.after(() => adapter.dispose());
   const host = createRemoteCliHost({
     token: "host-e2e-token",
-    runtimes: [
-      {
-        ...runtime,
-        adapter: createOpenCodeAcpAdapter({
-          executablePath: process.execPath,
-          acpArgs: ["-e", acpScript],
-        }),
-      },
-    ],
+    runtimes: [{ ...runtime, adapter }],
   });
   await host.listen(0);
   const hostAddress = host.server.address();

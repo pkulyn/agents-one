@@ -193,3 +193,5 @@ Snapshots and replayed summaries are not deltas. Codex reports public completed 
 A delivery server is not an Office Grant.
 
 `plugins/agents-one-plugin/src/adapters/opencode-acp.mjs#markOfficeTool` labels only recognized Office tools in a grant-bound session, carrying that classification to a nameless result by Run-local call ID.
+
+The Connect integration fixture owns its OpenCode adapter and disposes it after the test, so the warm process and delivery bridge do not keep the test runner alive until idle expiry.
