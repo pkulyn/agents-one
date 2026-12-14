@@ -54,6 +54,12 @@ export default {
     help: "浏览当前智能体可用命令",
   },
   progress: {
+    accepted: "任务已受理，等待智能体响应…",
+    process: "Pi 进程已启动，正在加载会话…",
+    prompt: "Pi 已开始处理请求，等待模型响应…",
+    generating: "模型正在生成内容…",
+    rpcReady: "Pi 已连接，等待原生工具和请求准备完成…",
+    dispatching: "正在提交任务…",
     preparing: "正在思考并准备执行……",
     agentPreparing: "{{agent}} 正在思考并准备执行……",
   },
@@ -285,14 +291,14 @@ export default {
   permissions: {
     saveFailed: "未能更改执行策略，请确认当前策略后再试。",
     manage: "管理本轮任务权限",
-    auto: "自动",
-    readOnly: "只读",
+    auto: "自主模式",
+    readOnly: "只读模式",
     fullAccess: "完全访问",
-    autoHint: "可读取、查询、创建和编辑，删除文档需要授权确认",
-    readOnlyHint: "可调用读取、搜索和查询工具；不可创建、编辑、移动或删除文件",
+    autoHint: "可读取、查询、创建和编辑，支持联网检索；删除文档需要授权确认",
+    readOnlyHint: "可读取文件、查询和联网检索；不可创建、编辑、移动或删除文件",
     unavailable: "当前 Runtime 未声明可用的写入权限",
     remoteFullHint:
-      "可读取、创建和编辑，删除文档不需要再授权确认；操作在远端主机执行",
+      "可读取、创建和编辑，支持联网检索；执行命令和删除文档无需逐条确认；操作在远端主机执行",
     remoteNativeFullHint: "完全访问在远端设备上执行。",
     hostReadOnlyHint:
       "当前远端 Host 只声明了只读能力；请更新 Host 或启用写入后再切换为可写模式",
@@ -305,11 +311,8 @@ export default {
       "本轮授权：{{device}} 对项目 {{workspace}} 的读写与命令执行，对话结束后自动撤销。",
     officeGrantDevice: "远程执行设备",
     officeGrantWorkspace: "当前项目",
-    officeOptions: "办公端选项",
-    officeCommandApproval: "命令逐条确认",
-    officeCommandApprovalHint:
-      "每一条办公端终端命令执行前，都在办公电脑弹窗确认。",
-    fullHint: "可读取、创建和编辑，删除文档不需要再授权确认",
+    fullHint:
+      "可读取、创建和编辑，支持联网检索；执行命令和删除文档无需逐条确认",
   },
   isolation: {
     worktree: "Worktree 分支",

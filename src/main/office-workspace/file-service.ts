@@ -1,14 +1,17 @@
 import { createHash } from "crypto";
 import {
+  closeSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
   readdirSync,
+  readSync,
   renameSync,
   statSync,
   unlinkSync,
 } from "fs";
-import { basename, dirname, join, relative } from "path";
+import { basename, dirname, extname, join, relative } from "path";
 import { atomicReplaceWorkspaceFile } from "./atomic-write";
 
 export { atomicReplaceWorkspaceFile } from "./atomic-write";
@@ -26,6 +29,16 @@ import { resolveRemoteWorkspacePath } from "../remote-workspace-gateway";
 const VALID_SHA256 = /^[a-f0-9]{64}$/i;
 const DEFAULT_MAX_SEARCH_FILES = 500;
 const DEFAULT_MAX_SEARCH_RESULTS = 100;
+const DEFAULT_MAX_DELIVERY_BYTES = 64 * 1024 * 1024;
+
+export interface OfficeWorkspaceDelivery {
+  absolutePath: string;
+  relativePath: string;
+  label: string;
+  mime: string;
+  sha256: string;
+  size: number;
+}
 
 interface FileIdentity {
   size: number;
@@ -38,7 +51,10 @@ export interface OfficeWorkspaceFileServiceOptions {
   maxOperationBytes: number;
   maxSearchFiles?: number;
   maxSearchResults?: number;
+  maxDeliveryBytes?: number;
   now?: () => number;
+  /** Records an explicit Runtime delivery so the desktop can show a card. */
+  onDeliver?: (delivery: OfficeWorkspaceDelivery) => void;
   snapshots?: {
     recordChange(input: {
       rootPath: string;
@@ -54,6 +70,65 @@ export interface OfficeWorkspaceFileServiceOptions {
 
 function sha256(value: Buffer): string {
   return createHash("sha256").update(value).digest("hex");
+}
+
+/** Hash a file in bounded chunks without holding the whole document. */
+export function hashFileSync(
+  path: string,
+  maxBytes: number,
+): { sha256: string; size: number } {
+  const fd = openSync(path, "r");
+  try {
+    const hash = createHash("sha256");
+    const chunk = Buffer.alloc(1024 * 1024);
+    let size = 0;
+    for (;;) {
+      const read = readSync(fd, chunk, 0, chunk.length, size);
+      if (!read) break;
+      size += read;
+      if (size > maxBytes)
+        throw new Error("Workspace file exceeds its approved delivery limit.");
+      hash.update(chunk.subarray(0, read));
+    }
+    return { sha256: hash.digest("hex"), size };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+const DELIVERY_MIME: Record<string, string> = {
+  ".md": "text/markdown",
+  ".markdown": "text/markdown",
+  ".txt": "text/plain",
+  ".log": "text/plain",
+  ".csv": "text/csv",
+  ".json": "application/json",
+  ".html": "text/html",
+  ".htm": "text/html",
+  ".css": "text/css",
+  ".js": "text/javascript",
+  ".mjs": "text/javascript",
+  ".ts": "text/typescript",
+  ".tsx": "text/typescript",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".pdf": "application/pdf",
+  ".docx":
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ".pptx":
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  ".zip": "application/zip",
+};
+
+function deliveryMime(path: string): string {
+  return (
+    DELIVERY_MIME[extname(path).toLowerCase()] || "application/octet-stream"
+  );
 }
 
 function fileIdentity(path: string): FileIdentity | null {
@@ -81,6 +156,8 @@ function operationScope(
       return "workspace.write";
     case "workspace.delete":
       return "workspace.delete";
+    case "workspace.deliver":
+      return "workspace.read";
     default:
       throw new Error("Operation is not a file operation.");
   }
@@ -181,6 +258,8 @@ export class OfficeWorkspaceFileService {
           return this.read(grant, request);
         case "workspace.search":
           return this.search(grant, request);
+        case "workspace.deliver":
+          return this.deliver(grant, request);
         case "workspace.write":
           return this.write(grant, request);
         case "workspace.move":
@@ -217,6 +296,10 @@ export class OfficeWorkspaceFileService {
     return this.options.maxOperationBytes;
   }
 
+  private get maxDeliveryBytes(): number {
+    return this.options.maxDeliveryBytes || DEFAULT_MAX_DELIVERY_BYTES;
+  }
+
   private list(
     _grant: OfficeWorkspaceGrant,
     request: OfficeWorkspaceFileRequest,
@@ -250,20 +333,66 @@ export class OfficeWorkspaceFileService {
     const target = this.resolve(request.path);
     const identity = fileIdentity(target.absolutePath);
     if (!identity) throw new Error("Workspace path is not a file.");
-    if (identity.size > this.readLimit())
+    const binary = request.encoding === "base64";
+    // A binary read exists only to verify or hand over a delivery, so it uses
+    // the delivery budget instead of the much smaller tool read limit.
+    const limit = binary ? this.maxDeliveryBytes : this.readLimit();
+    if (identity.size > limit)
       throw new Error("Workspace file exceeds its approved read limit.");
     const bytes = readFileSync(target.absolutePath);
-    if (bytes.length > this.readLimit())
+    if (bytes.length > limit)
       throw new Error("Workspace file exceeds its approved read limit.");
     return result(
       request.requestId,
       "succeeded",
-      `Read ${target.relativePath}.`,
+      `Read ${target.absolutePath}.`,
       {
         path: target.relativePath,
-        content: bytes.toString("utf8"),
+        absolutePath: target.absolutePath,
+        ...(binary
+          ? { content: bytes.toString("base64"), encoding: "base64" }
+          : { content: bytes.toString("utf8") }),
         sha256: sha256(bytes),
         bytes: bytes.length,
+      },
+    );
+  }
+
+  /** Verify a project file and hand it to the desktop as a chat delivery. */
+  private deliver(
+    _grant: OfficeWorkspaceGrant,
+    request: OfficeWorkspaceFileRequest,
+  ): OfficeWorkspaceResult {
+    const target = this.resolve(request.path);
+    const identity = fileIdentity(target.absolutePath);
+    if (!identity) throw new Error("Workspace path is not a file.");
+    if (identity.size > this.maxDeliveryBytes)
+      throw new Error("Workspace file exceeds its approved delivery limit.");
+    // Hash in bounded chunks: a delivery must not load a large document into
+    // the desktop process just to prove what it is.
+    const digest = hashFileSync(target.absolutePath, this.maxDeliveryBytes);
+    const label = request.label?.trim()
+      ? basename(request.label.trim())
+      : basename(target.absolutePath);
+    const delivery: OfficeWorkspaceDelivery = {
+      absolutePath: target.absolutePath,
+      relativePath: target.relativePath,
+      label,
+      mime: deliveryMime(target.absolutePath),
+      sha256: digest.sha256,
+      size: digest.size,
+    };
+    this.options.onDeliver?.(delivery);
+    return result(
+      request.requestId,
+      "succeeded",
+      `Delivered ${target.absolutePath}.`,
+      {
+        path: delivery.relativePath,
+        absolutePath: delivery.absolutePath,
+        name: delivery.label,
+        sha256: delivery.sha256,
+        bytes: delivery.size,
       },
     );
   }

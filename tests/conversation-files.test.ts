@@ -33,6 +33,7 @@ const state = vi.hoisted(() => ({
   profile: "default",
   active: null as { path: string; label: string } | null,
   restore: vi.fn(),
+  deliveryReceipts: vi.fn(),
   officeReceipts: vi.fn(() => []),
   mediaFile: "",
 }));
@@ -58,7 +59,10 @@ vi.mock("../src/main/media", () => ({
     Boolean(state.mediaFile && file === state.mediaFile),
 }));
 vi.mock("../src/main/office-workspace/snapshot-service", () => ({
-  officeWorkspaceSnapshots: () => ({ list: state.officeReceipts }),
+  officeWorkspaceSnapshots: () => ({
+    list: state.officeReceipts,
+    deliveryReceipts: state.deliveryReceipts,
+  }),
 }));
 vi.mock("../src/main/workspace-authority", () => ({
   resolveAuthorizedWorkspaceId: (id: string) => (id === "project" ? dir : null),
@@ -72,6 +76,7 @@ beforeEach(async () => {
   state.profile = "default";
   state.active = null;
   state.restore.mockReset();
+  state.deliveryReceipts.mockReset().mockReturnValue([]);
   state.officeReceipts.mockReset().mockReturnValue([]);
   state.mediaFile = "";
   state.conversation = {
@@ -413,4 +418,42 @@ it("opens the verified Office project original and never substitutes its copy af
     deliveryOrigin: "snapshot",
   });
   expect(existsSync(path)).toBe(false);
+});
+
+it("opens process output only for the same project, run, path and actual bytes", async () => {
+  state.location = "remote";
+  state.conversation.workspaceId = "project";
+  const label = "report.xlsx",
+    file = join(dir, label),
+    sha256 = createHash("sha256").update("demo").digest("hex");
+  await writeFile(file, "demo");
+  state.conversation.messages[0].execution = {
+    runId: "run-1",
+    events: [],
+    artifacts: [
+      {
+        kind: "file",
+        label,
+        id: "office-delivery-1",
+        relativePath: label,
+        sha256,
+        size: 4,
+      },
+    ],
+  };
+  const ref = {
+    conversationId: "c",
+    messageId: "m",
+    artifactId: "office-delivery-1",
+  };
+  await expect(resolveConversationFile(ref)).resolves.toBeNull();
+  state.deliveryReceipts.mockReturnValue([
+    { runId: "run-1", path: label, label, size: 4, sha256 },
+  ]);
+  await expect(resolveConversationFile(ref)).resolves.toMatchObject({
+    path: await realpath(file),
+    deliveryOrigin: "project",
+  });
+  await writeFile(file, "fake");
+  await expect(resolveConversationFile(ref)).resolves.toBeNull();
 });

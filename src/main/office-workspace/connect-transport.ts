@@ -108,8 +108,12 @@ export class ConnectOfficeWorkspacePullTransport implements OfficeWorkspacePullT
   async pull(
     grant: OfficeWorkspaceGrant,
   ): Promise<OfficeWorkspacePullResponse> {
+    // The Host holds an idle pull open, so the request must outlive the hold.
     const response = await pullAgentsOneOfficeWorkspaceRequest(
-      this.config,
+      {
+        ...this.config,
+        timeoutMs: Math.max(this.config.timeoutMs || 0, 30_000),
+      },
       grant.grantId,
       this.auth,
     );

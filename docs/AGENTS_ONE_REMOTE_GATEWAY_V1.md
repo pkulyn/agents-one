@@ -476,7 +476,7 @@ Gateway 返回：
 ```
 
 - `grantId` 由桌面端生成并作为 `workspaceRef=desktop-gateway:<grantId>` 交给 Run；Gateway 不得替换它。
-- 请求不包含 `workspaceRoot` 或任何办公电脑绝对路径。Gateway 只保存不透明 Grant ID。
+- 请求默认不包含 `workspaceRoot`。自 2026-12 起，桌面可在 `officeWorkspace.rootPath` 中携带真实办公项目根路径，供 Host 的系统提示与工具回执展示真实路径；Gateway 仍只保存不透明 Grant ID，不得据此访问办公电脑。
 - Gateway 返回的 `expiresAt` 不得晚于桌面端请求时间，也不得超过能力声明中的 `maxGrantSeconds`。
 
 ### 10.2 桌面端拉取与结果回传
@@ -510,7 +510,7 @@ POST /workspace-grants/{grantId}/pull
 
 桌面端完成受控操作后调用 `POST /workspace-grants/{grantId}/results`，提交 `requestId`、`status`、脱敏摘要以及可选的相对路径、字节数和 SHA-256。拉取接口不得返回批量 `requests`；这样桌面端可以按顺序执行、审计并对删除逐次确认。
 
-工作区请求必须绑定本轮已授权根目录与相对路径，拒绝越界、链接路径、未定义操作、过期或撤销的授权及超限正文。写操作校验期望哈希并返回实际哈希；删除必须得到本机用户确认。审计只保存脱敏元数据，不包含 Token、绝对路径或文件正文。工作区网关不接受 shell、进程、网络或凭据操作。本规范额外要求：
+工作区请求必须绑定本轮已授权根目录与路径，拒绝越界、链接路径、未定义操作、过期或撤销的授权及超限正文。路径可以是项目相对路径，也可以是位于授权根目录内的绝对路径；后者先规范化为相对路径再执行。写操作校验期望哈希并返回实际哈希；删除必须得到本机用户确认。`workspace.deliver` 只验证并把项目文件登记为桌面交付物，返回相对路径、真实路径、名称、MIME、字节数与 SHA-256，不在 Gateway 侧传输正文。审计与日志仍不包含 Token 或文件正文；真实路径按用户要求保留在办公电脑本地的回执中。工作区网关不接受 shell、进程、网络或凭据操作。本规范额外要求：
 
 - 远端 Runtime 必须注册一个真实工具，将 `workspaceRef=desktop-gateway:<grantId>` 转换成上述结构化队列请求；不能让模型输出 Windows 路径、Shell 或伪造“已完成”。
 - Gateway Tool 必须在得到 `succeeded` 和本机返回的 SHA-256 后，才能向模型报告文件交付成功。

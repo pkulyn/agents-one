@@ -57,6 +57,12 @@ export default {
     help: "Browse commands available for this agent",
   },
   progress: {
+    accepted: "Task accepted. Waiting for the agent…",
+    process: "Pi started. Loading session…",
+    prompt: "Pi is processing the request. Waiting for the model…",
+    generating: "The model is generating content…",
+    rpcReady: "Pi connected. Waiting for native prompt preparation…",
+    dispatching: "Submitting task…",
     preparing: "Thinking and preparing to execute…",
     agentPreparing: "{{agent}} is thinking and preparing to execute…",
   },
@@ -321,13 +327,13 @@ export default {
     saveFailed:
       "Could not change the execution policy. Check the current policy and try again.",
     manage: "Manage permissions for this task",
-    auto: "Auto",
-    readOnly: "Read only",
+    auto: "Autonomous",
+    readOnly: "Read-only",
     fullAccess: "Full access",
     autoHint:
-      "Read, query, create and edit; document deletion requires confirmation",
+      "Read, query, search the web, create and edit; document deletion requires confirmation",
     readOnlyHint:
-      "Can use read, search and query tools; cannot create, edit, move or delete files",
+      "Read files, query and search the web; cannot create, edit, move or delete files",
     unavailable: "This Runtime did not declare usable write permissions",
     remoteFullHint:
       "Read, create and edit on the remote host; deletion needs no further confirmation",
@@ -344,12 +350,8 @@ export default {
       "This run grants {{device}} read/write and command execution on {{workspace}}; it is revoked when the conversation ends.",
     officeGrantDevice: "the remote execution device",
     officeGrantWorkspace: "the current project",
-    officeOptions: "Office options",
-    officeCommandApproval: "Confirm every command",
-    officeCommandApprovalHint:
-      "Approve each terminal command on the Office computer before it runs.",
     fullHint:
-      "Read, create and edit; document deletion needs no further confirmation",
+      "Read, search the web, create and edit; commands and deletions need no further confirmation",
   },
   isolation: {
     worktree: "Worktree branch",

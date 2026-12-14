@@ -376,6 +376,11 @@
       "updatedAt": "2026-10-04T03:00:00Z",
       "allowedActions": ["read"]
     },
+    "DeliveryCard": {
+      "name": "fixture-value",
+      "size": 0,
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
     "Message": {
       "id": "fixture-value",
       "conversationId": "fixture-value",

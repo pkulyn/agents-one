@@ -6,8 +6,16 @@ Notable changes to Agents One are recorded here. Versions follow Semantic Versio
 
 Further Runtime and platform compatibility work is tracked in [known issues](KNOWN_ISSUES.md).
 
+## [1.3.0] - 2026-12-14
+
+- Pair a phone browser by QR code to continue conversations, watch desktop tasks and read verified document text without installing an app.
+- Give a remote agent task-scoped access to a desktop project. Deliver files with source and integrity information, including files produced on the remote host.
+- Extract text from attached PDFs up to 50 MiB each and recognize scanned pages locally on Windows. Authorized extracted text is shared with the selected agent.
+- Improved progress delivery, tool history, cancellation and reconnection. Fixed duplicate replies, stale cards and incorrect Office labels. One embeds Pi SDK 1.10.0; local Pi 1.10.0 is supported.
+
 ## [1.2.0] - 2026-12-04
 
+- Pair by device rather than configuring each remote agent separately.
 - Directed collaboration follow-ups target the selected role. Review handoffs wait for a committed final answer, and native Pi can show progress before the final reply.
 - Verified project deliveries open the project original; simply mentioning an existing file no longer creates a delivery card.
 - Added One’s OpenCode Go preset and Windows support for local Pi 1.7.0. Remote Pi and Antigravity adapters can provide additional native telemetry when supported by their Host.
@@ -96,7 +104,8 @@ The first major release brings One, a built-in local agent, to the shared Agents
 - Windows household core acceptance passed, including installer startup, native OpenCode tasks, permissions, cancellation, tray recovery and same-version project-registration backup/restore. The final tray gesture change has additional focused automated regression coverage.
 - Cross-version upgrades and downgrades, every Runtime/model combination, macOS and Linux remain unqualified. See [known issues](KNOWN_ISSUES.md).
 
-[Unreleased]: https://github.com/pkulyn/agents-one/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/pkulyn/agents-one/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/pkulyn/agents-one/releases/tag/v1.3.0
 [1.2.0]: https://github.com/pkulyn/agents-one/releases/tag/v1.2.0
 [1.0.0]: https://github.com/pkulyn/agents-one/releases/tag/v1.0.0
 [0.1.2]: https://github.com/pkulyn/agents-one/releases/tag/v0.1.2

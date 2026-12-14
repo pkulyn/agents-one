@@ -98,9 +98,8 @@ describe("mobile original conversation preview", () => {
     const preview = publicConversationPreview(
       projectRuntimeConversation(value).messages,
     );
-    expect(preview).not.toMatch(
-      /private-key|D:\/internal|Private reasoning|Not durable/,
-    );
+    expect(preview).not.toMatch(/private-key|Private reasoning|Not durable/);
+    expect(preview).toContain("D:/internal/file");
     expect(value.messages[1].content).toBe("Private reasoning");
   });
 });

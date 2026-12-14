@@ -23,7 +23,10 @@ import {
   probeConnectorRuntime,
 } from "../src/connector-client.mjs";
 import { createConnectService } from "../../../services/agents-one-connect/src/server.mjs";
-import loopbackGatewayAdapter from "../adapters/gateway-v1-loopback.mjs";
+import loopbackGatewayAdapter, {
+  createLoopbackGatewayAdapter,
+} from "../adapters/gateway-v1-loopback.mjs";
+import { createServer } from "node:http";
 import WebSocket from "ws";
 
 // @lat: [[remote-cli-host#Remote CLI Host#Multi-Runtime Connector contract]]
@@ -441,7 +444,162 @@ test("generic Loopback Gateway adapter forwards only the shared command routes",
     assert.equal(result.status, 200);
     assert.deepEqual(result.body, { commands: [{ name: "status" }] });
     assert.equal(requests[0].url.endsWith("/commands/catalog"), true);
+    const artifactPath =
+      "/artifacts/" + encodeURIComponent("fixture:output/report.txt");
+    assert.equal(
+      (await loopbackGatewayAdapter({ path: artifactPath })).status,
+      200,
+    );
+    assert.ok(requests[1].url.endsWith(artifactPath));
+    for (const path of [
+      "/artifacts/..%2Fsecret",
+      "/artifacts/name%0A",
+      "/artifacts/name%2",
+    ]) {
+      assert.equal((await loopbackGatewayAdapter({ path })).status, 400);
+    }
+    assert.equal(requests.length, 2);
   } finally {
     globalThis.fetch = previousFetch;
   }
+});
+
+// @lat: [[remote-cli-host#Remote CLI Host#Explicit output delivery]]
+test("Connector forwards a live event subscription as tunnel event frames", async () => {
+  const service = createConnectService();
+  const address = await service.listen(0);
+  const connectEndpoint = `http://127.0.0.1:${address.port}`;
+  const store = createTestCredentialStore(
+    mkdtempSync(join(tmpdir(), "agents-one-connector-stream-")),
+  );
+  const pairing = await (
+    await fetch(`${connectEndpoint}/connect/v1/pair/session`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        runtimeId: "stream-runtime",
+        displayName: "Stream",
+      }),
+    })
+  ).json();
+  await pairConnector({
+    connectEndpoint,
+    pairingCode: pairing.pairingCode,
+    runtimeId: "stream-runtime",
+    displayName: "Stream",
+    store,
+    fetchImpl: fetch,
+  });
+
+  const gateway = createServer((request, response) => {
+    if (!request.url?.startsWith("/runs/")) {
+      response.writeHead(404).end();
+      return;
+    }
+    response.writeHead(200, {
+      "content-type": "text/event-stream; charset=utf-8",
+      "cache-control": "no-cache",
+    });
+    response.write(
+      `id: evt_1\nevent: tool.started\ndata: ${JSON.stringify({
+        id: "evt_1",
+        type: "tool.started",
+        sequence: 1,
+        data: {},
+      })}\n\n`,
+    );
+    setTimeout(() => {
+      response.write(
+        `id: evt_2\nevent: run.completed\ndata: ${JSON.stringify({
+          id: "evt_2",
+          type: "run.completed",
+          sequence: 2,
+          data: {},
+        })}\n\n`,
+      );
+      response.end();
+    }, 60);
+  });
+  await new Promise((resolve) => gateway.listen(0, "127.0.0.1", resolve));
+  const adapter = createLoopbackGatewayAdapter({
+    endpoint: `http://127.0.0.1:${gateway.address().port}`,
+    token: "gateway-token",
+  });
+
+  const tunnel = openConnectorTunnel({
+    store,
+    WebSocketImpl: WebSocket,
+    runtimeAdapters: { "stream-runtime": adapter },
+  });
+  await tunnel.ready;
+  const desktop = new WebSocket(
+    `ws://127.0.0.1:${address.port}/connect/v1/tunnel`,
+  );
+  await new Promise((resolve, reject) => {
+    desktop.once("open", resolve);
+    desktop.once("error", reject);
+  });
+  desktop.send(
+    JSON.stringify({
+      type: "hello",
+      role: "desktop",
+      protocolVersion: "1.0",
+      runtimeId: "stream-runtime",
+      gatewayToken: pairing.gatewayToken,
+    }),
+  );
+  await new Promise((resolve, reject) => {
+    desktop.once("message", (value) => {
+      try {
+        assert.equal(JSON.parse(value.toString()).type, "hello_ack");
+        resolve();
+      } catch (error) {
+        reject(error);
+      }
+    });
+    desktop.once("error", reject);
+  });
+
+  const frames = [];
+  const done = new Promise((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error("subscription did not finish")),
+      8_000,
+    );
+    desktop.on("message", (value) => {
+      const frame = JSON.parse(value.toString());
+      frames.push(frame);
+      if (frame.type === "event_end") {
+        clearTimeout(timer);
+        resolve();
+      }
+    });
+    desktop.once("error", reject);
+  });
+  desktop.send(
+    JSON.stringify({
+      type: "subscribe",
+      subscriptionId: "sub_1",
+      runId: "run_1",
+      afterSequence: 0,
+    }),
+  );
+  await done;
+
+  const events = frames.filter((frame) => frame.type === "event");
+  assert.deepEqual(
+    events.map((frame) => frame.sequence),
+    [1, 2],
+  );
+  assert.ok(events.every((frame) => frame.subscriptionId === "sub_1"));
+  assert.ok(events.every((frame) => frame.runtimeId === "stream-runtime"));
+  assert.equal(events[0].event.id, "evt_1");
+  const end = frames.find((frame) => frame.type === "event_end");
+  assert.equal(end.subscriptionId, "sub_1");
+  assert.equal(end.runId, "run_1");
+
+  tunnel.close();
+  desktop.close();
+  await new Promise((resolve) => gateway.close(resolve));
+  await service.close();
 });

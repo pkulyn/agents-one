@@ -16,36 +16,30 @@ function json(response, status, value) {
   response.end(JSON.stringify(value));
 }
 
-function normalizeVirtualPath(input, hostCwd) {
+function normalizeVirtualPath(input, hostCwd, officeRoot) {
   if (typeof input !== "string" || !input.trim() || input.length > 4096)
     throw new Error("Workspace path is invalid.");
   let value = input.replace(/\\/g, "/");
+  // Native Pi expands relative paths against its Host cwd and may prefix
+  // /office-workspace with a drive. Both aliases still go to the Office queue.
+  const alias = value.replace(/^[A-Za-z]:\//, "/");
   if (
-    value === OFFICE_VIRTUAL_ROOT ||
-    value.startsWith(OFFICE_VIRTUAL_ROOT + "/")
+    alias === OFFICE_VIRTUAL_ROOT ||
+    alias.startsWith(OFFICE_VIRTUAL_ROOT + "/")
   ) {
-    value = value.slice(OFFICE_VIRTUAL_ROOT.length).replace(/^\/+/, "") || ".";
+    value = alias.slice(OFFICE_VIRTUAL_ROOT.length).replace(/^\/+/, "") || ".";
   } else if (isAbsolute(value)) {
     const absolute = resolve(value);
-    const relation = relative(hostCwd, absolute);
-    if (relation === ".." || relation.startsWith(`..${sep}`)) {
-      const virtualWithoutDrive = value
-        .replace(/^[A-Za-z]:/, "")
-        .replace(/^\/+/, "/");
-      if (
-        virtualWithoutDrive === OFFICE_VIRTUAL_ROOT ||
-        virtualWithoutDrive.startsWith(OFFICE_VIRTUAL_ROOT + "/")
-      ) {
-        value =
-          virtualWithoutDrive
-            .slice(OFFICE_VIRTUAL_ROOT.length)
-            .replace(/^\/+/, "") || ".";
-      } else {
-        throw new Error("Workspace path is outside the virtual project.");
-      }
-    } else {
-      value = relation || ".";
-    }
+    const relation = [officeRoot, hostCwd]
+      .filter(Boolean)
+      .map((root) => relative(resolve(root), absolute))
+      .find(
+        (path) =>
+          !isAbsolute(path) && path !== ".." && !path.startsWith(`..${sep}`),
+      );
+    if (relation === undefined)
+      throw new Error("Workspace path is outside the Office project.");
+    value = relation.replace(/\\/g, "/") || ".";
   }
   const normalized = value.replace(/^\/+/, "");
   if (normalized.includes("\0") || normalized.split("/").includes(".."))
@@ -88,6 +82,7 @@ export function createPiOfficeBridge({
   workspaceBridge,
   grantId,
   hostCwd,
+  officeRoot,
   virtualCwd = OFFICE_VIRTUAL_ROOT,
   scopes = [],
   token = randomUUID(),
@@ -97,6 +92,9 @@ export function createPiOfficeBridge({
     throw new Error("Pi Office bridge requires a workspace queue.");
   if (typeof grantId !== "string" || !grantId.trim())
     throw new Error("Pi Office bridge requires a Grant.");
+  // The endpoint and token stay stable for the life of the bridge so a warm
+  // native process can keep its environment; the Grant binding is per Run.
+  const binding = { grantId, hostCwd, officeRoot, virtualCwd, scopes };
   let sequence = 0;
   let closed = false;
   const activeControllers = new Set();
@@ -111,22 +109,34 @@ export function createPiOfficeBridge({
     const request = {
       ...payload,
       protocolVersion: 1,
-      sessionId: grantId,
-      grantId,
+      sessionId: binding.grantId,
+      grantId: binding.grantId,
       requestId,
       idempotencyKey,
       sequence: ++sequence,
       operation,
     };
-    workspaceBridge.enqueue(grantId, request);
+    workspaceBridge.enqueue(binding.grantId, request);
     return requestId;
   }
 
   async function waitResult(requestId, signal, timeoutMs = 15 * 60_000) {
+    if (typeof workspaceBridge.waitForResult === "function") {
+      // The queue notifies on completion, so a tool call no longer waits for
+      // the next poll tick.
+      const result = await workspaceBridge.waitForResult(
+        binding.grantId,
+        requestId,
+        timeoutMs,
+        signal,
+      );
+      if (result) return result;
+      throw new Error("Office workspace operation timed out.");
+    }
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       if (signal?.aborted) throw new Error("Workspace operation aborted.");
-      const result = workspaceBridge.getResult(grantId, requestId);
+      const result = workspaceBridge.getResult(binding.grantId, requestId);
       if (result) return result;
       await new Promise((resolve) => setTimeout(resolve, pollMs));
     }
@@ -138,21 +148,79 @@ export function createPiOfficeBridge({
     return waitResult(requestId, signal);
   }
 
-  async function readFile(inputPath, signal) {
+  async function readTextFile(inputPath, signal) {
     const result = await invoke(
       "workspace.read",
-      { path: normalizeVirtualPath(inputPath, hostCwd) },
+      {
+        path: normalizeVirtualPath(
+          inputPath,
+          binding.hostCwd,
+          binding.officeRoot,
+        ),
+      },
       signal,
     );
-    return Buffer.from(String(resultOrThrow(result).content || ""), "utf8");
+    const data = resultOrThrow(result);
+    return Buffer.from(String(data.content || ""), "utf8");
+  }
+
+  /** Binary-safe read for declared deliveries (PDF/Word/Excel bytes). */
+  async function readBinaryFile(inputPath, signal) {
+    const result = await invoke(
+      "workspace.read",
+      {
+        path: normalizeVirtualPath(
+          inputPath,
+          binding.hostCwd,
+          binding.officeRoot,
+        ),
+        encoding: "base64",
+      },
+      signal,
+    );
+    return Buffer.from(String(resultOrThrow(result).content || ""), "base64");
+  }
+
+  /** Ask the desktop to show one project file as a chat delivery card. */
+  async function deliverFile(inputPath, label, summary, signal) {
+    const result = await invoke(
+      "workspace.deliver",
+      {
+        path: normalizeVirtualPath(
+          inputPath,
+          binding.hostCwd,
+          binding.officeRoot,
+        ),
+        ...(typeof label === "string" && label.trim()
+          ? { label: label.trim().slice(0, 200) }
+          : {}),
+        ...(typeof summary === "string" && summary.trim()
+          ? { summary: summary.trim().slice(0, 2_000) }
+          : {}),
+      },
+      signal,
+    );
+    const data = resultOrThrow(result);
+    return {
+      path: typeof data.path === "string" ? data.path : undefined,
+      absolutePath:
+        typeof data.absolutePath === "string" ? data.absolutePath : undefined,
+      name: typeof data.name === "string" ? data.name : undefined,
+      sha256: typeof data.sha256 === "string" ? data.sha256 : undefined,
+      size: Number.isFinite(data.bytes) ? Math.floor(data.bytes) : undefined,
+    };
   }
 
   async function access(inputPath, signal) {
-    await readFile(inputPath, signal);
+    await readTextFile(inputPath, signal);
   }
 
   async function writeFile(inputPath, content, signal) {
-    const path = normalizeVirtualPath(inputPath, hostCwd);
+    const path = normalizeVirtualPath(
+      inputPath,
+      binding.hostCwd,
+      binding.officeRoot,
+    );
     let expectedSha256;
     try {
       const current = await invoke("workspace.read", { path }, signal);
@@ -192,7 +260,13 @@ export function createPiOfficeBridge({
   async function listDirectory(inputPath, signal) {
     const result = await invoke(
       "workspace.list",
-      { path: normalizeVirtualPath(inputPath || ".", hostCwd) },
+      {
+        path: normalizeVirtualPath(
+          inputPath || ".",
+          binding.hostCwd,
+          binding.officeRoot,
+        ),
+      },
       signal,
     );
     return resultOrThrow(result);
@@ -210,7 +284,11 @@ export function createPiOfficeBridge({
     const result = await invoke(
       "workspace.search",
       {
-        path: normalizeVirtualPath(args.path || ".", hostCwd),
+        path: normalizeVirtualPath(
+          args.path || ".",
+          binding.hostCwd,
+          binding.officeRoot,
+        ),
         ...(query ? { query } : {}),
         ...(glob ? { glob } : {}),
         regex: args.regex === true,
@@ -248,8 +326,9 @@ export function createPiOfficeBridge({
         "workspace.process.start",
         {
           cwd: normalizeVirtualPath(
-            cwd && cwd !== hostCwd ? cwd : ".",
-            hostCwd,
+            cwd && cwd !== binding.hostCwd ? cwd : ".",
+            binding.hostCwd,
+            binding.officeRoot,
           ),
           command: String(command),
           shell: process.platform === "win32" ? "powershell" : "bash",
@@ -328,7 +407,7 @@ export function createPiOfficeBridge({
     }
     const call = object(body);
     if (request.url === "/exec") {
-      if (!scopes.includes("process.execute"))
+      if (!binding.scopes.includes("process.execute"))
         return json(response, 403, {
           error: "Office workspace process execution is not permitted.",
         });
@@ -378,7 +457,7 @@ export function createPiOfficeBridge({
       if (closed) throw new Error("Office bridge is closed.");
       if (action === "read" || action === "access") {
         return action === "read"
-          ? (await readFile(args.path, signal)).toString("utf8")
+          ? (await readTextFile(args.path, signal)).toString("utf8")
           : (await access(args.path, signal), null);
       }
       if (action === "write") {
@@ -393,13 +472,17 @@ export function createPiOfficeBridge({
         action === "process.output" ||
         action === "process.cancel"
       ) {
-        if (!scopes.includes("process.execute"))
+        if (!binding.scopes.includes("process.execute"))
           throw new Error("Office process execution is not permitted.");
         if (action === "process.start") {
           const result = await invoke(
             "workspace.process.start",
             {
-              cwd: normalizeVirtualPath(args.cwd || ".", hostCwd),
+              cwd: normalizeVirtualPath(
+                args.cwd || ".",
+                binding.hostCwd,
+                binding.officeRoot,
+              ),
               command: String(args.command || ""),
               shell:
                 args.shell ||
@@ -448,6 +531,11 @@ export function createPiOfficeBridge({
           ...(checked.receipt ? { receipt: checked.receipt } : {}),
         };
       }
+      if (action === "deliver") {
+        if (!binding.scopes.includes("workspace.read"))
+          throw new Error("Office workspace read scope is not permitted.");
+        return deliverFile(args.path, args.label, args.summary, signal);
+      }
       throw new Error(`Office workspace action is not permitted: ${action}`);
     });
     serial = runSerial.catch(() => undefined);
@@ -462,15 +550,36 @@ export function createPiOfficeBridge({
   });
   return {
     token,
-    virtualCwd,
+    get virtualCwd() {
+      return binding.virtualCwd;
+    },
+    /** Point a warm bridge at the next Run's Grant and clear per-Run state. */
+    bind(next) {
+      if (typeof next?.grantId !== "string" || !next.grantId.trim())
+        throw new Error("Pi Office bridge requires a Grant.");
+      binding.grantId = next.grantId;
+      binding.hostCwd = next.hostCwd ?? binding.hostCwd;
+      binding.officeRoot = next.officeRoot;
+      binding.virtualCwd = next.virtualCwd || OFFICE_VIRTUAL_ROOT;
+      binding.scopes = Array.isArray(next.scopes) ? next.scopes : [];
+      writtenFiles.clear();
+      writtenBytes = 0;
+    },
     /** Successful Office writes are the only artifact bytes this Host owns. */
     writtenFiles: () => [...writtenFiles.values()],
+    /** Ask the desktop to show one project file as a chat delivery card. */
+    deliverFile: (inputPath, label, summary) =>
+      deliverFile(inputPath, label, summary, AbortSignal.timeout(15 * 60_000)),
     /** Read a declared delivery path from the Office project for verification. */
     readFile: async (inputPath) => {
-      const path = normalizeVirtualPath(inputPath, hostCwd);
+      const path = normalizeVirtualPath(
+        inputPath,
+        binding.hostCwd,
+        binding.officeRoot,
+      );
       return {
         path,
-        bytes: await readFile(path, AbortSignal.timeout(60_000)),
+        bytes: await readBinaryFile(path, AbortSignal.timeout(60_000)),
       };
     },
     listen: () =>

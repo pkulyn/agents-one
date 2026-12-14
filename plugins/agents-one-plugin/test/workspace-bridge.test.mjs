@@ -114,3 +114,107 @@ test("restores queued, leased and completed state after a Host restart", () => {
   now = 1_100;
   assert.equal(second.pull("grant-1").request.requestId, "req-2");
 });
+
+test("long poll returns as soon as a request is queued", async () => {
+  const { bridge } = setup();
+  const started = Date.now();
+  const pending = bridge.pullLong("grant-1", 2_000);
+  setTimeout(() => bridge.enqueue("grant-1", request("req-long")), 20);
+  const pulled = await pending;
+  assert.equal(pulled.request.requestId, "req-long");
+  assert.ok(Date.now() - started < 1_000, "the wait must end on enqueue");
+});
+
+test("long poll answers empty after its timeout", async () => {
+  const { bridge } = setup();
+  const pulled = await bridge.pullLong("grant-1", 30);
+  assert.equal(pulled.request, null);
+  assert.equal(pulled.retryAfterMs, 1_000);
+});
+
+test("long poll returns an already queued request immediately", async () => {
+  const { bridge } = setup();
+  bridge.enqueue("grant-1", request("req-ready"));
+  const pulled = await bridge.pullLong("grant-1", 2_000);
+  assert.equal(pulled.request.requestId, "req-ready");
+});
+
+test("waitForResult resolves when the Office side completes the request", async () => {
+  const { bridge } = setup();
+  bridge.enqueue("grant-1", request("req-wait"));
+  const pulled = bridge.pull("grant-1");
+  const waiting = bridge.waitForResult(
+    "grant-1",
+    pulled.request.requestId,
+    2_000,
+  );
+  setTimeout(
+    () =>
+      bridge.complete("grant-1", {
+        requestId: pulled.request.requestId,
+        status: "succeeded",
+        summary: "done",
+      }),
+    20,
+  );
+  const result = await waiting;
+  assert.equal(result.status, "succeeded");
+  assert.equal(result.summary, "done");
+});
+
+test("waitForResult resolves an already completed request", async () => {
+  const { bridge } = setup();
+  bridge.enqueue("grant-1", request("req-done"));
+  const pulled = bridge.pull("grant-1");
+  bridge.complete("grant-1", {
+    requestId: pulled.request.requestId,
+    status: "succeeded",
+    summary: "immediate",
+  });
+  const result = await bridge.waitForResult(
+    "grant-1",
+    pulled.request.requestId,
+    1_000,
+  );
+  assert.equal(result.summary, "immediate");
+});
+
+test("revoking a Grant immediately rejects both kinds of waiter", async () => {
+  const { bridge } = setup();
+  const pull = assert.rejects(bridge.pullLong("grant-1"), /revoked/);
+  const result = assert.rejects(
+    bridge.waitForResult("grant-1", "req"),
+    /revoked/,
+  );
+  bridge.revokeGrant("grant-1");
+  await Promise.all([pull, result]);
+});
+
+test("an aborted long poll cannot lease work intended for the next pull", async () => {
+  const { bridge } = setup();
+  const controller = new AbortController();
+  const pending = assert.rejects(
+    bridge.pullLong("grant-1", 2_000, controller.signal),
+    /aborted/,
+  );
+  controller.abort();
+  bridge.enqueue("grant-1", request("next"));
+  await pending;
+  assert.equal(bridge.pull("grant-1").request.requestId, "next");
+});
+
+test("result waiting ends at expiry without an exception escaping the timer", async () => {
+  const { bridge, setNow } = setup();
+  setNow(4_980);
+  const pending = assert.rejects(
+    bridge.waitForResult("grant-1", "req", 2_000),
+    /expired/,
+  );
+  setNow(5_001);
+  const keepAlive = setTimeout(() => {}, 300);
+  try {
+    await pending;
+  } finally {
+    clearTimeout(keepAlive);
+  }
+});

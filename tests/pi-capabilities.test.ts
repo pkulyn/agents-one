@@ -30,6 +30,8 @@ it.each([
   "1.6.0",
   "1.7.0-rc.1",
   "1.7.1",
+  "1.10.0-rc.1",
+  "1.10.1",
   "2.0.0",
   "v1.4.0",
   "1.4.0-beta",
@@ -72,7 +74,7 @@ it("uses an isolated environment, native metadata flags and an ephemeral cwd", a
   ]);
   expect(fs.existsSync(state.cwd)).toBe(false);
 });
-it.each(["1.4.0", "1.5.0", "1.7.0"])(
+it.each(["1.4.0", "1.5.0", "1.7.0", "1.10.0"])(
   "accepts the reviewed Pi %s CLI for restricted tasks",
   async (version) => {
     const invocation = script(
@@ -164,4 +166,25 @@ it("separates safe version discovery from exact reviewed task capabilities", asy
   await expect(verifyPiStrictCapabilities(invocation)).rejects.toThrow(
     "本轮任务未发送",
   );
+});
+
+it("reuses a reviewed npm transport hint only until its package identity changes and never skips a strict check", async () => {
+  const root = path.join(directory, "test-pkg");
+  fs.mkdirSync(path.join(root, "dist"), { recursive: true });
+  const entry = path.join(root, "dist", "cli.js");
+  const manifest = path.join(root, "package.json");
+  const marker = path.join(root, "marker");
+  fs.writeFileSync(manifest, "{}");
+  fs.writeFileSync(
+    entry,
+    `require('fs').appendFileSync(${JSON.stringify(marker)}, 'x');process.stdout.write('1.10.0')`,
+  );
+  const request = { command: process.execPath, prefix: [entry] };
+  await inspectPiVersion(request);
+  await inspectPiVersion(request, true);
+  expect(fs.readFileSync(marker, "utf8")).toBe("x");
+  await verifyPiStrictCapabilities(request);
+  fs.writeFileSync(manifest, '{"updated":true}');
+  await inspectPiVersion(request, true);
+  expect(fs.readFileSync(marker, "utf8")).toBe("xxx");
 });

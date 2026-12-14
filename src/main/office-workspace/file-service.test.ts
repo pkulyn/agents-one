@@ -1,3 +1,4 @@
+import { createHash } from "crypto";
 import {
   mkdtempSync,
   mkdirSync,
@@ -224,5 +225,88 @@ describe("OfficeWorkspaceFileService", () => {
     );
     expect(foreign.status).toBe("denied");
     expect(foreign.summary).toMatch(/Grant does not match/);
+  });
+
+  it("delivers a project file with its real path for the desktop card", () => {
+    const deliveries: unknown[] = [];
+    const withDeliveries = new OfficeWorkspaceFileService({
+      rootPath: root,
+      maxOperationBytes: 1024 * 1024,
+      onDeliver: (delivery) => deliveries.push(delivery),
+    });
+    const delivered = withDeliveries.execute(
+      grant(),
+      request("workspace.deliver", {
+        path: "docs/note.md",
+        label: "交付说明.md",
+      }),
+    );
+    expect(delivered.status).toBe("succeeded");
+    expect(delivered.data?.absolutePath).toBe(join(root, "docs", "note.md"));
+    expect(delivered.data?.name).toBe("交付说明.md");
+    expect(delivered.data?.sha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(delivered.data?.bytes).toBe(9);
+    expect(delivered.summary).toContain(join(root, "docs", "note.md"));
+    expect(deliveries).toEqual([
+      expect.objectContaining({
+        absolutePath: join(root, "docs", "note.md"),
+        relativePath: "docs/note.md",
+        label: "交付说明.md",
+        mime: "text/markdown",
+      }),
+    ]);
+
+    const missing = withDeliveries.execute(
+      grant(),
+      request("workspace.deliver", { path: "docs/absent.md" }),
+    );
+    expect(missing.status).toBe("denied");
+    expect(deliveries).toHaveLength(1);
+  });
+
+  it("reads binary files as base64 for delivery and keeps the real path", () => {
+    writeFileSync(join(root, "docs", "image.bin"), Buffer.from([0, 1, 2, 255]));
+    const binary = service.execute(
+      grant(),
+      request("workspace.read", { path: "docs/image.bin", encoding: "base64" }),
+    );
+    expect(binary.status).toBe("succeeded");
+    expect(binary.data?.content).toBe(
+      Buffer.from([0, 1, 2, 255]).toString("base64"),
+    );
+    expect(binary.data?.absolutePath).toBe(join(root, "docs", "image.bin"));
+  });
+
+  it("lets a binary delivery exceed the tool read limit", () => {
+    const large = Buffer.alloc(2 * 1024 * 1024, 7);
+    writeFileSync(join(root, "docs", "large.pdf"), large);
+    const text = service.execute(
+      grant(),
+      request("workspace.read", { path: "docs/large.pdf" }),
+    );
+    expect(text.status).toBe("denied");
+    const binary = service.execute(
+      grant(),
+      request("workspace.read", { path: "docs/large.pdf", encoding: "base64" }),
+    );
+    expect(binary.status).toBe("succeeded");
+    expect(binary.data?.bytes).toBe(large.length);
+    expect(binary.data?.sha256).toBe(
+      createHash("sha256").update(large).digest("hex"),
+    );
+  });
+
+  it("delivers a large file without loading it into memory at once", () => {
+    const large = Buffer.alloc(2 * 1024 * 1024, 3);
+    writeFileSync(join(root, "docs", "big.bin"), large);
+    const delivered = service.execute(
+      grant(),
+      request("workspace.deliver", { path: "docs/big.bin" }),
+    );
+    expect(delivered.status).toBe("succeeded");
+    expect(delivered.data?.bytes).toBe(large.length);
+    expect(delivered.data?.sha256).toBe(
+      createHash("sha256").update(large).digest("hex"),
+    );
   });
 });

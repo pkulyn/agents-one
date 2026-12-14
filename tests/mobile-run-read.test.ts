@@ -346,3 +346,36 @@ it("refreshes original native Runs in SSE and publishes explicit Run deletion wi
   await restarted.handle(resume);
   expect(ledger.eventsAfter(seq)).toEqual([]);
 });
+
+it("shows the live original desktop turn without probing or indexing old runs", async () => {
+  rows[0].activeRuntimeRunId = "run-live";
+  native = {
+    id: "run-live",
+    runtimeId: "runtime-1",
+    status: "running",
+    startedAt: 3000,
+    events: [
+      {
+        id: "t",
+        type: "tool_call",
+        createdAt: 3050,
+        summary: "secret arguments",
+        tool: { name: "read", kind: "workspace" },
+      },
+    ],
+  };
+  const api = controller();
+  const req = request("/conversations/original");
+  expect((await api.handle(req)).body).not.toHaveProperty("liveRun");
+  req.query.live = "true";
+  const live = (await api.handle(req)).body;
+  expect(live).toMatchObject({
+    liveRun: {
+      runId: "run-live",
+      activity: [{ toolName: "read", summary: "Tool call" }],
+    },
+  });
+  expect(JSON.stringify(live)).not.toContain("secret arguments");
+  native.runtimeId = "other";
+  expect((await api.handle(req)).body).not.toHaveProperty("liveRun");
+});

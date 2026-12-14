@@ -107,6 +107,44 @@ describe("remote workspace gateway", () => {
     });
   });
 
+  it("accepts the real project path inside the granted root", () => {
+    const active = grant();
+    const absolute = join(root, "existing.txt");
+    expect(
+      executeRemoteWorkspaceRequest(active, {
+        id: "absolute-read",
+        operation: "read",
+        path: absolute,
+      }),
+    ).toMatchObject({
+      status: "succeeded",
+      data: { path: "existing.txt", content: "before" },
+    });
+    expect(
+      executeRemoteWorkspaceRequest(active, {
+        id: "absolute-write",
+        operation: "write",
+        path: join(root, "nested", "from-absolute.txt"),
+        content: "ok",
+      }),
+    ).toMatchObject({ status: "succeeded" });
+    expect(
+      readFileSync(join(root, "nested", "from-absolute.txt"), "utf8"),
+    ).toBe("ok");
+
+    const outside = join(tmpdir(), "agents-one-outside.txt");
+    expect(
+      executeRemoteWorkspaceRequest(active, {
+        id: "absolute-escape",
+        operation: "read",
+        path: outside,
+      }),
+    ).toMatchObject({
+      status: "denied",
+      summary: expect.stringMatching(/outside the approved project root/i),
+    });
+  });
+
   it("preserves whitespace and empty file contents during writes", () => {
     const active = grant();
     for (const [path, content] of [

@@ -2,8 +2,13 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
-import { createOpenCodeAcpAdapter } from "../src/adapters/opencode-acp.mjs";
+import test, { after } from "node:test";
+import { createOpenCodeAcpAdapter as createAdapter } from "../src/adapters/opencode-acp.mjs";
+import { trackAdapters } from "./helpers/track-adapters.mjs";
+
+const { factory: createOpenCodeAcpAdapter, disposeAll } =
+  trackAdapters(createAdapter);
+after(disposeAll);
 import { createRemoteGatewayPlugin } from "../src/remote-gateway-plugin.mjs";
 
 for (const [capabilities, expectedMethod] of [
@@ -26,6 +31,7 @@ for (const [capabilities, expectedMethod] of [
       "});",
     ].join("");
     const adapter = createOpenCodeAcpAdapter({
+      warm: false,
       executablePath: process.execPath,
       acpArgs: ["-e", program],
       workspaceRoot: workspace,

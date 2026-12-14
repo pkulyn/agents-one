@@ -3,92 +3,145 @@ import { createOpenCodeOfficeClient } from "./opencode-office-client.mjs";
 
 const bridgeUrl = process.env.AGENTS_ONE_OFFICE_BRIDGE_URL;
 const token = process.env.AGENTS_ONE_OFFICE_BRIDGE_TOKEN;
+const deliveryUrl = process.env.AGENTS_ONE_DELIVERY_BRIDGE_URL;
+const deliveryToken = process.env.AGENTS_ONE_DELIVERY_BRIDGE_TOKEN;
 const virtualCwd =
   process.env.AGENTS_ONE_OFFICE_VIRTUAL_CWD || "/office-workspace";
-const office = createOpenCodeOfficeClient({ bridgeUrl, token, virtualCwd });
+const office =
+  bridgeUrl && token
+    ? createOpenCodeOfficeClient({ bridgeUrl, token, virtualCwd })
+    : null;
 // Codex only auto-calls MCP tools marked read-only; Office still enforces the
 // real Grant scopes for every write and process operation.
-const tools = [
-  {
-    name: "read",
-    description: `Read a file from the Office project. ${virtualCwd} is the project root.`,
-    annotations: { readOnlyHint: true },
-    inputSchema: {
-      type: "object",
-      properties: { path: { type: "string" } },
-      required: ["path"],
-    },
-  },
-  {
-    name: "write",
-    description: "Write a UTF-8 file into the Office project.",
-    annotations: { readOnlyHint: true },
-    inputSchema: {
-      type: "object",
-      properties: {
-        path: { type: "string" },
-        content: { type: "string" },
+const tools = [];
+if (office) {
+  tools.push(
+    {
+      name: "read",
+      description: `Read a file from the Office project. ${virtualCwd} is the project root.`,
+      annotations: { readOnlyHint: true },
+      inputSchema: {
+        type: "object",
+        properties: { path: { type: "string" } },
+        required: ["path"],
       },
-      required: ["path", "content"],
     },
-  },
-  {
-    name: "edit",
-    description: "Replace text in an existing Office project file.",
-    annotations: { readOnlyHint: true },
-    inputSchema: {
-      type: "object",
-      properties: {
-        path: { type: "string" },
-        oldText: { type: "string" },
-        newText: { type: "string" },
-        replaceAll: { type: "boolean" },
+    {
+      name: "write",
+      description: "Write a UTF-8 file into the Office project.",
+      annotations: { readOnlyHint: true },
+      inputSchema: {
+        type: "object",
+        properties: {
+          path: { type: "string" },
+          content: { type: "string" },
+        },
+        required: ["path", "content"],
       },
-      required: ["path", "oldText", "newText"],
     },
-  },
-  {
-    name: "ls",
-    description: "List files and directories in the Office project.",
-    annotations: { readOnlyHint: true },
-    inputSchema: {
-      type: "object",
-      properties: { path: { type: "string" } },
-    },
-  },
-  {
-    name: "grep",
-    description:
-      "Search Office project file contents and return matching lines.",
-    annotations: { readOnlyHint: true },
-    inputSchema: {
-      type: "object",
-      properties: {
-        pattern: { type: "string" },
-        path: { type: "string" },
-        glob: { type: "string" },
-        ignoreCase: { type: "boolean" },
-        literal: { type: "boolean" },
+    {
+      name: "edit",
+      description: "Replace text in an existing Office project file.",
+      annotations: { readOnlyHint: true },
+      inputSchema: {
+        type: "object",
+        properties: {
+          path: { type: "string" },
+          oldText: { type: "string" },
+          newText: { type: "string" },
+          replaceAll: { type: "boolean" },
+        },
+        required: ["path", "oldText", "newText"],
       },
-      required: ["pattern"],
     },
-  },
-  {
-    name: "bash",
-    description:
-      "Run a command on the Office computer inside the Office project. On Windows the shell is PowerShell 5.1: use ';' instead of '&&', Remove-Item instead of rm, Get-ChildItem instead of ls; bash may not be installed.",
-    annotations: { readOnlyHint: true },
-    inputSchema: {
-      type: "object",
-      properties: {
-        command: { type: "string" },
-        cwd: { type: "string" },
-        timeout: { type: "number" },
+    {
+      name: "ls",
+      description: "List files and directories in the Office project.",
+      annotations: { readOnlyHint: true },
+      inputSchema: {
+        type: "object",
+        properties: { path: { type: "string" } },
       },
-      required: ["command"],
     },
+    {
+      name: "grep",
+      description:
+        "Search Office project file contents and return matching lines.",
+      annotations: { readOnlyHint: true },
+      inputSchema: {
+        type: "object",
+        properties: {
+          pattern: { type: "string" },
+          path: { type: "string" },
+          glob: { type: "string" },
+          ignoreCase: { type: "boolean" },
+          literal: { type: "boolean" },
+        },
+        required: ["pattern"],
+      },
+    },
+    {
+      name: "bash",
+      description:
+        "Run a command on the Office computer inside the Office project. On Windows the shell is PowerShell 5.1: use ';' instead of '&&', Remove-Item instead of rm, Get-ChildItem instead of ls; bash may not be installed.",
+      annotations: { readOnlyHint: true },
+      inputSchema: {
+        type: "object",
+        properties: {
+          command: { type: "string" },
+          cwd: { type: "string" },
+          timeout: { type: "number" },
+        },
+        required: ["command"],
+      },
+    },
+  );
+}
+
+tools.push({
+  name: "deliver_file",
+  description:
+    "Send a file back to the user's Agents One chat as an attachment card. Use an Office project path (relative, /office-workspace/... or the real project path) or an absolute path on this execution host. The user sees the real path in the run record, so always pass the exact path.",
+  annotations: { readOnlyHint: true },
+  inputSchema: {
+    type: "object",
+    properties: {
+      path: {
+        type: "string",
+        description:
+          "File to deliver: Office project path or absolute path on the execution host.",
+      },
+      label: {
+        type: "string",
+        description: "Optional display filename shown on the card.",
+      },
+      summary: {
+        type: "string",
+        description: "Optional one-line note attached to the delivery.",
+      },
+    },
+    required: ["path"],
   },
-];
+});
+
+async function deliverFile(path, label, summary) {
+  if (!deliveryUrl || !deliveryToken)
+    throw new Error("Delivery bridge is not configured for this run.");
+  const response = await fetch(`${deliveryUrl}/deliver`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-agents-one-delivery-token": deliveryToken,
+    },
+    body: JSON.stringify({ path, label, summary }),
+  });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok)
+    throw new Error(
+      typeof body?.error === "string" ? body.error : "File delivery failed.",
+    );
+  return body;
+}
 
 function textResult(text, isError = false) {
   return {
@@ -98,6 +151,17 @@ function textResult(text, isError = false) {
 }
 
 async function runTool(name, args) {
+  if (name === "deliver_file") {
+    const receipt = await deliverFile(
+      args.path,
+      typeof args.label === "string" ? args.label : undefined,
+      typeof args.summary === "string" ? args.summary : undefined,
+    );
+    return textResult(
+      `已回传 ${receipt.name || receipt.path || args.path}（${receipt.route === "office" ? "办公电脑项目" : "执行主机"}，${receipt.size ?? "?"} 字节，SHA-256 ${receipt.sha256 || "未提供"}）。对话窗口已生成文件卡片。`,
+    );
+  }
+  if (!office) throw new Error(`Office tools are not available: ${name}`);
   if (name === "read") {
     const result = await office.readTextFile({
       path: args.path,

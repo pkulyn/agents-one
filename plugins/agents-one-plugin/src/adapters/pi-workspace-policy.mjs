@@ -33,11 +33,16 @@ export function resolvePiToolPath(cwd, allowed, name, input) {
 
 export default function configurePiWorkspacePolicy(pi) {
   const cwd = process.env.AGENTS_ONE_PI_WORKSPACE;
-  const allowed =
-    process.env.AGENTS_ONE_PI_MODE === "safe_write"
-      ? [...PI_READ_TOOLS, ...PI_WRITE_TOOLS]
-      : PI_READ_TOOLS;
+  const allowed = [
+    ...PI_READ_TOOLS,
+    ...(process.env.AGENTS_ONE_PI_MODE === "safe_write" ? PI_WRITE_TOOLS : []),
+    ...(process.env.AGENTS_ONE_DELIVERY_BRIDGE_URL &&
+    process.env.AGENTS_ONE_DELIVERY_BRIDGE_TOKEN
+      ? ["deliver_file"]
+      : []),
+  ];
   pi.on("tool_call", (event) => {
+    if (event.toolName === "web_search" && cwd) return undefined;
     if (!cwd || !resolvePiToolPath(cwd, allowed, event.toolName, event.input))
       return {
         block: true,

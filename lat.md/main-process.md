@@ -154,6 +154,8 @@ Desktop scheduled tasks accept enabled local SDK/CLI and remote Gateway v1 Runti
 
 Scheduled project affinity persists both the selected folder and its opaque project capability, so editing a schedule can restore its folder while dispatch still validates the capability. Runtime conversations resolve an opaque capability only to its safe display name, and the sidebar canonicalizes legacy path-bound sessions to the registered project before grouping. The schedule editor exposes a per-task 10-minute to 24-hour hard timeout; [[src/main/agent-runtimes.ts#validatedTaskInput]] preserves the finite ceiling and existing cancellation flow rather than allowing unbounded runs.
 
+Mobile schedule lists and execution history use [[src/main/mobile-control/schedule-read.ts#scheduleSummary]] to mask credentials and local paths. Conversation delivery cards separately retain source paths for verification.
+
 Every scheduled execution starts an ordinary Runtime conversation run and stores both ids on the individual schedule run. [[src/renderer/src/screens/RuntimeChat/RuntimeChat.tsx]] resumes `activeRuntimeRunId` when the conversation opens, so the same reasoning, tool, progress, cancellation and terminal rendering used by a manually submitted task appears immediately. Terminal reconciliation remains an idempotent background fallback that appends the cleaned final reply or failure when no renderer is open. The start event refreshes the schedule UI and raises the Windows notification at trigger time; completion only refreshes state and does not send a second system notification. Schedule store v5 ignores the retired `activeTaskCenterTaskId`, keeps completed legacy run summaries and pointers intact, and converts legacy queued/running records into a terminal recovery failure so they cannot block edit, delete, or rerun. It never opens the legacy Task Center archive.
 
 Codex, Claude Code, and Pi emit structured lifecycle output, which is valuable diagnostics but poor review text. [[src/shared/runtime-output.ts#summarizeTaskOutput]] extracts the final agent message, WebSocket-to-HTTPS fallback state, and token summary for both main-process scheduled delivery and native task conversations. [[src/renderer/src/screens/Chat/runtimeOutput.test.ts]] covers this shared presentation boundary.
@@ -292,7 +294,7 @@ The tray controller exposes actual availability. Closing without a tray minimize
 
 ## One SDK session foundation
 
-One is a separately registered local SDK runtime with an isolated Pi session and its own model configuration.
+One bundles Pi SDK 1.10.0 in its isolated worker. The SDK uses app-owned sessions and model configuration and requires no external Pi CLI.
 
 [[src/main/one-runtime/session.ts#createOneSession]] requires an explicit workspace, app-owned state directory, model endpoint and runtime API key. It disables automatic Pi resource discovery and built-in tools, accepts only explicitly supplied host tools, and stores resumable sessions under the specified directory. Callers must enforce tool authorization and protect credentials; the SDK session alone is not a sandbox. External Pi CLI configuration and sessions remain independent.
 
@@ -366,7 +368,7 @@ One continues model/tool loops until completion, user cancellation or a real run
 
 The One settings form distinguishes skill discovery failure from an empty directory and allows removing selections that are no longer present. Discovery and explicit selection remain documentation-only and do not execute skill scripts.
 
-[[src/main/one-runtime/pdf-extract.ts#extractOnePdf]] parses workspace PDFs in a separate bounded process without model credentials. PDF text extraction limits file size, page count, output and duration; empty text is reported as possibly requiring OCR. One also extracts explicitly staged PDF attachments and retains their input hashes; the model receives extracted text as untrusted attachment data.
+[[src/main/one-runtime/pdf-extract.ts#extractOnePdf]] parses workspace PDFs in a separate bounded process without model credentials. The worker uses binary IPC, limits pages and text and selects sparse image pages for [[src/main/one-runtime/windows-pdf-ocr.ts#recognizePdfPages]]. Windows renders selected pages in memory and uses the installed OCR language, without a cloud OCR service or shell access for the model. Missing content is reported rather than invented. One also extracts explicitly staged PDF attachments and retains their input hashes; the model receives extracted text as untrusted attachment data.
 
 [[src/main/one-runtime/attachments.ts#prepareOneAttachments]] validates and stages text/PDF/image/ZIP inputs before dispatch, bounds extracted text and treats attachments as data. [[src/main/one-runtime/zip-input.ts#readOneZip]] reads at most 128 standard ZIP entries in memory, with 64 KiB per-file and 128 KiB combined UTF-8 text limits, CRC checks and bounded inflation; it never extracts, installs or executes entries. Unsafe paths, links, encrypted, binary and credential-named files are skipped with explicit status. Mixed inputs retain readable content and report unreadable items individually; an entirely unreadable message fails with the actual filenames/errors. Supported PNG/JPEG/GIF/WebP image signatures determine the model and artifact MIME even when a filename or browser MIME is incorrect; original bytes, names and hashes remain intact, and unknown image signatures are rejected. A cancellable preparation handle prevents PDF parsing from continuing after confirmed cancellation.
 
@@ -422,7 +424,7 @@ One retries a transient provider failure at most twice. Retry and compaction dia
 
 ### One model API protocol selection
 
-One offers four Pi 1.5.0 API protocols, defaults older configurations to Chat Completions, and binds probe results to the model definition they tested.
+One offers four Pi 1.10.0 API protocols, defaults older configurations to Chat Completions, and binds probe results to the model definition they tested.
 
 Supported values are `openai-completions`, `openai-responses`, `anthropic-messages`, and `google-generative-ai`. The selected type flows through probing and worker execution and enters non-default definition revisions. A late probe cannot mark a changed definition healthy.
 

@@ -15,6 +15,7 @@ import {
   MAX_ATTACHMENTS_PER_MESSAGE,
   MAX_IMAGE_TARGET_BYTES,
   MAX_TEXT_BYTES,
+  MAX_PDF_INPUT_BYTES,
 } from "../shared/attachments";
 import type { RuntimeInputArtifact } from "../shared/agent-runtimes";
 import { agentsOneProfileHome } from "./utils";
@@ -100,6 +101,7 @@ export function prepareRuntimeInputs(
   attachments: Attachment[] | undefined,
   token = `input-${randomUUID()}`,
   rootOverride?: string,
+  pdfBudget?: number,
 ): PreparedRuntimeInputs {
   assertAgentsOneWritesAllowed();
   if (!attachments?.length) {
@@ -126,6 +128,11 @@ export function prepareRuntimeInputs(
     if (SENSITIVE_FILE_NAME.test(name)) {
       throw new Error(`${name} is excluded from Runtime input for safety.`);
     }
+    const localPdf =
+      pdfBudget !== undefined &&
+      attachments.length === 1 &&
+      attachment.kind === "path-ref" &&
+      /\.pdf$/i.test(name);
     const target = uniquePath(directory, name, index + 1);
     let bytes: Buffer;
 
@@ -159,17 +166,19 @@ export function prepareRuntimeInputs(
       }
       const info = statSync(source);
       if (!info.isFile()) throw new Error(`${name} is not a file.`);
-      if (info.size > MAX_DOCUMENT_BYTES) {
+      if (localPdf && info.size > pdfBudget)
+        throw new Error("单次 PDF 总大小超过 100 MiB 限制。");
+      if (info.size > (localPdf ? MAX_PDF_INPUT_BYTES : MAX_DOCUMENT_BYTES)) {
         throw new Error(`${name} exceeds the document input limit.`);
       }
       copyFileSync(source, target);
-      bytes = Buffer.from(readFileSync(target));
+      bytes = readFileSync(target);
     } else {
       throw new Error(`${name} has an unsupported input type.`);
     }
 
     totalBytes += bytes.length;
-    if (totalBytes > MAX_TOTAL_INPUT_BYTES) {
+    if (totalBytes > (localPdf ? MAX_PDF_INPUT_BYTES : MAX_TOTAL_INPUT_BYTES)) {
       throw new Error("Task input files exceed the combined size limit.");
     }
     const artifact: RuntimeInputArtifact = {

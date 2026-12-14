@@ -1,4 +1,12 @@
-import { Brain, Activity, Folder, RefreshCw, Wrench } from "lucide-react";
+import {
+  FileText,
+  ChevronDown,
+  Brain,
+  Activity,
+  Folder,
+  RefreshCw,
+  Wrench,
+} from "lucide-react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
@@ -38,6 +46,156 @@ const problemStatuses = new Set<Run["status"]>([
   "reconciliation_required",
 ]);
 
+// Hide only matching trailing receipt lines. Prose, unmatched declarations
+// and paths never become file capabilities.
+function answerText(message: Message): string {
+  if (!message.deliveries?.length) return message.content;
+  return message.content.replace(
+    /(?:^|\n)\[(?:交付物|交付契约)\][ \t]*\r?\n((?:[ \t]*(?:路径|SHA-?256|变更摘要|来源机器)[ \t]*[：:][^\n]*(?:\n|$))+)[ \t]*$/i,
+    (block: string) => {
+      const hashes = Array.from(
+        block.matchAll(/SHA-?256[ \t]*[：:][ \t]*([a-f0-9]{64})[ \t]*\r?$/gim),
+      );
+      return hashes.length &&
+        hashes.length ===
+          (block.match(/^[ \t]*路径[ \t]*[：:]/gm)?.length ?? 0) &&
+        hashes.every(([, hash]) =>
+          message.deliveries?.some(
+            (file) => file.sha256 === hash.toLowerCase(),
+          ),
+        )
+        ? ""
+        : block;
+    },
+  );
+}
+
+function DocumentReader({
+  api,
+  message,
+  file,
+}: {
+  api: OwnerApi;
+  message: Message;
+  file: NonNullable<Message["deliveries"]>[number];
+}): React.JSX.Element {
+  const { t } = usePreferences();
+  const [open, setOpen] = useState(false);
+  const [preview, setPreview] = useState<Conversation["documentPreview"]>();
+  const [error, setError] = useState(false);
+  const { id, conversationId } = message;
+  const { sha256 } = file;
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    void api
+      .read(
+        "Conversation",
+        `conversations/${part(conversationId)}`,
+        controller.signal,
+        { previewMessage: id, previewHash: sha256 },
+      )
+      .then((row) => {
+        if (controller.signal.aborted) return;
+        const result = row.documentPreview;
+        if (
+          row.id !== conversationId ||
+          result?.messageId !== id ||
+          result.sha256 !== sha256
+        )
+          throw Error("mismatch");
+        setPreview(result);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setError(true);
+      });
+    return () => controller.abort();
+  }, [api, open, id, conversationId, sha256]);
+  return (
+    <>
+      <button
+        className="read-delivery"
+        type="button"
+        aria-expanded={open}
+        onClick={() => {
+          setError(false);
+          setPreview(undefined);
+          setOpen(!open);
+        }}
+      >
+        {t(open ? "Close document" : "Read document")}
+      </button>
+      {open && (
+        <div className="delivery-reader" role="region" aria-label={file.name}>
+          {error ? (
+            t("Preview unavailable. Check the original file on the computer.")
+          ) : !preview ? (
+            t("Loading document…")
+          ) : (
+            <>
+              {/\.(md|markdown)$/i.test(file.name) ? (
+                <Markdown
+                  skipHtml
+                  remarkPlugins={[remarkGfm]}
+                  components={{
+                    img: () => null,
+                    a: ({ children }) => <span>{children}</span>,
+                  }}
+                >
+                  {preview.text}
+                </Markdown>
+              ) : (
+                <pre>{preview.text}</pre>
+              )}
+              {preview.truncated && (
+                <small>{t("Showing the first part only.")}</small>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+function DeliveryCards({
+  message,
+  api,
+}: {
+  message: Message;
+  api: OwnerApi;
+}): React.ReactNode {
+  const { t } = usePreferences();
+  return message.deliveries?.map((file, i) => (
+    <details className="delivery-card" key={`${file.sha256}:${i}`}>
+      <summary>
+        <FileText aria-hidden="true" />
+        <span>
+          <strong>{file.name}</strong>
+          <small>
+            {[file.source, `${file.size.toLocaleString()} ${t("bytes")}`]
+              .filter(Boolean)
+              .join(" · ")}
+          </small>
+        </span>
+        <ChevronDown aria-hidden="true" />
+      </summary>
+      {/\.(?:md|markdown|txt|csv|tsv|json|docx|xlsx|pptx|pdf)$/i.test(
+        file.name,
+      ) && (
+        <DocumentReader
+          key={`${message.id}:${file.sha256}`}
+          api={api}
+          file={file}
+          message={message}
+        />
+      )}
+      {file.summary && <p>{file.summary}</p>}
+      {file.path && <code>{file.path}</code>}
+      <code>SHA-256: {file.sha256}</code>
+    </details>
+  ));
+}
+
 function RunActivitySummary({ run }: { run: Run }): React.JSX.Element | null {
   const { t } = usePreferences();
   const activity = run.activity ?? [];
@@ -46,7 +204,8 @@ function RunActivitySummary({ run }: { run: Run }): React.JSX.Element | null {
     /think|reason|思考|推理/i.test(event.summary),
   );
   const tools = activity.filter((event) => event.type === "tool_call").length;
-  if (!progress.length && !tools) return null;
+  const latest = activity.at(-1);
+  if (!latest) return null;
   return (
     <div className="run-activity-summary">
       {progress.length > 0 && (
@@ -65,6 +224,11 @@ function RunActivitySummary({ run }: { run: Run }): React.JSX.Element | null {
           {t("Tool calls")} {tools}
         </span>
       )}
+      <small aria-live="polite">
+        {latest.toolName
+          ? `${latest.toolName} · ${t(latest.type === "tool_call" ? "Working" : "Tool step completed")}`
+          : latest.summary.slice(0, 240)}
+      </small>
     </div>
   );
 }
@@ -192,7 +356,7 @@ export function TaskDetail({
   const refresh = useVisibleRefresh(connected, 8_000, async (signal) => {
     try {
       const snapshot = await api.conversation(id, signal, !detail);
-      const { recentMessages, ...conversation } = snapshot;
+      const { recentMessages, liveRun, ...conversation } = snapshot;
       if (conversation.id !== id)
         throw new MobileWebError("protocol_incompatible");
       if (signal.aborted) return;
@@ -258,7 +422,10 @@ export function TaskDetail({
         runIds.map(async (runId) => {
           if (!active.length && observed.current?.terminal?.runId === runId)
             return observed.current.terminal;
-          const run = await api.runActivity(runId, signal);
+          const run =
+            active.includes(runId) && liveRun?.runId === runId
+              ? liveRun
+              : await api.runActivity(runId, signal);
           if (
             run.runId !== runId ||
             run.conversationId !== id ||
@@ -298,7 +465,7 @@ export function TaskDetail({
       if (retry?.status === "rejected") return refreshOutcome(retry.reason);
       return (
         pageRetry ??
-        (active.length === 1 && last?.status === "running"
+        (active.length === 1 && (!last || last.status === "running")
           ? "live_run"
           : undefined)
       );
@@ -327,17 +494,30 @@ export function TaskDetail({
     refresh();
   }, [refresh, refreshVersion]);
 
+  const seenReplies = new Set<string>();
   const messages = [
     ...new Map(
       [...(older?.messages ?? []), ...(detail?.messages ?? [])].map(
         (message) => [message.id, message],
       ),
     ).values(),
-  ].sort(
-    (a, b) =>
-      a.messageSeq.length - b.messageSeq.length ||
-      a.messageSeq.localeCompare(b.messageSeq),
-  );
+  ]
+    .filter((message) => {
+      if (message.kind !== "assistant" || !message.runId) return true;
+      const key = JSON.stringify([
+        message.runId,
+        message.runtimeId,
+        message.content,
+      ]);
+      if (seenReplies.has(key)) return false;
+      seenReplies.add(key);
+      return true;
+    })
+    .sort(
+      (a, b) =>
+        a.messageSeq.length - b.messageSeq.length ||
+        a.messageSeq.localeCompare(b.messageSeq),
+    );
   const hasMore = older?.hasMoreBefore ?? detail?.hasMoreBefore;
   async function more(): Promise<void> {
     if (loadingOlder || !messages[0]) return;
@@ -549,8 +729,9 @@ export function TaskDetail({
                             ),
                           }}
                         >
-                          {message.content}
+                          {answerText(message)}
                         </Markdown>
+                        <DeliveryCards api={api} message={message} />
                       </div>
                     ) : (
                       <p>{message.content}</p>
@@ -590,7 +771,9 @@ export function TaskDetail({
                             ? "Refreshing conversation…"
                             : !verified && activeIds.length
                               ? "Waiting for the connection to recover…"
-                              : "Message sent. Waiting for the agent…",
+                              : activeIds.length
+                                ? "Task is active. Refreshing progress…"
+                                : "Message sent. Waiting for the agent…",
                         )}
                       </p>
                     )}

@@ -87,3 +87,7 @@ A stable version number does not enable unsigned automatic updates. The release 
 Version 1.0.0 promotes the verified One agent and shared workspace into the first major Windows release, with synchronized root package/lockfile metadata and a bilingual product README.
 
 The immutable Windows workflow remains responsible for checks, installer/portable packaging, smoke testing, checksums and source identity. Android versioning is independent; unsigned desktop packages continue to use manual updates.
+
+## Windows 1.3.0 release scope
+
+The 1.3.0 desktop combines task-scoped remote project work, verified file delivery and QR-based browser access. Host, Connector and Connect remain separately deployed; the Android preview has an independent version.

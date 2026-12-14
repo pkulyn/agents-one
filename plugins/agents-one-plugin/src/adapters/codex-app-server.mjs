@@ -9,6 +9,7 @@ import {
 import { sanitizeEventText } from "../event-stream.mjs";
 import { openJsonlRpc } from "./jsonl-rpc.mjs";
 import { createPiOfficeBridge } from "./pi-office-bridge.mjs";
+import { createDeliveryBridge } from "./delivery-bridge.mjs";
 import { publishDeclaredOfficeDeliveries } from "./delivery-artifacts.mjs";
 import { detectCommandVersion } from "../native-version.mjs";
 
@@ -16,17 +17,28 @@ const OFFICE_MCP_SCRIPT = fileURLToPath(
   new URL("./opencode-office-mcp.mjs", import.meta.url),
 );
 
-function codexOfficeConfig(officeUrl, token, virtualCwd) {
+function codexOfficeConfig({ office, delivery }) {
+  const environment = {
+    ...(office
+      ? {
+          AGENTS_ONE_OFFICE_BRIDGE_URL: office.url,
+          AGENTS_ONE_OFFICE_BRIDGE_TOKEN: office.token,
+          AGENTS_ONE_OFFICE_VIRTUAL_CWD: office.virtualCwd,
+        }
+      : {}),
+    ...(delivery
+      ? {
+          AGENTS_ONE_DELIVERY_BRIDGE_URL: delivery.url,
+          AGENTS_ONE_DELIVERY_BRIDGE_TOKEN: delivery.token,
+        }
+      : {}),
+  };
   return {
     mcp_servers: {
-      office: {
+      [office ? "office" : "delivery"]: {
         command: process.execPath,
         args: [OFFICE_MCP_SCRIPT],
-        env: {
-          AGENTS_ONE_OFFICE_BRIDGE_URL: officeUrl,
-          AGENTS_ONE_OFFICE_BRIDGE_TOKEN: token,
-          AGENTS_ONE_OFFICE_VIRTUAL_CWD: virtualCwd,
-        },
+        env: environment,
       },
     },
   };
@@ -58,7 +70,11 @@ const MANIFEST = {
   protocol: "codex-app-server",
 };
 const CAPABILITIES = {
-  eventStream: { toolEvents: true, modelMetadata: true },
+  eventStream: {
+    toolEvents: true,
+    modelMetadata: true,
+    reasoningSummaries: true,
+  },
   tasks: { start: true, get: true, cancel: true },
   permissions: {
     interactive: false,
@@ -394,6 +410,7 @@ async function execute(run, input, context, options) {
   let cwd;
   let officeBridge;
   let officeConfig;
+  let deliveryBridge;
   const mode = requestedMode(input);
   const office = input.officeWorkspace || input.input?.officeWorkspace;
   const fullAccess = mode === "full_access";
@@ -490,6 +507,17 @@ async function execute(run, input, context, options) {
       frame.method === "turn/completed" ? params.turn?.id : params.turnId;
     if (eventTurnId !== run.turnId || run.cancelRequested) return;
     if (
+      frame.method === "item/completed" &&
+      params.item?.type === "reasoning" &&
+      Array.isArray(params.item.summary)
+    ) {
+      // Only the public summary of the completed item, never raw reasoning.
+      const reasoningSummary = params.item.summary
+        .filter((part) => typeof part === "string")
+        .join("\n");
+      if (reasoningSummary.trim())
+        emit(run, context, "reasoning.summary", { reasoningSummary });
+    } else if (
       frame.method === "item/agentMessage/delta" &&
       typeof params.delta === "string"
     ) {
@@ -555,16 +583,46 @@ async function execute(run, input, context, options) {
         workspaceBridge: context.workspaceBridge,
         grantId: office.grantId,
         hostCwd: cwd,
+        officeRoot: office.rootPath,
         virtualCwd: office.virtualCwd,
         scopes: office.scopes,
       });
-      const officeUrl = await officeBridge.listen();
+    }
+    let officeUrl;
+    let deliveryInfo;
+    if (officeBridge) officeUrl = await officeBridge.listen();
+    if (typeof context.publishArtifact === "function") {
+      deliveryBridge = createDeliveryBridge({
+        publishArtifact: context.publishArtifact,
+        hostWorkspace: cwd,
+        office:
+          officeBridge && officeUrl
+            ? {
+                url: officeUrl,
+                token: officeBridge.token,
+                virtualCwd: office.virtualCwd,
+                rootPath: office.rootPath,
+              }
+            : null,
+      });
+      deliveryInfo = {
+        url: await deliveryBridge.listen(),
+        token: deliveryBridge.token,
+      };
+    }
+    if (officeBridge || deliveryInfo) {
       officeConfig = {
-        config: codexOfficeConfig(
-          officeUrl,
-          officeBridge.token,
-          office.virtualCwd,
-        ),
+        config: codexOfficeConfig({
+          office:
+            officeBridge && officeUrl && office
+              ? {
+                  url: officeUrl,
+                  token: officeBridge.token,
+                  virtualCwd: office.virtualCwd,
+                }
+              : null,
+          delivery: deliveryInfo || null,
+        }),
       };
     }
     run.client = openCodex(options, cwd, handle);
@@ -701,6 +759,12 @@ async function execute(run, input, context, options) {
     } catch {
       terminalStatus = "failed";
       run.error = "Codex App Server shutdown could not be confirmed.";
+    }
+    try {
+      await deliveryBridge?.close();
+    } catch {
+      run.error ||= "Codex delivery bridge shutdown was not confirmed.";
+      terminalStatus = "failed";
     }
     try {
       await officeBridge?.close();

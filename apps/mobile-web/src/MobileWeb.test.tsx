@@ -342,6 +342,71 @@ afterEach(() => {
 });
 
 describe("MobileWeb", () => {
+  it("renders structured delivery metadata without exposing a file link or duplicating the receipt", async () => {
+    const api = server();
+    api.custom.set(`GET ${prefix}conversations/original%3Atask`, (call) => {
+      if (call.query.has("previewHash")) {
+        expect(call.query.get("previewMessage")).toBe("inline-message");
+        return ok({
+          ...oldTask,
+          documentPreview: {
+            messageId: "inline-message",
+            sha256: "a".repeat(64),
+            text: "Readable evidence only",
+            truncated: false,
+          },
+        });
+      }
+      expect(call.query.get("deliveries")).toBe("true");
+      expect(call.query.get("recentMessages")).toBe("true");
+      return ok({
+        ...oldTask,
+        recentMessages: {
+          hasMoreBefore: false,
+          items: [
+            {
+              ...data.MessagePage.items[0],
+              id: "inline-message",
+              conversationId: oldTask.id,
+              visibleToUser: true,
+              kind: "assistant",
+              content: `Inline transcript\n[交付物]\n路径：D:/test/report.docx\nSHA-256：${"a".repeat(64)}\n变更摘要：测试`,
+              deliveries: [
+                {
+                  name: "report.docx",
+                  size: 36970,
+                  sha256: "a".repeat(64),
+                  source: "Office",
+                  path: "test/report.docx",
+                  summary: "测试",
+                },
+              ],
+            },
+          ],
+        },
+      });
+    });
+    render(<MobileWeb />);
+    await selectComputer();
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Original task/ }),
+    );
+    expect(await screen.findByText("report.docx")).toBeTruthy();
+    expect(screen.getByText("Inline transcript")).toBeTruthy();
+    expect(screen.queryByText(/交付物/)).toBeNull();
+    const card = screen.getByText("report.docx").closest("details")!;
+    fireEvent.click(card.querySelector("summary")!);
+    expect(card.open).toBe(true);
+    expect(card.textContent).toContain("a".repeat(64));
+    expect(card.querySelector("a")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Read document" }));
+    expect(await screen.findByText("Readable evidence only")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Close document" }));
+    expect(screen.queryByText("Readable evidence only")).toBeNull();
+    expect(api.calls.some((call) => call.path.endsWith("/messages"))).toBe(
+      false,
+    );
+  });
   it("cold-opens an authorized combined transcript without an extra message request", async () => {
     const api = server();
     api.custom.set(`GET ${prefix}conversations/original%3Atask`, (call) => {
@@ -408,6 +473,59 @@ describe("MobileWeb", () => {
     expect(posts(api.calls)).toHaveLength(0);
   });
 
+  it("shows live tool progress for desktop turns and collapses duplicate saved replies, without refetching the run", async () => {
+    const api = server();
+    api.custom.set(`GET ${prefix}conversations/original%3Atask`, (call) => {
+      expect(call.query.get("live")).toBe("true");
+      return ok({
+        ...oldTask,
+        activeRunIds: ["active-run"],
+        activity: "active",
+        liveRun: {
+          ...data.Run,
+          runId: "active-run",
+          runtimeId: oldTask.runtimeId,
+          conversationId: oldTask.id,
+          status: "running",
+          startedAt: new Date().toISOString(),
+          allowedActions: ["read"],
+          artifacts: [],
+          activity: [
+            {
+              eventId: "read",
+              type: "tool_call",
+              toolName: "read_report",
+              createdAt: new Date().toISOString(),
+              summary: "Tool call",
+            },
+          ],
+        },
+        recentMessages: {
+          hasMoreBefore: false,
+          items: ["previous", "previous", "distinct"].map((runId, i) => ({
+            ...data.MessagePage.items[0],
+            kind: "assistant",
+            visibleToUser: true,
+            id: `message-${i}`,
+            messageSeq: String(i + 1),
+            runId,
+            conversationId: oldTask.id,
+            content: "Same body",
+          })),
+        },
+      });
+    });
+    render(<MobileWeb />);
+    await selectComputer();
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Original task/ }),
+    );
+    expect(await screen.findByText(/read_report/)).toBeTruthy();
+    expect(screen.getAllByText("Same body")).toHaveLength(2);
+    expect(api.calls.some((c) => c.path.endsWith("runs/active-run"))).toBe(
+      false,
+    );
+  });
   it("paints confirmed transcript while the Run activity request is stalled", async () => {
     const api = server();
     api.setTask({
@@ -600,7 +718,7 @@ describe("MobileWeb", () => {
     ).toBeTruthy();
     expect(
       document.querySelector(
-        '.policy-icon[data-mode="desktop_analysis"] .lucide-eye',
+        '.policy-icon[data-mode="desktop_analysis"] .lucide-shield-x',
       ),
     ).toBeTruthy();
     expect(
@@ -733,7 +851,7 @@ describe("MobileWeb", () => {
     render(<MobileWeb invitation="unused-invitation" />);
     await openOriginal();
     expect(screen.queryByText("Internal message")).toBeNull();
-    expect(screen.queryByRole("option", { name: "Automatic" })).toBeNull();
+    expect(screen.queryByRole("option", { name: "Autonomous" })).toBeNull();
     change("Execution policy", "policy-original");
     change("Message", "Continue this one");
     click("Send to original task");

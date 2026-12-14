@@ -1,13 +1,15 @@
 import {
   ArrowLeft,
-  Eye,
+  Check,
+  X,
+  ShieldX,
   Send,
   Shield,
-  ShieldAlert,
+  ShieldQuestionMark,
   ShieldCheck,
   Square,
 } from "lucide-react";
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import type { Mutation, Policy } from "./mobile-api";
 import { usePreferences } from "./preferences";
 import { eligiblePolicies, policyLabels, type Catalog } from "./policies";
@@ -31,6 +33,18 @@ export function Back({
   );
 }
 
+function policyRank(mode: Policy["mode"]): number {
+  if (mode === "desktop_analysis" || mode === "inspect") return 0;
+  if (mode === "desktop_full_access") return 2;
+  return 1;
+}
+const shields: Partial<Record<Policy["mode"], typeof Shield>> = {
+  desktop_analysis: ShieldX,
+  inspect: ShieldX,
+  desktop_auto: ShieldQuestionMark,
+  desktop_full_access: ShieldCheck,
+};
+
 export function PolicySelect({
   options,
   value,
@@ -47,15 +61,83 @@ export function PolicySelect({
   const { t } = usePreferences();
   const field = useId();
   const mode = options.find((option) => option.id === value)?.mode;
-  const Icon =
-    mode === "desktop_auto"
-      ? ShieldCheck
-      : mode === "desktop_full_access"
-        ? ShieldAlert
-        : mode === "desktop_analysis" || mode === "inspect"
-          ? Eye
-          : Shield;
+  const Icon = (mode && shields[mode]) || Shield;
+  const ordered = [...options].sort(
+    (a, b) => policyRank(a.mode) - policyRank(b.mode),
+  );
   const title = mode ? t(policyLabels[mode]) : t("Select a policy");
+  const sheet = useRef<HTMLDialogElement>(null);
+  const labelFor = (policy: Policy): string =>
+    t(policyLabels[policy.mode]) +
+    (options.filter((option) => option.mode === policy.mode).length > 1
+      ? ` (${policy.id})`
+      : "");
+  // Native select menus cannot display the three distinct shields. Keep the
+  // native control as a fallback for older embedded browsers without dialogs.
+  if (
+    typeof HTMLDialogElement !== "undefined" &&
+    typeof HTMLDialogElement.prototype.showModal === "function"
+  )
+    return (
+      <div
+        className={iconOnly ? "field policy-icon" : "field"}
+        data-mode={mode}
+      >
+        <button
+          type="button"
+          className="policy-trigger"
+          aria-label={`${t("Execution policy")} · ${title}`}
+          aria-haspopup="dialog"
+          disabled={disabled}
+          onClick={() => sheet.current?.showModal()}
+        >
+          <Icon aria-hidden="true" size={19} />
+          {!iconOnly && title}
+        </button>
+        <dialog
+          ref={sheet}
+          className="policy-sheet"
+          aria-label={t("Execution policy")}
+          onClick={(event) => {
+            if (event.target === event.currentTarget) sheet.current?.close();
+          }}
+        >
+          <div>
+            <div className="policy-heading">
+              <strong>{t("Execution policy")}</strong>
+              <button
+                type="button"
+                aria-label={t("Close")}
+                onClick={() => sheet.current?.close()}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            {ordered.map((policy) => {
+              const OptionIcon = shields[policy.mode] ?? Shield;
+              return (
+                <button
+                  key={policy.id}
+                  type="button"
+                  disabled={disabled}
+                  aria-pressed={policy.id === value}
+                  onClick={() => {
+                    sheet.current?.close();
+                    if (policy.id !== value) onChange(policy.id);
+                  }}
+                >
+                  <OptionIcon aria-hidden="true" size={19} />
+                  {labelFor(policy)}
+                  {policy.id === value && (
+                    <Check aria-hidden="true" size={17} />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </dialog>
+      </div>
+    );
   return (
     <div
       className={iconOnly ? "field policy-icon" : "field"}
@@ -63,7 +145,10 @@ export function PolicySelect({
       data-mode={iconOnly ? mode : undefined}
     >
       {iconOnly && <Icon aria-hidden="true" />}
-      <label htmlFor={field}>{t("Execution policy")}</label>
+      <label htmlFor={field}>
+        {!iconOnly && <Icon size={16} aria-hidden="true" />}{" "}
+        {t("Execution policy")}
+      </label>
       <select
         id={field}
         value={value}
@@ -71,12 +156,9 @@ export function PolicySelect({
         disabled={disabled}
       >
         <option value="">{t("Select a policy")}</option>
-        {options.map((policy) => (
+        {ordered.map((policy) => (
           <option key={policy.id} value={policy.id}>
-            {t(policyLabels[policy.mode])}
-            {options.filter(({ mode }) => mode === policy.mode).length > 1
-              ? ` (${policy.id})`
-              : ""}
+            {labelFor(policy)}
           </option>
         ))}
       </select>

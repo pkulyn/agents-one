@@ -1566,10 +1566,15 @@ describe("RuntimeChat inputs and persistence", () => {
       />,
     );
     const trigger = screen.getByRole("button", { name: "管理本轮任务权限" });
-    expect(trigger).toHaveTextContent("自动");
+    expect(trigger).toHaveTextContent("自主模式");
     fireEvent.click(trigger);
+    expect(
+      screen
+        .getAllByRole("menuitemradio")
+        .map((el) => el.querySelector("strong")?.textContent),
+    ).toEqual(["只读模式", "自主模式", "完全访问"]);
     fireEvent.click(screen.getByRole("menuitemradio", { name: /^只读/ }));
-    await waitFor(() => expect(trigger).toHaveTextContent("只读"));
+    await waitFor(() => expect(trigger).toHaveTextContent("只读模式"));
     expect(patch).toHaveBeenCalledWith(record.id, "analysis", "3", "default");
     expect(saveRuntimeConversation).not.toHaveBeenCalled();
     getRuntimeConversation.mockResolvedValue({
@@ -1638,7 +1643,7 @@ describe("RuntimeChat inputs and persistence", () => {
       />,
     );
 
-    await screen.findByText("正在思考并准备执行……");
+    await screen.findByText("任务已受理，等待智能体响应…");
     await screen.findByText("定时整理完成。", {}, { timeout: 3_000 });
     expect(getAgentRuntimeRun).toHaveBeenCalledWith(
       "runtime-run-live-schedule",
@@ -2097,12 +2102,14 @@ describe("RuntimeChat inputs and persistence", () => {
       />,
     );
 
-    expect(screen.getAllByText("自动").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("自主模式").length).toBeGreaterThan(0);
     fireEvent.click(screen.getByRole("button", { name: "管理本轮任务权限" }));
     expect(
-      screen.getByText("可读取、查询、创建和编辑，删除文档需要授权确认"),
+      screen.getByText(
+        "可读取、查询、创建和编辑，支持联网检索；删除文档需要授权确认",
+      ),
     ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("menuitemradio", { name: /自动/ }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: /自主模式/ }));
     fireEvent.click(screen.getByRole("button", { name: "发送测试输入" }));
     await waitFor(() =>
       expect(startAgentRuntimeTask).toHaveBeenCalledWith(
@@ -2226,10 +2233,14 @@ describe("RuntimeChat inputs and persistence", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "管理本轮任务权限" }));
     expect(
-      screen.getByText("可读取、查询、创建和编辑，删除文档需要授权确认"),
+      screen.getByText(
+        "可读取、查询、创建和编辑，支持联网检索；删除文档需要授权确认",
+      ),
     ).toBeInTheDocument();
     expect(
-      screen.getByText("可读取、创建和编辑，删除文档不需要再授权确认"),
+      screen.getByText(
+        "可读取、创建和编辑，支持联网检索；执行命令和删除文档无需逐条确认",
+      ),
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("menuitemradio", { name: /完全访问/ }));
     fireEvent.click(screen.getByRole("button", { name: "发送测试输入" }));
@@ -2926,13 +2937,11 @@ describe("RuntimeChat inputs and persistence", () => {
     const menu = screen.getByRole("menu");
     expect(within(menu).getAllByRole("menuitemradio")).toHaveLength(3);
     expect(menu).not.toHaveTextContent(/办公电脑执行|本轮授权|命令逐条确认/);
+    expect(within(menu).getAllByText(/联网检索/)).toHaveLength(3);
+    expect(menu.querySelectorAll("strong svg")).toHaveLength(3);
     fireEvent.click(fullAccess);
-    fireEvent.click(screen.getByText("办公端选项"));
-    const commandApproval = screen.getByRole("checkbox", {
-      name: "命令逐条确认",
-    });
-    fireEvent.click(commandApproval);
-    expect(commandApproval).toBeChecked();
+    expect(screen.queryByText("办公端选项")).not.toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: "命令逐条确认" })).toBeNull();
     await waitFor(() => {
       const permissionButton = screen.getByRole("button", {
         name: "管理本轮任务权限",
@@ -5022,7 +5031,12 @@ describe("RuntimeChat inputs and persistence", () => {
     expect(acceptancePrompt).toContain("待验收的真实产物");
     expect(acceptancePrompt).toContain("产物 #1");
     expect(acceptancePrompt).toContain("npm test: 12 passed");
-    expect(acceptancePrompt).not.toContain("D:\\worktrees\\feature");
+    // The user owns every device, so remote roles receive the real path for
+    // alignment and troubleshooting instead of a redacted placeholder.
+    expect(acceptancePrompt).toContain(
+      "D:\\worktrees\\feature\\src\\feature.ts",
+    );
+    expect(acceptancePrompt).toContain("远程设备无法直接读写它");
     expect(updateTaskCollaborationExecution).toHaveBeenLastCalledWith(
       expect.objectContaining({
         taskId: "collaboration-artifacts-task",

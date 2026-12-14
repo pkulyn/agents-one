@@ -195,3 +195,26 @@ describe("OfficeWorkspaceSnapshotStore", () => {
     );
   });
 });
+
+it("retains project delivery evidence across restarts without adding rollback entries", () => {
+  store.recordDelivery(root, "run-1", {
+    relativePath: "docs/report.xlsx",
+    label: "report.xlsx",
+    size: 4,
+    sha256: sha256("demo"),
+  });
+  const reopened = new OfficeWorkspaceSnapshotStore({
+    storageRoot: snapshotsRoot,
+  });
+  expect(reopened.list(root)).toEqual([]);
+  expect(reopened.deliveryReceipts(root)).toEqual([
+    {
+      path: "docs/report.xlsx",
+      label: "report.xlsx",
+      runId: "run-1",
+      size: 4,
+      sha256: sha256("demo"),
+    },
+  ]);
+  expect(reopened.deliveryReceipts(join(root, "docs"))).toEqual([]);
+});

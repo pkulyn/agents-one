@@ -30,10 +30,15 @@ export class OriginalMobileRunControl {
     private readonly ledger: MobileOwnerLedgerPort,
     private readonly source: OriginalRunControlSource,
   ) {}
-  scope(id: string): "conversation:advance" | "schedule:cancel" | undefined {
+  scope(
+    id: string,
+    verifiedActive = false,
+  ): "conversation:advance" | "schedule:cancel" | undefined {
     this.source.guard();
     if (this.source.scheduled(id)) return "schedule:cancel";
-    return this.reader.get(id) ? "conversation:advance" : undefined;
+    return verifiedActive || this.reader.get(id)
+      ? "conversation:advance"
+      : undefined;
   }
   cancel(request: OwnerControlRequest): Promise<unknown> {
     const result = this.queue.then(() => this.apply(request));

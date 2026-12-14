@@ -26,7 +26,13 @@ describe("AttachmentChip local file actions", () => {
       name: "report.pdf",
       mime: "application/pdf",
       size: 433,
-      runtimeArtifact: { runId: "run-1", artifactId: "report-1" },
+      runtimeArtifact: {
+        runId: "run-1",
+        artifactId: "report-1",
+        sourceMachine: "execution-host",
+        sourcePath: "D:\\workspace\\report.pdf",
+        sha256: "a".repeat(64),
+      },
     };
     const { container } = render(<AttachmentChip attachment={attachment} />);
     expect(container.querySelector(".file-type-icon")).toHaveAttribute(
@@ -34,6 +40,14 @@ describe("AttachmentChip local file actions", () => {
       "pdf",
     );
 
+    const title = container
+      .querySelector(".attachment-chip")
+      ?.getAttribute("title");
+    expect(title).toContain(attachment.runtimeArtifact?.sourcePath);
+    expect(title).toContain("execution-host");
+    expect(title).toContain("a".repeat(64));
+    fireEvent.contextMenu(screen.getByRole("button", { name: "report.pdf" }));
+    expect(window.agentsOneAPI.showFileMenu).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "report.pdf" }));
     expect(window.agentsOneAPI.openAgentRuntimeArtifact).toHaveBeenCalledWith(
       "run-1",

@@ -16,7 +16,7 @@
 ## 2. 安全原则
 
 - 只发送对用户可见的 `reasoning.summary`，不发送私有原始思维链、高频快照或提示词。
-- 工具参数、输出、路径、令牌和文件内容必须摘要化、截断与脱敏。
+- 工具参数、输出、路径、令牌和文件内容必须做摘要化与截断；凭据必须遮蔽。真实文件路径按用户要求保留，用于执行记录核对与文档管理。
 - `assistant.delta` 只用于实时显示，桌面端不将其逐条持久化为历史记录。
 - `artifact.created` 只代表文件、代码变更、报告、测试结果等可核验交付物；普通文本答复不是产物。
 - 每个事件在同一运行中必须有稳定 `id`；重连重发同一 `id` 时桌面端按更新处理，不能重复追加。
@@ -92,7 +92,7 @@ Gateway 的 `GET /capabilities` 或运行时 capability 响应应声明：
 
 工具 `kind`：`tool`、`skill`、`mcp`、`terminal`、`workspace`。例如，Pi 的原生 `read` 映射为 `tool.completed` + `kind: "terminal"` 或 `"tool"`；Hers 通过 Workspace Grant 的写入映射为 `workspace.completed`，并附带相对路径摘要。
 
-工具事件可携带非负整数 `duration` 或 `durationMs`。Workspace 事件应在 `data.operation` 中使用 `list/read/write/move/delete`，并在 `data.path` 中只提供 Grant 根目录下的相对路径；绝对路径和包含 `..` 的路径不得进入持久事件。
+工具事件可携带非负整数 `duration` 或 `durationMs`。Workspace 事件应在 `data.operation` 中使用 `list/read/write/move/delete/deliver`，并在 `data.path` 中提供项目路径；相对路径与授权根目录内的绝对路径都允许，包含 `..` 的路径不得进入持久事件。
 
 `reasoning.summary` 只能承载独立、完整且用户可读的工作摘要。不得发送“远程智能体已返回新的答复”“任务已开始执行”等状态文案，不得复用 `assistant.completed` 的最终答复，也不得拆分或高频推送原始思维快照。没有可靠摘要时应省略该事件。
 

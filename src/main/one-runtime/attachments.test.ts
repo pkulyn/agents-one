@@ -144,6 +144,60 @@ it("extracts explicitly staged PDF input and retains its audit hash", async () =
         new AbortController().signal,
       ),
     ).rejects.toThrow();
+    // A mixed document with a raster page and a text layer on the next page.
+    const scan = await PDFDocument.create();
+    const png = await scan.embedPng(
+      Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aYV8AAAAASUVORK5CYII=",
+        "base64",
+      ),
+    );
+    const first = scan.addPage();
+    first.drawImage(png, { x: 0, y: 0, width: 300, height: 400 });
+    first.drawText("Header", { x: 20, y: 600 });
+    scan.addPage().drawText("Digital page");
+    const mixed = Buffer.concat([
+      Buffer.from(await scan.save()),
+      Buffer.alloc(2 * 1024 * 1024, 32),
+    ]);
+    const ocr = await import("./windows-pdf-ocr");
+    const recognize = vi
+      .spyOn(ocr, "recognizePdfPages")
+      .mockResolvedValue(new Map([[1, "扫描正文 8192"]]));
+    try {
+      const staged = stageAttachment(
+        "session",
+        "mixed.pdf",
+        mixed.toString("base64"),
+      );
+      const document = {
+        ...input,
+        name: "mixed.pdf",
+        size: mixed.length,
+        path: staged,
+      };
+      const parsed = await prepareOneAttachments(
+        undefined,
+        [document],
+        worker,
+        new AbortController().signal,
+      );
+      expect(recognize).toHaveBeenCalledTimes(1);
+      expect(recognize.mock.calls[0][1]).toEqual([1]);
+      expect(parsed.context).toMatch(/Header.*扫描正文 8192.*Digital page/);
+      expect(parsed.artifacts[0].size).toBe(mixed.length);
+      recognize.mockRejectedValueOnce(Error("OCR unavailable"));
+      const partial = await prepareOneAttachments(
+        undefined,
+        [document],
+        worker,
+        new AbortController().signal,
+      );
+      expect(partial.context).toContain("OCR 不可用");
+      expect(partial.context).toContain("Digital page");
+    } finally {
+      recognize.mockRestore();
+    }
     const cancelled = new AbortController();
     cancelled.abort();
     await expect(

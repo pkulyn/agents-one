@@ -28,14 +28,20 @@ export async function createClaudeOfficeTools({
   sdk,
   officeUrl,
   token,
-  scopes,
+  scopes = [],
   virtualCwd = "/office-workspace",
+  delivery = null,
 }) {
-  if (!officeUrl || !token) throw new Error("Claude Office bridge is missing.");
+  const officeEnabled = Boolean(officeUrl && token);
+  if (!officeEnabled && !delivery)
+    throw new Error(
+      "Claude tools require an Office bridge or a delivery bridge.",
+    );
   const zod = await loadZod();
   const z = zod.z || zod;
 
   async function call(action, args) {
+    if (!officeEnabled) throw new Error("Office tools are not available.");
     const response = await fetch(`${officeUrl}/call`, {
       method: "POST",
       headers: {
@@ -55,6 +61,7 @@ export async function createClaudeOfficeTools({
   }
 
   async function exec(command, cwd, timeout) {
+    if (!officeEnabled) throw new Error("Office tools are not available.");
     const response = await fetch(`${officeUrl}/exec`, {
       method: "POST",
       headers: {
@@ -77,58 +84,60 @@ export async function createClaudeOfficeTools({
     return { output: output.slice(-512 * 1024), exitCode };
   }
 
-  const tools = [
-    sdk.tool(
-      "read",
-      `Read a file from the Office project. ${virtualCwd} is the project root.`,
-      { path: z.string() },
-      async ({ path }) => textResult(await call("read", { path })),
-    ),
-    sdk.tool(
-      "ls",
-      "List files and directories in the Office project.",
-      { path: z.string().optional() },
-      async ({ path }) => {
-        const data = await call("list", { path: path || virtualCwd });
-        const entries = Array.isArray(data?.entries) ? data.entries : [];
-        return textResult(
-          entries
-            .map((entry) =>
-              entry.type === "directory" ? `${entry.path}/` : entry.path,
-            )
-            .join("\n") || "(empty directory)",
-        );
-      },
-    ),
-    sdk.tool(
-      "grep",
-      "Search Office project file contents and return matching lines.",
-      {
-        pattern: z.string(),
-        path: z.string().optional(),
-        glob: z.string().optional(),
-        ignoreCase: z.boolean().optional(),
-        literal: z.boolean().optional(),
-      },
-      async ({ pattern, path, glob, ignoreCase, literal }) => {
-        const data = await call("search", {
-          path: path || virtualCwd,
-          query: pattern,
-          ...(glob ? { glob } : {}),
-          regex: literal !== true,
-          ignoreCase: ignoreCase === true,
-          contentMatches: true,
-          limit: 100,
-        });
-        const matches = Array.isArray(data?.matches) ? data.matches : [];
-        return textResult(
-          matches
-            .map((match) => `${match.path}:${match.line}: ${match.text}`)
-            .join("\n") || "No matches found",
-        );
-      },
-    ),
-  ];
+  const tools = officeEnabled
+    ? [
+        sdk.tool(
+          "read",
+          `Read a file from the Office project. ${virtualCwd} is the project root.`,
+          { path: z.string() },
+          async ({ path }) => textResult(await call("read", { path })),
+        ),
+        sdk.tool(
+          "ls",
+          "List files and directories in the Office project.",
+          { path: z.string().optional() },
+          async ({ path }) => {
+            const data = await call("list", { path: path || virtualCwd });
+            const entries = Array.isArray(data?.entries) ? data.entries : [];
+            return textResult(
+              entries
+                .map((entry) =>
+                  entry.type === "directory" ? `${entry.path}/` : entry.path,
+                )
+                .join("\n") || "(empty directory)",
+            );
+          },
+        ),
+        sdk.tool(
+          "grep",
+          "Search Office project file contents and return matching lines.",
+          {
+            pattern: z.string(),
+            path: z.string().optional(),
+            glob: z.string().optional(),
+            ignoreCase: z.boolean().optional(),
+            literal: z.boolean().optional(),
+          },
+          async ({ pattern, path, glob, ignoreCase, literal }) => {
+            const data = await call("search", {
+              path: path || virtualCwd,
+              query: pattern,
+              ...(glob ? { glob } : {}),
+              regex: literal !== true,
+              ignoreCase: ignoreCase === true,
+              contentMatches: true,
+              limit: 100,
+            });
+            const matches = Array.isArray(data?.matches) ? data.matches : [];
+            return textResult(
+              matches
+                .map((match) => `${match.path}:${match.line}: ${match.text}`)
+                .join("\n") || "No matches found",
+            );
+          },
+        ),
+      ]
+    : [];
 
   if (scopes.includes("workspace.write")) {
     tools.push(
@@ -183,11 +192,45 @@ export async function createClaudeOfficeTools({
     );
   }
 
+  if (delivery?.url && delivery?.token) {
+    tools.push(
+      sdk.tool(
+        "deliver_file",
+        "Send a file back to the user's Agents One chat as an attachment card. Use an Office project path or an absolute path on this execution host.",
+        {
+          path: z.string(),
+          label: z.string().optional(),
+          summary: z.string().optional(),
+        },
+        async ({ path, label, summary }) => {
+          const response = await fetch(`${delivery.url}/deliver`, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              "x-agents-one-delivery-token": delivery.token,
+            },
+            body: JSON.stringify({ path, label, summary }),
+          });
+          const body = await response.json().catch(() => ({}));
+          if (!response.ok)
+            throw new Error(
+              typeof body?.error === "string"
+                ? body.error
+                : "File delivery failed.",
+            );
+          return textResult(
+            `已回传 ${body.name || body.path || path}（${body.size ?? "?"} 字节，SHA-256 ${body.sha256 || "未提供"}）。对话窗口已生成文件卡片。`,
+          );
+        },
+      ),
+    );
+  }
+
   const server = sdk.createSdkMcpServer({
     name: "office",
     version: "1.0.0",
     instructions:
-      "All file and shell tools operate on the Office project. /office-workspace is the project root alias. Do not use host-local paths.",
+      "All file and shell tools operate on the Office project. /office-workspace is the project root alias. Real Office project paths are allowed. deliver_file hands a file to the chat instead of pasting it.",
     tools,
   });
   return {

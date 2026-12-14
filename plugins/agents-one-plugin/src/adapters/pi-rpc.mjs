@@ -17,10 +17,18 @@ import {
   resolveWorkspaceToolPath,
 } from "./remote-workspace.mjs";
 import { createPiOfficeBridge } from "./pi-office-bridge.mjs";
+import { createDeliveryBridge } from "./delivery-bridge.mjs";
+import { createWarmPool } from "./warm-pool.mjs";
 import { detectCommandVersion } from "../native-version.mjs";
 
+const SEARCH_EXTENSION = fileURLToPath(
+  new URL("./pi-web-search.mjs", import.meta.url),
+);
 const OFFICE_EXTENSION = fileURLToPath(
   new URL("./pi-office-workspace.mjs", import.meta.url),
+);
+const DELIVERY_EXTENSION = fileURLToPath(
+  new URL("./pi-delivery.mjs", import.meta.url),
 );
 
 const manifest = {
@@ -184,6 +192,7 @@ function openPi(
   tools,
   onMessage,
   office = null,
+  delivery = null,
   probe = false,
 ) {
   const command = options.executablePath || "pi";
@@ -217,6 +226,11 @@ function openPi(
     env.AGENTS_ONE_OFFICE_BRIDGE_URL = office.url;
     env.AGENTS_ONE_OFFICE_BRIDGE_TOKEN = office.token;
     env.AGENTS_ONE_OFFICE_VIRTUAL_CWD = office.virtualCwd;
+    if (office.rootPath) env.AGENTS_ONE_OFFICE_REAL_ROOT = office.rootPath;
+  }
+  if (delivery) {
+    env.AGENTS_ONE_DELIVERY_BRIDGE_URL = delivery.url;
+    env.AGENTS_ONE_DELIVERY_BRIDGE_TOKEN = delivery.token;
   }
   const fullAccess = mode === "full_access";
   return openJsonlRpc({
@@ -242,7 +256,14 @@ function openPi(
         : fullAccess
           ? []
           : ["--extension", extension]),
-      ...(office || !fullAccess ? ["--tools", tools.join(",")] : []),
+      "--extension",
+      SEARCH_EXTENSION,
+      // The Office extension already exposes deliver_file; only add the
+      // standalone delivery extension when there is no Office bridge.
+      ...(delivery && !office ? ["--extension", DELIVERY_EXTENSION] : []),
+      ...(office || !fullAccess
+        ? ["--tools", (delivery ? [...tools, "deliver_file"] : tools).join(",")]
+        : []),
       ...(probe ? ["--no-session"] : sessionOptions(options, cwd, sessionId)),
     ],
   });
@@ -387,6 +408,9 @@ function officeWorkspaceInput(input, context) {
       typeof value.virtualCwd === "string" && value.virtualCwd.trim()
         ? value.virtualCwd.trim()
         : "/office-workspace",
+    ...(typeof value.rootPath === "string" && value.rootPath.trim()
+      ? { rootPath: value.rootPath.trim() }
+      : {}),
   };
 }
 
@@ -394,10 +418,15 @@ function emit(run, context, type, data) {
   context.emit({ id: `${run.id}:${++run.sequence}`, type, data });
 }
 
-async function executePi(run, input, context, options) {
+async function executePi(run, input, context, options, pool) {
   let status = "failed";
   let timer;
   let officeBridge;
+  let deliveryBridge;
+  let warmKey = "";
+  let warmHandle;
+  let officeUrl;
+  let deliveryUrl;
   try {
     const text = input.input?.text || "";
     if (/^\s*\/[A-Za-z0-9_-]+(?:\s|$)/.test(text))
@@ -418,7 +447,7 @@ async function executePi(run, input, context, options) {
       options.workspaceRoot,
       input.workspace || input.input?.workspace,
     );
-    const tools = office
+    const workspaceTools = office
       ? [
           "read",
           "ls",
@@ -434,22 +463,104 @@ async function executePi(run, input, context, options) {
         : mode === "analysis"
           ? PI_READ_TOOLS
           : [...PI_READ_TOOLS, ...PI_WRITE_TOOLS];
-    let officeInfo = null;
-    if (office) {
+    const tools = [...workspaceTools, "web_search"];
+    const requested = input.sessionId || input.input?.sessionId;
+    // Everything that changes how the native process was started must be part
+    // of the key; a mismatch always cold-starts instead of reusing.
+    // The key covers how the process was started; the native session is checked
+    // separately so a new conversation can never inherit another session.
+    // A process holding an Office MCP endpoint must not cross Grant turns.
+    warmKey = office
+      ? ""
+      : JSON.stringify([mode, cwd, tools, Boolean(context.publishArtifact)]);
+    warmHandle = warmKey ? pool?.acquire(warmKey) : undefined;
+    if (warmHandle && (!requested || warmHandle.sessionId !== requested)) {
+      void warmHandle.dispose?.();
+      warmHandle = undefined;
+    }
+    const officeInfo = office
+      ? {
+          url: warmHandle?.officeUrl,
+          token: warmHandle?.officeBridge?.token,
+          virtualCwd: office.virtualCwd,
+          rootPath: office.rootPath,
+        }
+      : null;
+    const delivered = new Map();
+    const publishDelivery = async (file) => {
+      const artifact = await context.publishArtifact(file);
+      if (
+        file.sourcePath &&
+        file.sha256 &&
+        file.name === basename(file.sourcePath)
+      )
+        delivered.set(file.sourcePath, file.sha256);
+      return artifact;
+    };
+    if (warmHandle) {
+      officeBridge = warmHandle.officeBridge;
+      deliveryBridge = warmHandle.deliveryBridge;
+      officeUrl = warmHandle.officeUrl;
+      if (officeBridge && office)
+        officeBridge.bind({
+          grantId: office.grantId,
+          hostCwd: cwd,
+          officeRoot: office.rootPath,
+          virtualCwd: office.virtualCwd,
+          scopes: office.scopes,
+        });
+      if (deliveryBridge)
+        deliveryBridge.bind({
+          publishArtifact: publishDelivery,
+          hostWorkspace: cwd,
+          restrictHostWorkspace: !fullAccess && !office,
+          office: officeInfo
+            ? {
+                url: officeInfo.url,
+                token: officeInfo.token,
+                virtualCwd: officeInfo.virtualCwd,
+                rootPath: officeInfo.rootPath,
+              }
+            : null,
+        });
+    }
+    if (office && !officeBridge) {
       officeBridge = createPiOfficeBridge({
         workspaceBridge: context.workspaceBridge,
         grantId: office.grantId,
         hostCwd: cwd,
+        officeRoot: office.rootPath,
         virtualCwd: office.virtualCwd,
         scopes: office.scopes,
       });
-      officeInfo = {
-        url: await officeBridge.listen(),
-        token: officeBridge.token,
-        virtualCwd: office.virtualCwd,
-      };
+      officeUrl = await officeBridge.listen();
+      officeInfo.url = officeUrl;
+      officeInfo.token = officeBridge.token;
     }
-    const requested = input.sessionId || input.input?.sessionId;
+    deliveryUrl = warmHandle?.deliveryUrl;
+    if (typeof context.publishArtifact === "function" && !deliveryBridge) {
+      deliveryBridge = createDeliveryBridge({
+        publishArtifact: publishDelivery,
+        hostWorkspace: cwd,
+        restrictHostWorkspace: !fullAccess && !office,
+        office: officeInfo
+          ? {
+              url: officeInfo.url,
+              token: officeInfo.token,
+              virtualCwd: officeInfo.virtualCwd,
+              rootPath: officeInfo.rootPath,
+            }
+          : null,
+      });
+      deliveryUrl = await deliveryBridge.listen();
+    }
+    const deliveryInfo = deliveryBridge
+      ? { url: deliveryUrl, token: deliveryBridge.token }
+      : null;
+    // The delivery extension is registered separately from workspace tools.
+    // Observe it without adding a filesystem permission or changing CLI flags.
+    const observedTools = new Set(tools);
+    if (officeBridge || deliveryInfo) observedTools.add("deliver_file");
     const writes = new Map();
     const results = new Set();
     const toolUpdates = new Map();
@@ -510,6 +621,7 @@ async function executePi(run, input, context, options) {
         // Pi streams reasoning the same way OpenCode does; presenting it
         // keeps the desktop trace consistent across remote runtimes.
         emit(run, context, "reasoning.summary", {
+          streamedSummary: true,
           reasoningSummary: frame.assistantMessageEvent.delta,
         });
       }
@@ -517,7 +629,7 @@ async function executePi(run, input, context, options) {
       if (
         frame.type === "tool_execution_start" &&
         typeof callId === "string" &&
-        tools.includes(frame.toolName)
+        observedTools.has(frame.toolName)
       ) {
         const path = resolvePiToolPath(cwd, tools, frame.toolName, frame.args);
         if (
@@ -530,8 +642,10 @@ async function executePi(run, input, context, options) {
           tool: {
             callId,
             name: frame.toolName,
-            kind: "workspace",
-            ...(officeBridge ? { office: true } : {}),
+            kind: frame.toolName === "web_search" ? "tool" : "workspace",
+            ...(officeBridge && frame.toolName !== "web_search"
+              ? { office: true }
+              : {}),
             ...(summarize(frame.args)
               ? { inputSummary: summarize(frame.args) }
               : {}),
@@ -543,7 +657,7 @@ async function executePi(run, input, context, options) {
       if (
         frame.type === "tool_execution_update" &&
         typeof callId === "string" &&
-        tools.includes(frame.toolName)
+        observedTools.has(frame.toolName)
       ) {
         const update = toolUpdates.get(callId);
         const partial = piToolOutputText(frame.partialResult);
@@ -575,7 +689,7 @@ async function executePi(run, input, context, options) {
       if (
         frame.type === "tool_execution_end" &&
         typeof callId === "string" &&
-        tools.includes(frame.toolName)
+        observedTools.has(frame.toolName)
       ) {
         const path = writes.get(callId);
         if (path && frame.isError === false && results.size < 128)
@@ -588,8 +702,10 @@ async function executePi(run, input, context, options) {
           tool: {
             callId,
             name: frame.toolName,
-            kind: "workspace",
-            ...(officeBridge ? { office: true } : {}),
+            kind: frame.toolName === "web_search" ? "tool" : "workspace",
+            ...(officeBridge && frame.toolName !== "web_search"
+              ? { office: true }
+              : {}),
             ...(resultText ? { outputSummary: resultText } : {}),
           },
         });
@@ -618,17 +734,30 @@ async function executePi(run, input, context, options) {
         );
       }
     };
-    const client = openPi(
-      options,
-      cwd,
-      mode,
-      requested,
-      tools,
-      handle,
-      officeInfo,
-    );
-    run.client = client;
-    const state = await inspectPi(client, !office && !fullAccess);
+    let client = warmHandle?.client;
+    let state;
+    if (client) {
+      // A warm process already passed the policy probe with this exact
+      // configuration; only confirm it still reports the expected session.
+      client.setMessageHandler(handle);
+      run.client = client;
+      state = await client.request("get_state", {}, 5_000);
+    } else {
+      client = openPi(
+        options,
+        cwd,
+        mode,
+        requested,
+        tools,
+        handle,
+        officeInfo,
+        deliveryInfo,
+      );
+      // Own the process before any handshake can throw, so a failed probe
+      // still tears the child down.
+      run.client = client;
+      state = await inspectPi(client, !office && !fullAccess);
+    }
     if (
       typeof state?.sessionId !== "string" ||
       !state.sessionId ||
@@ -770,6 +899,12 @@ async function executePi(run, input, context, options) {
     } else {
       for (const path of results) {
         const bytes = readWorkspaceArtifact(cwd, path);
+        if (
+          bytes &&
+          delivered.get(path) ===
+            createHash("sha256").update(bytes).digest("hex")
+        )
+          continue;
         if (bytes && !run.cancelled)
           await context.publishArtifact?.({
             name: basename(path),
@@ -786,18 +921,56 @@ async function executePi(run, input, context, options) {
       );
   } finally {
     clearTimeout(timer);
-    try {
-      await run.client?.close();
-    } catch {
-      run.error = "Pi RPC shutdown could not be confirmed.";
-      status = "failed";
-    }
-    try {
-      await officeBridge?.close();
-    } catch {
-      run.error ||=
-        "Pi Office workspace bridge shutdown could not be confirmed.";
-      status = "failed";
+    // A clean, uncancelled turn keeps the process and its bridges for the next
+    // Run with the same configuration; anything else tears everything down.
+    const client = run.client;
+    const reusable =
+      Boolean(pool) &&
+      warmKey &&
+      status === "succeeded" &&
+      !run.cancelled &&
+      !run.error &&
+      client &&
+      !client.dead;
+    if (reusable) {
+      deliveryBridge?.unbind();
+      const entry = {
+        client,
+        sessionId: run.sessionId,
+        officeBridge,
+        officeUrl,
+        deliveryBridge,
+        deliveryUrl,
+        alive: () => !client.dead,
+        dispose: async () => {
+          await client.close().catch(() => undefined);
+          await deliveryBridge?.close().catch(() => undefined);
+          await officeBridge?.close().catch(() => undefined);
+        },
+      };
+      // A pooled process must not stay reachable from a finished Run.
+      run.client = undefined;
+      pool.release(warmKey, entry);
+    } else {
+      try {
+        await run.client?.close();
+      } catch {
+        run.error = "Pi RPC shutdown could not be confirmed.";
+        status = "failed";
+      }
+      try {
+        await deliveryBridge?.close();
+      } catch {
+        run.error ||= "Pi delivery bridge shutdown could not be confirmed.";
+        status = "failed";
+      }
+      try {
+        await officeBridge?.close();
+      } catch {
+        run.error ||=
+          "Pi Office workspace bridge shutdown could not be confirmed.";
+        status = "failed";
+      }
     }
     run.status = run.cancelled && !run.error ? "cancelled" : status;
   }
@@ -805,6 +978,16 @@ async function executePi(run, input, context, options) {
 
 export function createPiRpcAdapter(options = {}) {
   const runs = new Map();
+  // Warm native processes are reused for continuation turns and recycled after
+  // ten idle minutes, so a follow-up turn skips spawn and handshake.
+  const pool =
+    options.warm === false
+      ? undefined
+      : createWarmPool({
+          idleMs: Number.isFinite(options.warmIdleMs)
+            ? Math.max(30_000, options.warmIdleMs)
+            : 10 * 60_000,
+        });
   return {
     manifest,
     capabilities,
@@ -824,7 +1007,7 @@ export function createPiRpcAdapter(options = {}) {
           cwd,
           "analysis",
           undefined,
-          PI_READ_TOOLS,
+          [...PI_READ_TOOLS, "web_search"],
           undefined,
           null,
           true,
@@ -849,8 +1032,11 @@ export function createPiRpcAdapter(options = {}) {
       const id = `pi_${randomUUID()}`;
       const run = { id, status: "running", output: "", sequence: 0 };
       runs.set(id, run);
-      run.completion = executePi(run, input, context, options);
+      run.completion = executePi(run, input, context, options, pool);
       return { vendorRunId: id, status: "running" };
+    },
+    async dispose() {
+      await pool?.disposeAll();
     },
     async listModels() {
       let client;
@@ -861,7 +1047,7 @@ export function createPiRpcAdapter(options = {}) {
           cwd,
           "analysis",
           undefined,
-          PI_READ_TOOLS,
+          [...PI_READ_TOOLS, "web_search"],
           undefined,
           null,
           true,

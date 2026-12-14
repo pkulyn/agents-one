@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import test from "node:test";
+import test, { after } from "node:test";
 import { createPiRpcAdapter } from "../src/adapters/pi-rpc.mjs";
 import { resolvePiToolPath } from "../src/adapters/pi-workspace-policy.mjs";
 
@@ -18,6 +18,7 @@ if (args.includes("auth")) {
   process.stdout.write(JSON.stringify({ status: "ready", provider: value("--provider"), authType: "api_key" }));
   process.exit(0);
 }
+if (process.env.AGENTS_ONE_TEST_SPAWN_LOG) require("fs").appendFileSync(process.env.AGENTS_ONE_TEST_SPAWN_LOG, "spawn\n");
 const send = frame => process.stdout.write(JSON.stringify(frame) + "\n");
 const response = (req, data) => send({ id: req.id, type: "response", command: req.type, success: true, data });
 const sessionId = "pi-native-fixture-id";
@@ -25,6 +26,7 @@ let thought = "";
 const resume = args.includes("--session");
 const office = Boolean(process.env.AGENTS_ONE_OFFICE_BRIDGE_URL);
 const fullAccess = process.env.AGENTS_ONE_PI_MODE === "full_access";
+if (!args.some(x => x.includes("pi-web-search.mjs")) || ((office || !fullAccess) && !value("--tools").includes("web_search"))) throw Error("missing web search");
 if (office) {
   if (!args.includes("--no-builtin-tools") || !value("--extension").includes("pi-office-workspace")) throw Error("missing Office extension");
 } else if (!fullAccess && (!args.includes("--no-extensions") || !value("--extension").includes("pi-workspace-policy"))) throw Error("missing policy");
@@ -70,6 +72,8 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line", async 
         if (written.data !== null) throw Error("unexpected write data");
         const read = await call("read", { path: "/office-workspace/docs/note.md" });
         send({ type: "tool_execution_end", toolCallId: "office-writer", toolName: "write", isError: false });
+        send({ type: "tool_execution_start", toolCallId: "delivery", toolName: "deliver_file", args: { path: "generated.txt" } });
+        send({ type: "tool_execution_end", toolCallId: "delivery", toolName: "deliver_file", isError: false });
         send({ type: "tool_execution_start", toolCallId: "office-bash", toolName: "bash", args: { command: "pwd" } });
         send({ type: "tool_execution_update", toolCallId: "office-bash", toolName: "bash", args: { command: "pwd" }, partialResult: "[stdout] office output stream" });
         send({ type: "tool_execution_end", toolCallId: "office-bash", toolName: "bash", isError: false });
@@ -88,7 +92,10 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line", async 
         send({ type: "agent_end", messages: [{ role: "assistant", stopReason: "stop" }] });
         break;
       }
-      const output = (request.message === "pending" ? "waiting" : resume ? "续聊" : "你好") + (thought ? ":" + thought : "");
+      // A continuation turn is identified by its message so a warm process
+      // reused from the first turn answers like a resumed session.
+      const continuation = resume || request.message === "continue";
+      const output = (request.message === "pending" ? "waiting" : continuation ? "续聊" : "你好") + (thought ? ":" + thought : "");
       send({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: output } });
       if (request.message === "pending") break;
       if (request.message === "write") {
@@ -110,6 +117,11 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line", async 
 });
 `;
 
+const createdAdapters = [];
+after(async () => {
+  for (const adapter of createdAdapters) await adapter.dispose?.();
+});
+
 function fixture(missingPolicy = false) {
   const base = mkdtempSync(join(tmpdir(), "agents-one-pi-host-"));
   const workspaceRoot = join(base, "workspace");
@@ -124,7 +136,9 @@ function fixture(missingPolicy = false) {
     ],
     workspaceRoot,
     sessionDirectory: join(base, "sessions"),
+    allowedEnv: ["AGENTS_ONE_TEST_SPAWN_LOG"],
   });
+  createdAdapters.push(adapter);
   const events = [];
   const artifacts = [];
   return {
@@ -280,15 +294,28 @@ function officeQueue() {
   return {
     writes,
     enqueue(grantId, request) {
+      const fixtureContent =
+        request.path === "generated.txt"
+          ? "generated-by-bash"
+          : "office-updated";
       const data =
         request.operation === "workspace.read"
           ? request.path === "generated.txt"
             ? {
-                content: "generated-by-bash",
+                content:
+                  request.encoding === "base64"
+                    ? Buffer.from(fixtureContent, "utf8").toString("base64")
+                    : fixtureContent,
                 sha256:
                   "0f9be292fd5be45b7d3340a7684500aed6be4a10bfe7bbbca9bd65139215d6da",
               }
-            : { content: "office-updated", sha256: "duplicate-check" }
+            : {
+                content:
+                  request.encoding === "base64"
+                    ? Buffer.from(fixtureContent, "utf8").toString("base64")
+                    : fixtureContent,
+                sha256: "duplicate-check",
+              }
           : request.operation === "workspace.write"
             ? (writes.push(request), { path: request.path })
             : request.operation === "workspace.list"
@@ -353,6 +380,12 @@ test("Pi full_access routes file tools through the Office workspace queue", asyn
     "[stdout] office output stream",
   );
   assert.equal(bashCompleted?.data.tool.office, true);
+  assert.deepEqual(
+    f.events
+      .filter((e) => e.data?.tool?.name === "deliver_file")
+      .map((e) => e.type),
+    ["tool.started", "tool.completed"],
+  );
   assert.equal(workspaceBridge.writes.length, 1);
   assert.equal(workspaceBridge.writes[0].path, "docs/note.md");
   assert.equal(workspaceBridge.writes[0].content, "office-updated");
@@ -422,3 +455,39 @@ for (const [prompt, final] of [
     );
   });
 }
+
+test("Pi reuses a warm native process for a continuation turn", async () => {
+  const log = join(
+    mkdtempSync(join(tmpdir(), "agents-one-pi-spawns-")),
+    "spawns.log",
+  );
+  process.env.AGENTS_ONE_TEST_SPAWN_LOG = log;
+  const f = fixture();
+  try {
+    const started = await f.start("read");
+    const first = await waitFor(
+      f,
+      started.vendorRunId,
+      (x) => x.status !== "running",
+    );
+    assert.equal(first.status, "succeeded", first.error);
+    const resumed = await f.start("continue", "analysis", first.sessionId);
+    const second = await waitFor(
+      f,
+      resumed.vendorRunId,
+      (x) => x.status !== "running",
+    );
+    assert.equal(second.status, "succeeded", second.error);
+    assert.equal(second.sessionId, first.sessionId);
+    const spawns = readFileSync(log, "utf8").trim().split("\n").length;
+    assert.equal(spawns, 1, "the continuation must reuse the warm process");
+
+    // A different native session must never reuse another session's process.
+    const other = await f.start("read");
+    await waitFor(f, other.vendorRunId, (x) => x.status !== "running");
+    const afterNewSession = readFileSync(log, "utf8").trim().split("\n").length;
+    assert.equal(afterNewSession, 2);
+  } finally {
+    delete process.env.AGENTS_ONE_TEST_SPAWN_LOG;
+  }
+});

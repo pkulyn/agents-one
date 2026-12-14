@@ -70,6 +70,7 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line", line =
       process.stdout.write(delta.subarray(0, cut));
       process.stdout.write(delta.subarray(cut));
       result(id, { turn: { id: turn } });
+      notify("item/completed", { threadId: session, turnId: turn, item: { type: "reasoning", summary: ["public summary"], content: ["not for display"] } });
       notify("item/started", { threadId: session, turnId: turn, item: { type: "commandExecution", id: "tool-1" } });
       notify("item/completed", { threadId: session, turnId: turn, item: { type: "commandExecution", id: "tool-1", status: "completed" } });
       notify("turn/completed", { threadId: session, turn: { id: turn, status: "completed" } });
@@ -181,12 +182,14 @@ test("Codex Host initializes, keeps streaming scoped, and resumes the same nativ
     events.map(({ type }) => type),
     [
       "assistant.delta",
+      "reasoning.summary",
       "tool.started",
       "tool.completed",
       "assistant.completed",
     ],
   );
 
+  assert.deepEqual(events[1].data, { reasoningSummary: "public summary" });
   const second = await start("second", { sessionId: initial.sessionId });
   const resumed = await waitFor(
     adapter,

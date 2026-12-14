@@ -1,3 +1,4 @@
+import { readMobileDelivery } from "./read-delivery";
 import { existsSync } from "node:fs";
 import { logApplicationDiagnostic } from "../agents-one-logs";
 import {
@@ -185,6 +186,12 @@ export function startDesktopMobileOwner(
           ledger,
           sourceGuard,
         ),
+        async (...args) => {
+          sourceGuard();
+          const result = await readMobileDelivery(...args);
+          sourceGuard();
+          return result;
+        },
       );
       return {
         status: async () => {

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import {
   MAX_ATTACHMENTS_PER_MESSAGE,
   MAX_TEXT_BYTES,
+  MAX_PDF_BATCH_BYTES,
   type Attachment,
 } from "../../shared/attachments";
 import type { RuntimeInputArtifact } from "../../shared/agent-runtimes";
@@ -35,13 +36,26 @@ export async function prepareOneAttachments(
   let total = 0;
   let readable = 0;
   let inputBytes = 0;
+  let pdfBytes = 0;
   const warnings: Array<{ name: string; error: string }> = [];
   for (let index = 0; index < attachments.length; index++) {
     if (signal.aborted) throw new Error("Task was cancelled");
     try {
-      const prepared = prepareRuntimeInputs(profile, [attachments[index]]);
+      const isPdf =
+        attachments[index].kind === "path-ref" &&
+        /\.pdf$/i.test(attachments[index].name);
+      const prepared = prepareRuntimeInputs(
+        profile,
+        [attachments[index]],
+        undefined,
+        undefined,
+        isPdf ? MAX_PDF_BATCH_BYTES - pdfBytes : undefined,
+      );
       const file = prepared.files[0];
-      inputBytes += file.artifact.size;
+      if (isPdf) pdfBytes += file.artifact.size;
+      else inputBytes += file.artifact.size;
+      if (pdfBytes > MAX_PDF_BATCH_BYTES)
+        throw new Error("单次 PDF 总大小超过 100 MiB 限制。");
       if (inputBytes > 30 * 1024 * 1024)
         throw new Error("附件文件总大小超过 30 MiB 限制。");
       artifacts.push(file.artifact);
@@ -104,15 +118,24 @@ export async function prepareOneAttachments(
         /\.pdf$/i.test(file.artifact.name) ||
         file.artifact.mime === "application/pdf"
       ) {
-        if (file.artifact.size > 1024 * 1024)
-          throw new Error("PDF 附件超过 1 MiB 限制。");
         const result = await extractOnePdf(
           pdfWorkerPath,
           readFileSync(file.path),
           signal,
         );
         text = result.text;
-        if (!text.trim()) warning = "未提取到文字；扫描件可能需要 OCR。";
+        if (!text.trim())
+          throw new Error(
+            "PDF 未提取到可读文字，请检查扫描清晰度或 OCR 语言。",
+          );
+        warning = result.warning;
+        if (text.includes("· OCR]"))
+          warning = [
+            warning,
+            "扫描页由本地 OCR 识别，可能误识别文字、数字和表格结构；关键内容请对照原件。",
+          ]
+            .filter(Boolean)
+            .join(" ");
       } else {
         throw new Error(
           "不支持该附件格式；One 支持文本、Word、PDF、ZIP 文本清单及受模型能力限制的图片。",

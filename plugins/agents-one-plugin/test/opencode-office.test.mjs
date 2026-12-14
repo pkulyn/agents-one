@@ -2,12 +2,17 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { after } from "node:test";
 import {
   configuredModel,
-  createOpenCodeAcpAdapter,
+  createOpenCodeAcpAdapter as createAdapter,
   model,
 } from "../src/adapters/opencode-acp.mjs";
+import { trackAdapters } from "./helpers/track-adapters.mjs";
+
+const { factory: createOpenCodeAcpAdapter, disposeAll } =
+  trackAdapters(createAdapter);
+after(disposeAll);
 import { officeProgram } from "./fixtures/acp-office.mjs";
 
 function officeWorkspaceBridge() {
@@ -62,6 +67,7 @@ test("OpenCode ACP routes fs and terminal requests through Office", async () => 
   const artifacts = [];
   const events = [];
   const adapter = createOpenCodeAcpAdapter({
+    warm: false,
     executablePath: process.execPath,
     acpArgs: ["-e", officeProgram()],
     workspaceRoot: workspace,
@@ -164,6 +170,7 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line", (line)
 test("OpenCode lists selectable models from ACP config options", async () => {
   const workspace = mkdtempSync(join(tmpdir(), "opencode-models-"));
   const adapter = createOpenCodeAcpAdapter({
+    warm: false,
     executablePath: process.execPath,
     acpArgs: ["-e", modelCatalogProgram],
     workspaceRoot: workspace,
@@ -196,6 +203,7 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line", (line)
 test("OpenCode reports Go quota windows from its native usage API", async () => {
   const workspace = mkdtempSync(join(tmpdir(), "opencode-usage-"));
   const adapter = createOpenCodeAcpAdapter({
+    warm: false,
     executablePath: process.execPath,
     acpArgs: ["-e", probeProgram],
     workspaceRoot: workspace,
@@ -295,6 +303,7 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line", (line)
 test("OpenCode applies the requested model without an unsupported CLI flag", async () => {
   const workspace = mkdtempSync(join(tmpdir(), "opencode-model-run-"));
   const adapter = createOpenCodeAcpAdapter({
+    warm: false,
     executablePath: process.execPath,
     acpArgs: ["-e", modelRunProgram],
     workspaceRoot: workspace,

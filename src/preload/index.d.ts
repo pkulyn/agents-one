@@ -1039,6 +1039,9 @@ interface AgentsOneAPI {
     revision: string,
     profile?: string,
   ) => Promise<RuntimeConversation>;
+  onAgentRuntimeRunUpdated?: (
+    callback: (run: import("../shared/agent-runtimes").AgentRuntimeRun) => void,
+  ) => () => void;
   onRuntimeConversationChanged: (
     callback: (
       change: import("../shared/runtime-conversations").RuntimeConversationChange,

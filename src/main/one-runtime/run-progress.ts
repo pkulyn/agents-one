@@ -44,7 +44,7 @@ function compactionReason(value: unknown): string {
   }
 }
 
-/** Converts stable Pi 1.5.0 lifecycle events into concise Run timeline diagnostics. */
+/** Converts stable Pi SDK lifecycle events into concise Run timeline diagnostics. */
 export function oneSessionProgress(
   event: unknown,
   counters: OneSessionProgressCounters,

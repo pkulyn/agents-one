@@ -1,3 +1,4 @@
+import { redactSensitiveText } from "../../shared/redaction";
 import { createHash, randomUUID } from "node:crypto";
 import {
   assertMobileSchema,
@@ -106,6 +107,12 @@ export class MobileConversationController implements OwnerControlHandler {
     private readonly artifacts?: MobileArtifactRepository,
     private readonly originalRuns?: MobileRunReadRepository,
     private readonly originalControl?: OriginalMobileRunControl,
+    private readonly readDelivery?: (
+      conversationId: string,
+      messageId: string,
+      artifact: import("../../shared/agent-runtimes").AgentRuntimeArtifact,
+      signal: AbortSignal,
+    ) => Promise<{ text: string; truncated: boolean }>,
   ) {
     if (sourceGuard)
       this.sourcePublisher = new MobileSourceEventPublisher(
@@ -155,6 +162,82 @@ export class MobileConversationController implements OwnerControlHandler {
       limits: LIMITS,
       dataEpoch: this.ledger.dataEpoch,
     };
+  }
+  // Attach display metadata after indexing/pagination. A device's scopes must
+  // neither change message revisions nor become part of a frozen cursor.
+  private deliveryPage(
+    items: Json[],
+    value: SourceConversation,
+    request: OwnerControlRequest,
+  ): Json[] {
+    if (
+      request.query.deliveries !== "true" ||
+      !request.device.scopes.includes("artifact:read")
+    )
+      return items;
+    const source = new Map(
+      value.messages.map((message) => [message.id, message]),
+    );
+    const text = (input: unknown, max: number): string =>
+      typeof input === "string"
+        ? redactSensitiveText(input).trim().slice(0, max)
+        : "";
+    let remaining = 192 * 1024;
+    return items.map((item) => {
+      const message = source.get(String(item.id));
+      if (
+        !message?.deliveryArtifacts ||
+        !message.runId ||
+        message.runId !== item.runId ||
+        message.content !== item.content ||
+        item.kind !== "assistant"
+      )
+        return item;
+      const files = message.deliveryArtifacts
+        .filter(
+          (file) =>
+            (file.kind === "file" || file.kind === "final") &&
+            file.id &&
+            !file.unavailableReason &&
+            Number.isSafeInteger(file.size) &&
+            file.size! >= 0 &&
+            /^[a-f0-9]{64}$/i.test(file.sha256 ?? ""),
+        )
+        .slice(0, 100);
+      const deliveries = files
+        .filter(
+          (file) =>
+            file.sourcePath ||
+            file.relativePath ||
+            file.sourceMachine ||
+            !files.some(
+              (other) =>
+                other.sourcePath &&
+                other.label === file.label &&
+                other.size === file.size &&
+                other.sha256 === file.sha256,
+            ),
+        )
+        .slice(0, 20)
+        .map((file) => {
+          const path = text(file.sourcePath || file.relativePath, 2048),
+            source = text(file.sourceMachine, 160),
+            summary = text(file.changeSummary, 512);
+          return {
+            name: text(file.label, 256),
+            size: file.size,
+            sha256: file.sha256!.toLowerCase(),
+            ...(path && { path }),
+            ...(source && { source }),
+            ...(summary && { summary }),
+          };
+        })
+        .filter((file) => file.name);
+      const bytes = Buffer.byteLength(JSON.stringify(deliveries));
+      if (!deliveries.length || bytes > remaining) return item;
+      remaining -= bytes;
+      return { ...item, deliveries };
+    });
   }
   private messages(value: SourceConversation): Promise<Json[]> {
     return Promise.resolve(
@@ -278,10 +361,14 @@ export class MobileConversationController implements OwnerControlHandler {
       ],
     };
   }
-  private async run(row: Json, request: OwnerControlRequest): Promise<Json> {
+  private async run(
+    row: Json,
+    request: OwnerControlRequest,
+    verifiedActive = false,
+  ): Promise<Json> {
     const scope = (await this.ledger.execution(String(row.runId)))
       ? "conversation:advance"
-      : this.originalControl?.scope(String(row.runId));
+      : this.originalControl?.scope(String(row.runId), verifiedActive);
     return {
       ...row,
       allowedActions: (row.allowedActions as string[]).filter(
@@ -802,8 +889,76 @@ export class MobileConversationController implements OwnerControlHandler {
             ? await this.messages(value)
             : undefined;
         body = await this.conversation(value, request, indexed);
+        if (request.query.live === "true" && value.activeRunIds.length === 1) {
+          const live = await this.originalRuns?.live?.(value);
+          if (
+            live &&
+            live.conversationId === value.id &&
+            live.runtimeId === value.runtimeId &&
+            live.runId === value.activeRunIds[0]
+          )
+            body = {
+              ...data(body),
+              liveRun: await this.run(live, request, true),
+            };
+        }
+        const { previewMessage, previewHash } = request.query;
+        if (previewMessage !== undefined || previewHash !== undefined) {
+          if (!request.device.scopes.includes("artifact:read"))
+            fail("scope_denied", 403);
+          if (
+            !previewMessage ||
+            !previewHash ||
+            value.sourceKind !== "runtime_conversation" ||
+            !this.readDelivery
+          )
+            fail("resource_not_found", 404);
+          const find = (
+            row: SourceConversation,
+          ): {
+            file?: import("../../shared/agent-runtimes").AgentRuntimeArtifact;
+            run?: string;
+          } => {
+            const m = row.messages.find(
+              (m) =>
+                m.id === previewMessage && m.kind === "assistant" && m.runId,
+            );
+            const file = m?.deliveryArtifacts?.find(
+              (f) =>
+                (f.kind === "file" || f.kind === "final") &&
+                f.id &&
+                !f.unavailableReason &&
+                f.sha256?.toLowerCase() === previewHash,
+            );
+            return { file, run: m?.runId };
+          };
+          const { file, run } = find(value);
+          if (!file) fail("resource_not_found", 404);
+          const preview = await this.readDelivery(
+            value.id,
+            previewMessage,
+            file,
+            request.signal,
+          ).catch(() => fail("resource_not_found", 404));
+          const current = find(this.source(value.id));
+          if (
+            request.signal.aborted ||
+            current.run !== run ||
+            current.file?.id !== file.id ||
+            request.device.revoked
+          )
+            fail("resource_not_found", 404);
+          body = {
+            ...data(body),
+            documentPreview: {
+              messageId: previewMessage,
+              sha256: previewHash,
+              ...preview,
+            },
+          };
+        }
         if (indexed && !request.signal.aborted) {
-          const items = indexed.slice(-30);
+          const items = this.deliveryPage(indexed.slice(-30), value, request);
           const recent = {
             items,
             hasMoreBefore: indexed.length > items.length,
@@ -901,7 +1056,11 @@ export class MobileConversationController implements OwnerControlHandler {
           position = boundary;
         }
         const start = Math.max(0, position - Number(request.query.limit ?? 50));
-        const items = snapshot.items.slice(start, position);
+        const items = this.deliveryPage(
+          snapshot.items.slice(start, position),
+          value,
+          request,
+        );
         for (const item of items) assertMobileSchema("Message", item);
         await this.ledger.delivered(
           request.device.deviceId,

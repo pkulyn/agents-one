@@ -21,6 +21,59 @@ export function createWorkspaceBridge({
   onChange,
 } = {}) {
   const grants = new Map();
+  // Waiters let a long poll return as soon as work arrives instead of
+  // sleeping a fixed interval, and let a caller await one result directly.
+  const pullWaiters = new Map();
+  const resultWaiters = new Map();
+
+  function wakePullWaiters(grantId, error) {
+    const waiters = pullWaiters.get(grantId);
+    if (!waiters) return;
+    pullWaiters.delete(grantId);
+    for (const waiter of waiters) waiter(error);
+  }
+
+  function wakeResultWaiters(grantId, requestId) {
+    const waiters = resultWaiters.get(grantId);
+    if (!waiters) return;
+    const pending = waiters.get(requestId);
+    if (!pending) return;
+    waiters.delete(requestId);
+    if (!waiters.size) resultWaiters.delete(grantId);
+    for (const waiter of pending) waiter();
+  }
+
+  function invalidateWaiters(grantId, error) {
+    wakePullWaiters(grantId, error);
+    const byRequest = resultWaiters.get(grantId);
+    resultWaiters.delete(grantId);
+    for (const pending of byRequest?.values() || []) {
+      for (const waiter of pending) waiter(error);
+    }
+  }
+
+  function waitForChange(grant, waiters, cleanup, timeoutMs, signal) {
+    return new Promise((resolve, reject) => {
+      const finish = (error) => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", abort);
+        waiters.delete(finish);
+        cleanup();
+        if (error) reject(error);
+        else resolve();
+      };
+      const abort = () => finish(new Error("Workspace operation aborted."));
+      const duration =
+        grant.expiresAt === null
+          ? timeoutMs
+          : Math.min(timeoutMs, Math.max(0, grant.expiresAt - now()));
+      const timer = setTimeout(finish, duration);
+      timer.unref?.();
+      waiters.add(finish);
+      signal?.addEventListener("abort", abort, { once: true });
+      if (signal?.aborted) abort();
+    });
+  }
 
   function changed() {
     try {
@@ -72,7 +125,9 @@ export function createWorkspaceBridge({
       throw new Error("Workspace Grant was not found or was revoked.");
     if (grant.expiresAt !== null && grant.expiresAt <= now()) {
       grants.delete(grantId);
-      throw new Error("Workspace Grant expired.");
+      const error = new Error("Workspace Grant expired.");
+      invalidateWaiters(grantId, error);
+      throw error;
     }
     return grant;
   }
@@ -112,7 +167,10 @@ export function createWorkspaceBridge({
 
   function revokeGrant(grantId) {
     const revoked = grants.delete(grantId);
-    if (revoked) changed();
+    if (revoked) {
+      invalidateWaiters(grantId, new Error("Workspace Grant was revoked."));
+      changed();
+    }
     return { revoked };
   }
 
@@ -143,6 +201,7 @@ export function createWorkspaceBridge({
     grant.pending.push(entry);
     grant.idempotency.set(idempotencyKey, entry);
     changed();
+    wakePullWaiters(grantId);
     return { requestId, operation: entry.operation, duplicate: false };
   }
 
@@ -189,6 +248,7 @@ export function createWorkspaceBridge({
     grant.results.set(requestId, entry);
     grant.inFlight = null;
     changed();
+    wakeResultWaiters(grantId, requestId);
     return entry;
   }
 
@@ -302,12 +362,68 @@ export function createWorkspaceBridge({
         /* a corrupt Grant must not poison the others */
       }
     }
+    for (const id of grants.keys()) {
+      invalidateWaiters(id, new Error("Workspace Grant state was replaced."));
+    }
     grants.clear();
     for (const [id, grant] of restored) grants.set(id, grant);
     return { restored: restored.size };
   }
 
   return {
+    /**
+     * Long-poll variant of pull: return as soon as a request is queued, or
+     * after timeoutMs with the ordinary empty response.
+     */
+    async pullLong(grantId, timeoutMs = 15_000, signal) {
+      if (signal?.aborted) throw new Error("Workspace operation aborted.");
+      const grant = grantOrThrow(grantId);
+      const immediate = pull(grantId);
+      if (immediate.request || timeoutMs <= 0) return immediate;
+      const waiters = pullWaiters.get(grantId) || new Set();
+      pullWaiters.set(grantId, waiters);
+      await waitForChange(
+        grant,
+        waiters,
+        () => {
+          if (!waiters.size && pullWaiters.get(grantId) === waiters)
+            pullWaiters.delete(grantId);
+        },
+        timeoutMs,
+        signal,
+      );
+      if (signal?.aborted) throw new Error("Workspace operation aborted.");
+      if (grantOrThrow(grantId) !== grant)
+        throw new Error("Workspace Grant state was replaced.");
+      return pull(grantId);
+    },
+    /** Resolve one result as soon as the Office side submits it. */
+    async waitForResult(grantId, requestId, timeoutMs = 15 * 60_000, signal) {
+      if (signal?.aborted) throw new Error("Workspace operation aborted.");
+      const grant = grantOrThrow(grantId);
+      const existing = getResult(grantId, requestId);
+      if (existing) return existing;
+      const byRequest = resultWaiters.get(grantId) || new Map();
+      resultWaiters.set(grantId, byRequest);
+      const waiters = byRequest.get(requestId) || new Set();
+      byRequest.set(requestId, waiters);
+      await waitForChange(
+        grant,
+        waiters,
+        () => {
+          if (!waiters.size && byRequest.get(requestId) === waiters)
+            byRequest.delete(requestId);
+          if (!byRequest.size && resultWaiters.get(grantId) === byRequest)
+            resultWaiters.delete(grantId);
+        },
+        timeoutMs,
+        signal,
+      );
+      if (signal?.aborted) throw new Error("Workspace operation aborted.");
+      if (grantOrThrow(grantId) !== grant)
+        throw new Error("Workspace Grant state was replaced.");
+      return getResult(grantId, requestId);
+    },
     registerGrant,
     revokeGrant,
     enqueue,

@@ -2,6 +2,7 @@ import {
   normalizeEffectiveThinkingLevel,
   type AgentEventStreamModel,
 } from "../shared/agent-event-stream";
+import { PiWrites } from "./pi-delivery";
 import { createPiLiveInput } from "./pi-live-input";
 import { collaborationWorkingDirectory } from "./collaboration-working-directory";
 import type { RuntimePermissionBridge } from "./runtime-tool-permissions";
@@ -1242,6 +1243,7 @@ export async function startPiProcess(
   input: AgentRuntimeTaskInput,
   onOutput: (chunk: string) => void,
   canStart: () => boolean = () => true,
+  onRpcReady?: () => void,
 ): Promise<StartedPiProcess> {
   const assertCanStart = (): void => {
     if (!canStart()) throw Error("Pi task was cancelled before execution.");
@@ -1264,7 +1266,7 @@ export async function startPiProcess(
   let nativeMetadata: Awaited<ReturnType<typeof inspectPiVersion>> | undefined;
   if (mode === "full_access" || bridgedAuto) {
     try {
-      nativeMetadata = await inspectPiVersion(invocation);
+      nativeMetadata = await inspectPiVersion(invocation, true);
     } catch {
       /* Unreviewed full-native executors retain their existing startup behavior. */
     }
@@ -1404,21 +1406,19 @@ export async function startPiProcess(
     },
   );
   const nativeVersion = strict?.version ?? nativeMetadata?.version;
-  // Pi 1.7 acknowledges after prompt preflight. Loading native resources
+  // Pi 1.7 and 1.10 acknowledge after prompt preflight. Loading native resources
   // for bridged automatic or full access can outlast the normal 10s budget.
+  const needsRpcDrain = nativeVersion === "1.7.0" || nativeVersion === "1.10.0";
   const liveInput = liveRpc
-    ? createPiLiveInput(
-        child,
-        nativeVersion === "1.7.0" && !strict ? 30_000 : undefined,
-      )
+    ? createPiLiveInput(child, needsRpcDrain && !strict ? 30_000 : undefined)
     : undefined;
   let settleDrain: NodeJS.Timeout | undefined;
   let rpcInputSettled = false;
   const finishRpcInput = (): void => {
     if (rpcInputSettled) return;
     rpcInputSettled = true;
-    if (process.platform === "win32" && nativeVersion === "1.7.0") {
-      // Pi 1.7 with Node 25 on Windows can abort in libuv on immediate EOF
+    if (process.platform === "win32" && needsRpcDrain) {
+      // Pi 1.7/1.10 with Node 25 on Windows can abort in libuv on immediate EOF
       // after agent_settled. Let native settlement drain before closing stdin.
       settleDrain = setTimeout(() => child.stdin?.end(), 200);
       return;
@@ -1428,6 +1428,13 @@ export async function startPiProcess(
   child.once("close", () => clearTimeout(settleDrain));
   let nativeInputError: string | undefined;
   let observedModel: AgentEventStreamModel | undefined;
+  const writes =
+    liveRpc &&
+    !worktreePath &&
+    !collaborationWorkingDirectory(input) &&
+    (mode === "safe_write" || mode === "full_access")
+      ? new PiWrites()
+      : undefined;
   const stateRequestId = liveInput ? randomUUID() : undefined;
   let output = "";
   const recordOutput = (chunk: string): void => {
@@ -1469,11 +1476,13 @@ export async function startPiProcess(
                 };
               }
             }
+            if (frame.success === true) onRpcReady?.();
             // Do not forward or persist the rest of Pi's state payload.
             pending = pending.slice(newline + 1);
             newline = pending.indexOf(String.fromCharCode(10));
             continue;
           }
+          writes?.observe(frame);
           liveInput.accept(frame);
           if (frame.type === "agent_settled") finishRpcInput();
         } catch {
@@ -1550,6 +1559,14 @@ export async function startPiProcess(
         });
       const structuredError =
         nativeInputError || (code === 0 ? piOutputError(output) : undefined);
+      if (
+        writes &&
+        code === 0 &&
+        !structuredError &&
+        !restoredFiles.length &&
+        !workspaceProtection?.recoveryError
+      )
+        artifacts.push(...writes.artifacts(cwd));
       resolveResult({
         ...(observedModel ? { observedModel } : {}),
         output: restoredFiles.length

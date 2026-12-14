@@ -100,3 +100,20 @@ it("retains accepted corrections and native commentary ahead of output fragments
     ),
   ).toEqual([correction, commentary]);
 });
+
+it("retains tool pairs before legacy progress fragments", () => {
+  const events: AgentRuntimeEvent[] = [
+    { id: "start", type: "tool_call", summary: "search", createdAt: 0 },
+    { id: "end", type: "tool_result", summary: "done", createdAt: 1 },
+  ];
+  for (let i = 0; i < 1100; i++)
+    events.push({
+      id: String(i),
+      type: "progress",
+      summary: "part",
+      createdAt: i + 2,
+    });
+  expect(retainRuntimeEvents(events, 200).slice(0, 2)).toEqual(
+    events.slice(0, 2),
+  );
+});

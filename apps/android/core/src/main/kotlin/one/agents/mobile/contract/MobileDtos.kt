@@ -146,8 +146,20 @@ data class Conversation(
     val accessMode: String? = null,
     val accessModePolicyIds: List<String>? = null,
     val canChooseModel: Boolean? = null,
+    val liveRun: Run? = null,
+    val documentPreview: JsonObject? = null,
     val recentMessages: JsonObject? = null,
     val contextUsage: JsonObject? = null
+)
+
+@Serializable
+data class DeliveryCard(
+    val name: String,
+    val size: Long,
+    val sha256: String,
+    val source: String? = null,
+    val path: String? = null,
+    val summary: String? = null
 )
 
 @Serializable
@@ -160,6 +172,7 @@ data class Message(
     val turnId: String? = null,
     val runId: String? = null,
     val kind: String,
+    val deliveries: List<DeliveryCard>? = null,
     val content: String,
     val runtimeId: String? = null,
     val visibleToUser: Boolean,
@@ -406,6 +419,7 @@ data class MessageUpsert(
     val turnId: String? = null,
     val runId: String? = null,
     val kind: String,
+    val deliveries: List<DeliveryCard>? = null,
     val content: String,
     val runtimeId: String? = null,
     val visibleToUser: Boolean,

@@ -1,7 +1,7 @@
 import { execFile } from "child_process";
 import { mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, isAbsolute, join, resolve } from "node:path";
+import { dirname, delimiter, isAbsolute, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { isReviewedPiVersion } from "./pi-supported-versions";
 
@@ -20,7 +20,7 @@ const inspectionUnavailable =
   "Pi 版本探测失败，无法安全确认版本元数据；请检查执行器安装。 / Pi version metadata could not be safely verified; check the CLI installation.";
 const exec = promisify(execFile);
 const unavailable =
-  "[Agents One 权限不足] 无法确认 Pi 执行器的严格权限能力，本轮任务未发送。只读和自动模式目前支持已验证的 Pi 1.4.0、1.5.0 和 1.7.0；请检查执行器安装，或明确选择完全访问。 / Pi strict capabilities could not be verified; the task was not sent. Read-only and automatic modes currently require verified Pi 1.4.0, 1.5.0 or 1.7.0. Check the CLI installation or explicitly choose full access.";
+  "[Agents One 权限不足] 无法确认 Pi 执行器的严格权限能力，本轮任务未发送。只读模式和自主模式目前支持已验证的 Pi 1.4.0、1.5.0、1.7.0 和 1.10.0；请检查执行器安装，或明确选择完全访问。 / Pi strict capabilities could not be verified; the task was not sent. Read-only and automatic modes currently require verified Pi 1.4.0, 1.5.0, 1.7.0 or 1.10.0. Check the CLI installation or explicitly choose full access.";
 
 function executableFile(command: string): string {
   if (isAbsolute(command) || command.includes("/") || command.includes("\\"))
@@ -85,9 +85,13 @@ function probeEnvironment(directory: string): NodeJS.ProcessEnv {
   };
 }
 
+// Only a transport hint for full-native CLI startup. Restricted execution
+// always performs its own fresh capability check. Do not cache errors.
+let recent: { key: string; expires: number; version: string } | undefined;
 // @lat: [[runtime-chat#Pi isolated health metadata]]
 export async function inspectPiVersion(
   requested: PiCapabilityInvocation,
+  reuseTransportHint = false,
 ): Promise<InspectedPiInvocation> {
   let directory: string | undefined;
   try {
@@ -96,7 +100,21 @@ export async function inspectPiVersion(
       prefix: requested.prefix.map((file) => realpathSync(resolve(file))),
     };
     const files = [invocation.command, ...invocation.prefix];
+    // npm entry points may remain byte-identical when only their package changes.
+    if (
+      invocation.prefix.length === 1 &&
+      /[/\\]dist[/\\]cli\.js$/i.test(invocation.prefix[0])
+    ) {
+      const manifest = join(
+        dirname(invocation.prefix[0]),
+        "..",
+        "package.json",
+      );
+      if (statSync(manifest, { throwIfNoEntry: false })?.isFile())
+        files.push(manifest);
+    }
     const before = files.map(identity);
+    const key = JSON.stringify(before);
     const assertUnchanged = (): void => {
       try {
         if (files.some((file, index) => identity(file) !== before[index]))
@@ -105,6 +123,14 @@ export async function inspectPiVersion(
         throw Error(inspectionUnavailable);
       }
     };
+    if (
+      files.length === 3 &&
+      isReviewedPiVersion(recent?.version) &&
+      reuseTransportHint &&
+      recent?.key === key &&
+      recent.expires > Date.now()
+    )
+      return { invocation, assertUnchanged, version: recent.version };
     directory = mkdtempSync(join(tmpdir(), "agents-one-pi-capability-"));
     const result = await exec(
       invocation.command,
@@ -140,6 +166,7 @@ export async function inspectPiVersion(
     )
       throw Error(inspectionUnavailable);
     assertUnchanged();
+    recent = { key, expires: Date.now() + 60_000, version };
     return { invocation, assertUnchanged, version };
   } catch {
     throw Error(inspectionUnavailable);

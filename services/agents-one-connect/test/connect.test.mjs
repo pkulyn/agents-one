@@ -258,6 +258,12 @@ test("pairs a device, routes Gateway v1 frames, and revokes the device", async (
   for (const [index, path] of [
     "/artifacts/runtime:..%2Fsecret.txt",
     "/artifacts/runtime%3Aoutput%2",
+    "/runs/run_1?afterSequence=1&extra=2",
+    "/runs/run_1/cancel?afterSequence=1",
+    "/runs/run_1?afterSequence=9007199254740992",
+    "/runs/run_1?afterSequence=1#fragment",
+    "/runs/..?afterSequence=1",
+    "/runs/run_1?afterSequence=1", // POST must never be normalized
   ].entries()) {
     const invalidDesktop = new WebSocket(
       `ws://127.0.0.1:${address.port}/connect/v1/tunnel`,
@@ -284,15 +290,15 @@ test("pairs a device, routes Gateway v1 frames, and revokes the device", async (
     invalidDesktop.send(
       JSON.stringify({
         type: "request",
-        requestId: `invalid-artifact-path-${index}`,
-        method: "GET",
+        requestId: `invalid-gateway-path-${index}`,
+        method: path === "/runs/run_1?afterSequence=1" ? "POST" : "GET",
         path,
       }),
     );
-    assert.deepEqual(
-      await withTimeout(closed, "Invalid Gateway artifact path"),
-      { code: 4000, reason: "invalid tunnel frame" },
-    );
+    assert.deepEqual(await withTimeout(closed, "Invalid Gateway path"), {
+      code: 4000,
+      reason: "invalid tunnel frame",
+    });
   }
 
   const revokeResponse = await fetch(
@@ -480,17 +486,14 @@ test("runs OpenCode and a Hers Gateway fixture through one Connector", async (t)
     "else if(m.method==='session/new')send({id:m.id,result:{sessionId:'e2e-session'}});",
     "else if(m.method==='session/prompt'){send({method:'session/update',params:{sessionId:'e2e-session',update:{sessionUpdate:'agent_message_chunk',model:'openai/gpt-e2e',content:{type:'text',text:'OpenCode over Connect'}}}});send({id:m.id,result:{stopReason:'end_turn',model:'openai/gpt-e2e'}});}});",
   ].join("");
+  const adapter = createOpenCodeAcpAdapter({
+    executablePath: process.execPath,
+    acpArgs: ["-e", acpScript],
+  });
+  t.after(() => adapter.dispose());
   const host = createRemoteCliHost({
     token: "host-e2e-token",
-    runtimes: [
-      {
-        ...runtime,
-        adapter: createOpenCodeAcpAdapter({
-          executablePath: process.execPath,
-          acpArgs: ["-e", acpScript],
-        }),
-      },
-    ],
+    runtimes: [{ ...runtime, adapter }],
   });
   await host.listen(0);
   const hostAddress = host.server.address();
@@ -645,6 +648,29 @@ test("runs OpenCode and a Hers Gateway fixture through one Connector", async (t)
       completed.events.some((event) => event.type === "assistant.completed"),
     );
 
+    // @lat: [[plugin-sdk#Plugin SDK#Connect tunnel request ownership#Run status cursor compatibility]]
+    // An already-installed Desktop sends this URL once it observes a durable
+    // event. It must get a snapshot through an unchanged loopback Connector.
+    const snapshotResponse = onceMessage(desktop);
+    desktop.send(
+      JSON.stringify({
+        type: "request",
+        requestId: "cursor-snapshot-e2e",
+        method: "GET",
+        path: `/runs/${started.body.id}?afterSequence=1`,
+        runtimeId: runtime.runtimeId,
+      }),
+    );
+    const snapshot = await withTimeout(
+      snapshotResponse,
+      "Gateway cursor snapshot",
+    );
+    assert.equal(snapshot.status, 200);
+    assert.equal(snapshot.body.status, "succeeded");
+    assert.equal(snapshot.body.output, completed.output);
+    assert.deepEqual(snapshot.body.events, completed.events);
+
+    // Keep using the same authenticated socket after the cursor request.
     desktop.send(
       JSON.stringify({
         type: "request",

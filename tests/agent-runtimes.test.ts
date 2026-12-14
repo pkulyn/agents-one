@@ -2245,6 +2245,14 @@ describe("agent runtime registry", () => {
               },
             });
             const sessionFile = fakeOneSession(options, sessionId);
+            for (const thought of ["Check", "Check sources"])
+              options.onEvent?.({
+                type: "message_update",
+                message: {
+                  role: "assistant",
+                  content: [{ type: "thinking", thinking: thought }],
+                },
+              });
             options.onEvent?.({
               type: "message_end",
               message: {
@@ -2267,6 +2275,41 @@ describe("agent runtime registry", () => {
                 role: "assistant",
                 content: [],
                 usage: { input: 0, output: 0, totalTokens: 0 },
+              },
+            });
+            options.onEvent?.({
+              type: "tool_execution_start",
+              toolCallId: "native-call",
+              toolName: "workspace_write",
+              args: { path: "result.txt" },
+            });
+            options.onEvent?.({
+              type: "tool_execution_end",
+              toolCallId: "native-call",
+              toolName: "workspace_write",
+              result: { content: [{ type: "text", text: "written" }] },
+            });
+            options.onEvent?.({
+              type: "message_end",
+              message: {
+                role: "toolResult",
+                toolCallId: "native-call",
+                toolName: "workspace_write",
+                content: [{ type: "text", text: "written" }],
+              },
+            });
+            options.onEvent?.({
+              type: "message_end",
+              message: {
+                role: "assistant",
+                content: [{ type: "thinking", thinking: "Check sources" }],
+              },
+            });
+            options.onEvent?.({
+              type: "turn_end",
+              message: {
+                role: "assistant",
+                content: [{ type: "thinking", thinking: "Check sources" }],
               },
             });
             await options.executeTool(
@@ -2308,6 +2351,14 @@ describe("agent runtime registry", () => {
         expect.objectContaining({ kind: "file", label: "result.txt" }),
       ],
     });
+    expect(
+      result.events?.filter((e) => e.detail === "Check sources"),
+    ).toHaveLength(2);
+    expect(
+      result.events
+        ?.filter((e) => e.tool?.callId === "native-call")
+        .map((e) => e.type),
+    ).toEqual(["tool_call", "tool_result"]);
     expect(startOneWorkerMock).toHaveBeenCalledWith(
       expect.objectContaining({
         modelId: "model-test",
@@ -6770,6 +6821,22 @@ describe("agent runtime registry", () => {
           content: [{ type: "thinking", thinking }],
         },
       }) + "\n";
+    for (const delta of ["先", "核"])
+      emit(
+        JSON.stringify({
+          type: "message_update",
+          assistantMessageEvent: {
+            type: "thinking_delta",
+            contentIndex: 0,
+            delta,
+          },
+        }) + "\n",
+      );
+    expect(
+      (await runtimes.getAgentRuntimeRun(run.id))?.events?.find(
+        (e) => e.type === "progress",
+      )?.detail,
+    ).toBe("先核");
     for (const length of [2, 519, 620, 1000, thought.length])
       emit(frame(thought.slice(0, length)));
     emit(frame(thought.slice(0, 620))); // Older snapshots cannot shorten the completed detail.
@@ -6806,6 +6873,25 @@ describe("agent runtime registry", () => {
         (message) => message.kind === "reasoning" && message.text === thought,
       ),
     ).toBe(true);
+    for (const type of ["tool_execution_start", "tool_execution_end"])
+      emit(
+        JSON.stringify({
+          type,
+          toolCallId: "real-call",
+          toolName: "read",
+          args: { path: "fixture.md" },
+        }) + "\n",
+      );
+    emit(frame(thought));
+    const afterTool = await runtimes.getAgentRuntimeRun(run.id);
+    expect(afterTool?.events?.filter((e) => e.detail === thought)).toHaveLength(
+      2,
+    );
+    expect(
+      afterTool?.events
+        ?.filter((e) => e.tool?.callId === "real-call")
+        .map((e) => e.type),
+    ).toEqual(["tool_call", "tool_result"]);
     finish({
       output: "分析完成",
       sessionId: "pi-long-session",
@@ -6961,6 +7047,7 @@ describe("agent runtime registry", () => {
               "process.execute",
             ]),
             virtualCwd: "/office-workspace",
+            rootPath: expect.any(String),
           },
         },
       });

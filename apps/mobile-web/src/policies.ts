@@ -2,7 +2,7 @@ import type { Policy, Project, Runtime } from "./mobile-api";
 
 export const policyLabels: Record<Policy["mode"], string> = {
   desktop_analysis: "Read-only",
-  desktop_auto: "Automatic",
+  desktop_auto: "Autonomous",
   desktop_execute: "Desktop execution",
   desktop_full_access: "Full access",
   inspect: "Inspect",

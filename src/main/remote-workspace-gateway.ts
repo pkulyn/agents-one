@@ -459,7 +459,26 @@ export function resolveRemoteWorkspacePath(
   inputPath: unknown,
   label: string,
 ): { relativePath: string; absolutePath: string } {
-  const relativePath = validateRelativePath(inputPath, label);
+  const input = assertText(inputPath, label, 4096);
+  const slashPath = input.replace(/\\/g, "/");
+  let candidate = input;
+  // The user's own devices may quote the real Office project path. Accept it
+  // only when it resolves inside this Grant's root; the relative path stays
+  // the execution contract.
+  if (!/^\/+\.?\/?$/.test(slashPath) && isAbsolute(input)) {
+    const root = resolve(rootPath);
+    const target = resolve(input);
+    const relation = relative(root, target);
+    if (
+      relation === ".." ||
+      relation.startsWith(`..${sep}`) ||
+      isAbsolute(relation)
+    ) {
+      throw new Error(`${label} is outside the approved project root.`);
+    }
+    candidate = relation.replace(/\\/g, "/") || ".";
+  }
+  const relativePath = validateRelativePath(candidate, label);
   const absolutePath = pathInsideRoot(rootPath, relativePath);
   assertNoSymlink(rootPath, absolutePath);
   return { relativePath, absolutePath };

@@ -216,10 +216,12 @@ import { OfficeWorkspaceExecutor } from "./office-workspace/executor";
 import { OfficeWorkspaceFileService } from "./office-workspace/file-service";
 import {
   matchOfficeDelivery,
+  reverifyOfficeDeliveries,
   verifiedOfficeDeliveries,
   type OfficeDeliveryEvidence,
 } from "./office-workspace/delivery-evidence";
 import { officeWorkspaceSnapshots } from "./office-workspace/snapshot-service";
+import { subscribeConnectTunnelEvents } from "./connect-tunnel-client";
 import { OfficeWorkspaceGrantService } from "./office-workspace/grant-service";
 import { OfficeWorkspaceProcessService } from "./office-workspace/process-service";
 import { OfficeWorkspacePullScheduler } from "./office-workspace/pull-scheduler";
@@ -312,6 +314,9 @@ const GATEWAY_TERMINAL_RECONCILIATION_INTERVAL_MS = 750;
 const GATEWAY_CANCEL_CONFIRMATION_INTERVAL_MS = 1_000;
 const GATEWAY_CANCEL_CONFIRMATION_TIMEOUT_MS = 60_000;
 const MAX_GATEWAY_ARTIFACT_RETRY_ATTEMPTS = 3;
+/** Explicit Office deliveries stay on the desktop; this bounds hashing only. */
+const OFFICE_DELIVERY_MAX_BYTES = 64 * 1024 * 1024;
+const MAX_OFFICE_DELIVERIES_PER_RUN = 32;
 const MAX_RETAINED_RUNS = 100;
 const MAX_RUNTIME_EVENTS = MAX_RUNTIME_TRACE_EVENTS;
 const MAX_RUNTIME_EVENT_SUMMARY_LENGTH = 1_000;
@@ -342,6 +347,7 @@ interface RuntimeRunRecord {
     profile?: string;
   };
   pendingEventOutput?: string;
+  piMessageTraceId?: string;
   originalWordInputs?: RuntimeInputArtifact[];
   providerFailure?: string;
   finishing?: boolean;
@@ -352,6 +358,7 @@ interface RuntimeRunRecord {
   inactivityTimeout?: NodeJS.Timeout;
   abortHandle?: () => void;
   cancelRequested: boolean;
+  inputAbort?: AbortController;
   /** Only this executor defers cancellation during Native preparation until cleanup is verified. */
   controlledProjectWrite?: true;
   taskTimeoutMs: number;
@@ -389,6 +396,18 @@ interface RuntimeRunRecord {
     terminalReconciliationAttempts: number;
     cancelRequestedAt?: number;
     artifactRetryAttempts: Map<string, number>;
+    /** Highest durable event sequence already merged into this record. */
+    eventCursor?: number;
+    /** Durable events merged so far; incremental polls only add to it. */
+    eventBuffer?: Map<string, AgentEventStreamEvent>;
+    /** One in-flight Gateway query, shared by desktop and phone pollers. */
+    inFlight?: Promise<AgentRuntimeRun | null>;
+    /** Live event stream opened over the Connect tunnel, when supported. */
+    subscription?: { unsubscribe: () => void };
+    /** Set when this Connect/Connector pair cannot stream; polling only. */
+    subscriptionDisabled?: boolean;
+    /** Clears the no-event watchdog for the current subscription. */
+    subscriptionWatchdog?: NodeJS.Timeout;
     hasRecoveryReceipt?: boolean;
     restoredProfile?: string;
     restoredSnapshotObserved?: boolean;
@@ -414,6 +433,9 @@ interface RuntimeRunRecord {
     scheduler: OfficeWorkspacePullScheduler;
     transport: ConnectOfficeWorkspacePullTransport;
     processes: OfficeWorkspaceProcessService;
+    /** Files the Runtime explicitly asked the desktop to hand to the user. */
+    deliveries: OfficeDeliveryEvidence[];
+    stopping?: Promise<void>;
   };
 }
 
@@ -438,6 +460,7 @@ const oneCompactingSessions = new Set<string>();
 const runtimeRunFinishedListeners = new Set<
   (event: AgentRuntimeRunFinishedEvent) => void
 >();
+const runtimeRunUpdatedListeners = new Set<(run: AgentRuntimeRun) => void>();
 const runtimeCommandCatalogCache = new Map<
   string,
   { fetchedAt: number; commands: RuntimeCommandDescriptor[] }
@@ -587,6 +610,7 @@ async function terminateLocalRuntime(
 ): Promise<boolean> {
   if (record.run.status !== "running") return false;
   record.cancelRequested = true;
+  record.inputAbort?.abort();
   record.terminationStatus = status;
   const cancel =
     record.codex?.cancel ||
@@ -1814,6 +1838,45 @@ function appendOutputEvent(
 
   if (kind === "pi" || kind === "one") {
     const label = kind === "one" ? "One" : "Pi Agent";
+    // Pi and One may send both tool_execution_end and a toolResult message.
+    const appendResult = (
+      name: string,
+      id: string | undefined,
+      result: string,
+      failed: boolean,
+    ): void => {
+      const type = failed ? "error" : "tool_result";
+      const summary = result
+        ? `${label} ${name} 结果：${result}`
+        : `${label} 已收到 ${name} 结果。`;
+      const tool = toolEvidence(name, undefined, result, id);
+      const prior =
+        id &&
+        record.run.events?.find(
+          (event) =>
+            (event.type === "error" || event.type === "tool_result") &&
+            event.tool?.callId === id,
+        );
+      if (prior) {
+        if (
+          (failed && prior.type !== "error") ||
+          (prior.type === type && result.length > (prior.detail?.length ?? 0))
+        )
+          appendProviderRuntimeEvent(record, {
+            id: prior.id,
+            createdAt: prior.createdAt,
+            type,
+            summary,
+            detail: result,
+            tool,
+          });
+        return;
+      }
+      appendRuntimeEvent(record, type, summary, {
+        detail: result || undefined,
+        tool,
+      });
+    };
     for (const line of lines) {
       try {
         const frame = JSON.parse(line) as Record<string, unknown>;
@@ -1824,6 +1887,79 @@ function appendOutputEvent(
         )
           appendLocalRuntimeMetadata(record, frame);
         const message = isRecord(frame.message) ? frame.message : undefined;
+        if (kind === "pi") {
+          if (frame.type === "agent_start") record.run.startupStage = "prompt";
+          if (frame.type === "message_update")
+            record.run.startupStage = "generating";
+        }
+        // Pi RPC 1.10 strips the cumulative message from delta frames.
+        // Reuse the final snapshot's id; the end frame must not double-count it.
+        if (
+          kind === "pi" &&
+          !message &&
+          frame.type === "message_update" &&
+          isRecord(frame.assistantMessageEvent)
+        ) {
+          const delta = frame.assistantMessageEvent;
+          if (
+            delta.type === "thinking_delta" &&
+            typeof delta.delta === "string" &&
+            Number.isSafeInteger(delta.contentIndex)
+          ) {
+            const trace = (record.piMessageTraceId ??= randomUUID());
+            const id = `runtime-event-${trace}:${delta.contentIndex}`;
+            const prior = record.run.events?.find((e) => e.id === id);
+            const detail = ((prior?.detail ?? "") + delta.delta).slice(0, 4000);
+            if (detail.trim() && detail !== prior?.detail)
+              appendProviderRuntimeEvent(record, {
+                id,
+                type: "progress",
+                summary: compactText(detail),
+                detail,
+                createdAt: prior?.createdAt ?? Date.now(),
+              });
+          }
+          continue;
+        }
+        // Native turn_end repeats message_end *after* the tools have run.
+        // It is a lifecycle receipt, not the start of a new thought or call.
+        if (frame.type === "turn_end") continue;
+        // One and Pi both deliver cumulative assistant snapshots, followed
+        // by native tool lifecycle frames. Never compare a new turn to text
+        // from before a tool call, even when both thoughts start identically.
+        if (
+          frame.type === "message_start" ||
+          frame.type === "tool_execution_start"
+        )
+          record.piMessageTraceId = undefined;
+        if (
+          (frame.type === "tool_execution_start" ||
+            frame.type === "tool_execution_end") &&
+          typeof frame.toolCallId === "string" &&
+          frame.toolCallId
+        ) {
+          const name = toolName(frame.toolName);
+          const id = frame.toolCallId;
+          if (frame.type === "tool_execution_start") {
+            const target = toolTarget(name, frame.args);
+            appendRuntimeEvent(
+              record,
+              "tool_call",
+              target
+                ? `${label} 调用 ${name}：${target}`
+                : `${label} 调用 ${name}。`,
+              { tool: toolEvidence(name, frame.args, undefined, id) },
+            );
+          } else {
+            const result = compactText(
+              isRecord(frame.result)
+                ? toolResultText(frame.result)
+                : frame.result,
+            );
+            appendResult(name, id, result, frame.isError === true);
+          }
+          continue;
+        }
         const items = contentItems(message);
         if (
           kind === "one" &&
@@ -1863,7 +1999,12 @@ function appendOutputEvent(
                 detail: text,
               });
           }
-          for (const item of items) {
+          const traceId =
+            frame.type === "message"
+              ? undefined
+              : (record.piMessageTraceId ??= randomUUID());
+          if (frame.type === "message_end") record.piMessageTraceId = undefined;
+          for (const [position, item] of items.entries()) {
             if (item.type === "toolCall") {
               const name = toolName(item.name);
               const target = toolTarget(item.name, item.arguments);
@@ -1881,6 +2022,25 @@ function appendOutputEvent(
             } else if (item.type === "thinking") {
               const thought = piText(item);
               if (thought.trim()) {
+                if (traceId) {
+                  const id = `runtime-event-${traceId}:${position}`;
+                  const prior = record.run.events?.find(
+                    (event) => event.id === id,
+                  );
+                  if (
+                    !prior?.detail ||
+                    prior.detail.length < thought.trim().length
+                  ) {
+                    appendProviderRuntimeEvent(record, {
+                      id,
+                      type: "progress",
+                      summary: compactText(thought),
+                      detail: thought,
+                      createdAt: prior?.createdAt ?? Date.now(),
+                    });
+                  }
+                  continue;
+                }
                 appendRuntimeEvent(record, "progress", compactText(thought), {
                   detail: thought,
                 });
@@ -1892,17 +2052,7 @@ function appendOutputEvent(
           const name = toolName(message.toolName);
           const id = toolCallId(message);
           const isError = message.isError === true || message.is_error === true;
-          appendRuntimeEvent(
-            record,
-            isError ? "error" : "tool_result",
-            result
-              ? `${label} ${name} 结果：${result}`
-              : `${label} 已收到 ${name} 结果。`,
-            {
-              detail: result || undefined,
-              tool: toolEvidence(name, undefined, result, id),
-            },
-          );
+          appendResult(name, id, result, isError);
         } else if (frame.type === "agent_end") {
           appendRuntimeEvent(record, "message", `${label} 已生成本轮答复。`);
         }
@@ -3288,12 +3438,14 @@ export function setAgentRuntimeWorkspaceGatewayToken(
 function remoteWorkspaceInstruction(
   grantId: string,
   permission: "read" | "safe_write" | "write",
+  rootPath: string,
 ): string {
   return [
     "【受控本机工作区】本次任务已由 Agents One 授予项目范围内的受控访问；授权不会自动到期，任务结束、取消或明确撤销时失效。",
     `授权标识：desktop-gateway:${grantId}；权限：${permission === "write" ? "完全访问" : permission === "safe_write" ? "可读写，无移动、删除文件权限" : "只读"}。`,
-    `只能通过 Bridge 的 workspace-gateway 工具提交项目相对路径的 ${permission === "write" ? "list/read/write/move/delete" : permission === "safe_write" ? "list/read/write" : "list/read"} 请求；不得使用或猜测办公电脑绝对路径。`,
-    "每项文件变更完成后须在答复中说明相对路径、SHA-256 与变更摘要。",
+    `办公电脑项目真实路径：${rootPath}。工具入参可用项目相对路径或该根目录下的绝对路径，越出根目录会被拒绝。`,
+    `通过 Bridge 的 workspace-gateway 工具提交 ${permission === "write" ? "list/read/write/move/delete" : permission === "safe_write" ? "list/read/write" : "list/read"} 请求；真实路径用于对齐、核对与排查，需在答复中引用。`,
+    "每项文件变更完成后须在答复中说明路径（真实路径或相对路径）、SHA-256 与变更摘要。",
   ].join("\n");
 }
 
@@ -6043,6 +6195,21 @@ function applyAgentsOneRemoteGatewayRun(
  * a provider object into the same local path consumed by native media/artifact
  * components.
  */
+function mergeOfficeDeliveries(
+  primary: OfficeDeliveryEvidence[],
+  extra: OfficeDeliveryEvidence[],
+): OfficeDeliveryEvidence[] {
+  const seen = new Set<string>();
+  const merged: OfficeDeliveryEvidence[] = [];
+  for (const file of [...primary, ...extra]) {
+    const key = file.relativePath.replace(/\\/g, "/").toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(file);
+  }
+  return merged;
+}
+
 function officeDeliveryArtifact(
   file: OfficeDeliveryEvidence,
   remote?: AgentRuntimeArtifact,
@@ -6052,6 +6219,7 @@ function officeDeliveryArtifact(
     ...metadata,
     kind: "file",
     label: file.label,
+    ...(file.mime ? { mime: file.mime } : {}),
     path: file.absolutePath,
     relativePath: file.relativePath,
     size: file.size,
@@ -6071,12 +6239,14 @@ async function hydrateAgentsOneRemoteGatewayArtifacts(
   failures: string[];
 }> {
   const office = record?.officeWorkspace;
-  const officeFiles =
+  const officeAuthorized = Boolean(
     office &&
     record &&
     !record.cancelRequested &&
-    record.run.status === "running" &&
-    isAuthorizedWorkspaceRoot(office.rootPath)
+    isAuthorizedWorkspaceRoot(office.rootPath),
+  );
+  const observedOfficeFiles =
+    officeAuthorized && office && record && record.run.status === "running"
       ? verifiedOfficeDeliveries(
           office.rootPath,
           officeWorkspaceSnapshots().list(office.rootPath, 100),
@@ -6084,14 +6254,38 @@ async function hydrateAgentsOneRemoteGatewayArtifacts(
           office.grant.grantId,
         )
       : [];
-  if (!artifacts?.length && !officeFiles.length)
-    return { artifacts, failures: [] };
+  const officeFiles =
+    officeAuthorized && office
+      ? mergeOfficeDeliveries(office.deliveries, observedOfficeFiles)
+      : [];
+  // Explicit deliveries were verified when the Runtime asked for them. Re-read
+  // before showing a card so a file edited afterwards never carries a stale
+  // digest as if it were current evidence.
+  const reverified =
+    officeAuthorized && office && office.deliveries.length
+      ? reverifyOfficeDeliveries(office.rootPath, office.deliveries)
+      : { verified: [], changed: [] };
+  const changedDeliveries = new Set(
+    reverified.changed.map((item) => item.relativePath.toLowerCase()),
+  );
+  const verifiedOfficeFiles = officeFiles.filter(
+    (file) => !changedDeliveries.has(file.relativePath.toLowerCase()),
+  );
+  if (!artifacts?.length && !verifiedOfficeFiles.length)
+    return {
+      artifacts,
+      failures: reverified.changed.map(
+        (item) =>
+          `交付文件在回传后已变更，未作为交付物展示：${item.absolutePath}`,
+      ),
+    };
   const matched = new Set<string>();
   const hydrated: AgentRuntimeArtifact[] = [];
   const failures: string[] = [];
   for (const artifact of artifacts || []) {
-    const original = matchOfficeDelivery(officeFiles, artifact);
+    const original = matchOfficeDelivery(verifiedOfficeFiles, artifact);
     if (original) {
+      if (matched.has(original.relativePath)) continue;
       matched.add(original.relativePath);
       hydrated.push(officeDeliveryArtifact(original, artifact));
       continue;
@@ -6172,7 +6366,7 @@ async function hydrateAgentsOneRemoteGatewayArtifacts(
       failures.push(failure);
     }
   }
-  for (const file of officeFiles) {
+  for (const file of verifiedOfficeFiles) {
     if (!matched.has(file.relativePath)) {
       hydrated.push(
         officeDeliveryArtifact(file, {
@@ -6182,6 +6376,11 @@ async function hydrateAgentsOneRemoteGatewayArtifacts(
         }),
       );
     }
+  }
+  for (const item of reverified.changed) {
+    failures.push(
+      `交付文件在回传后已变更，未作为交付物展示：${item.absolutePath}`,
+    );
   }
   return { artifacts: hydrated, failures };
 }
@@ -6268,6 +6467,7 @@ function finishRuntimeRun(
 ): AgentRuntimeRun {
   if (record.run.status !== "running") return { ...record.run };
   record.finishing = true;
+  closeRemoteGatewaySubscription(record);
   if (record.providerFailure) {
     status = "failed";
     details = { ...details, error: record.providerFailure };
@@ -6288,28 +6488,10 @@ function finishRuntimeRun(
   }
   if (record.timeout) clearTimeout(record.timeout);
   if (record.inactivityTimeout) clearTimeout(record.inactivityTimeout);
+  record.inputAbort?.abort();
   record.permissionBridge?.dispose();
   record.monitorInactivity = false;
-  if (record.officeWorkspace) {
-    const office = record.officeWorkspace;
-    office.scheduler.stop(office.grant.grantId);
-    void (async () => {
-      await office.processes.dispose();
-      await officeWorkspaceGrants.revoke(
-        office.grant.grantId,
-        `Task ${status}.`,
-      );
-      await office.transport.revoke(office.grant.grantId);
-    })().catch((error) => {
-      appendRuntimeEvent(
-        record,
-        "progress",
-        `任务已结束，但办公端 Workspace Grant 撤销未确认：${redactSensitiveText(
-          error instanceof Error ? error.message : String(error),
-        )}`,
-      );
-    });
-  }
+  stopOfficeWorkspace(record, `Task ${status}.`);
   if (record.workspaceGateway) {
     const gateway = record.workspaceGateway;
     gateway.stopped = true;
@@ -6864,6 +7046,7 @@ export async function startAgentRuntimeTask(
           .join("\n\n");
   let dispatchWorkspaceRef = task.workspaceRef;
   const unifiedGatewayRuntime = isAgentsOneGatewayRuntime(runtime);
+  let gatewayDeliversFiles = false;
   if (
     task.workspace &&
     runtime.location === "remote" &&
@@ -6904,6 +7087,8 @@ export async function startAgentRuntimeTask(
           ? await probeAgentsOneRemoteGateway(gatewayConfig, auth)
           : null;
       const officeCapability = gatewayProbe?.capabilities.officeWorkspace;
+      gatewayDeliversFiles =
+        gatewayProbe?.capabilities.artifactDeliver === true;
       if (gatewayProbe?.healthy && officeCapability) {
         if (!gatewayConfig.endpoint || !auth?.bearerToken)
           throw new Error("统一 Gateway 地址或 Token 尚未配置。");
@@ -6936,10 +7121,35 @@ export async function startAgentRuntimeTask(
           ),
           approvalPolicy: task.officeCommandApproval ? "command" : "run",
         });
+        const officeRoot = task.workspace;
+        const deliveries: OfficeDeliveryEvidence[] = [];
         const files = new OfficeWorkspaceFileService({
           rootPath: task.workspace,
           maxOperationBytes,
+          maxDeliveryBytes: OFFICE_DELIVERY_MAX_BYTES,
           snapshots: officeWorkspaceSnapshots(),
+          onDeliver: (delivery) => {
+            const key = delivery.relativePath.toLowerCase();
+            if (
+              deliveries.some((item) => item.relativePath.toLowerCase() === key)
+            )
+              return;
+            if (deliveries.length >= MAX_OFFICE_DELIVERIES_PER_RUN) {
+              appendRuntimeEvent(
+                record,
+                "progress",
+                `受控工作区 deliver 已达本轮上限 ${MAX_OFFICE_DELIVERIES_PER_RUN} 个文件，忽略 ${delivery.absolutePath}。`,
+              );
+              return;
+            }
+            officeWorkspaceSnapshots().recordDelivery(officeRoot, id, delivery);
+            deliveries.push(delivery);
+            appendRuntimeEvent(
+              record,
+              "tool_result",
+              `受控工作区 deliver：${delivery.absolutePath}`,
+            );
+          },
         });
         const processes = new OfficeWorkspaceProcessService({
           rootPath: task.workspace,
@@ -6987,9 +7197,10 @@ export async function startAgentRuntimeTask(
           scheduler,
           transport,
           processes,
+          deliveries,
         };
         dispatchWorkspaceRef = `office-workspace:${grant.grantId}`;
-        dispatchPrompt = `${dispatchPrompt}\n\n[Agents One 办公工作区]\n本轮文件与终端工具通过 Workspace Bridge 在用户办公电脑的当前项目执行。Grant ${grant.grantId}。虚拟根目录 /office-workspace 就是办公项目根目录的别名，/office-workspace/name 与 name 指向同一个项目文件；写入 /office-workspace/name 落到项目根目录是正确行为。终端命令在办公电脑执行，pwd 可能显示真实的办公项目路径，这不是挂载失败。不要把 WinPC 本机文件系统或原生绝对路径当作用户项目。`;
+        dispatchPrompt = `${dispatchPrompt}\n\n[Agents One 办公工作区]\n本轮文件与终端工具通过 Workspace Bridge 在用户办公电脑的当前项目执行。Grant ${grant.grantId}。办公项目真实路径：${task.workspace}。/office-workspace 是该目录的别名，/office-workspace/name、name 与 ${task.workspace}/name 指向同一个项目文件。工具入参写真实路径或项目相对路径都可以。终端命令在办公电脑执行，pwd 显示的就是真实办公项目路径。需要把文件回传给用户时，调用工具列表里的 deliver_file（若当前 Runtime 提供），不要把整篇文档粘进回答；执行记录必须保留真实路径以便用户后续管理文档。`;
       } else {
         const config = {
           endpoint: runtime.config.endpoint || "",
@@ -7083,6 +7294,7 @@ export async function startAgentRuntimeTask(
         dispatchPrompt = `${dispatchPrompt}\n\n${remoteWorkspaceInstruction(
           grant.id,
           permission,
+          task.workspace,
         )}`;
       }
     } catch (error) {
@@ -7098,7 +7310,10 @@ export async function startAgentRuntimeTask(
       : "read";
   if (task.workspace && unifiedGatewayRuntime && !dispatchWorkspaceRef) {
     gatewayPermission = "read";
-    dispatchPrompt = `${dispatchPrompt}\n\n[Agents One 工作区状态]\n当前任务已在桌面端关联本地项目，但本轮尚未建立 Workspace Grant。本地项目路径与文件内容未发送给你。你可以继续处理普通对话；如果请求依赖本地文件，请明确说明需要用户启用受控工作区授权。`;
+    dispatchPrompt = `${dispatchPrompt}\n\n[Agents One 工作区状态]\n当前任务已在桌面端关联本地项目：${task.workspace}。本轮尚未建立 Workspace Grant，因此你暂时无法读写该目录；这个真实路径用于对齐目标和排查问题。如果请求依赖本地文件，请明确说明需要用户启用受控工作区授权。`;
+  }
+  if (gatewayDeliversFiles && runtime.location === "remote") {
+    dispatchPrompt = `${dispatchPrompt}\n\n[Agents One 文件回传]\n需要把执行设备上的文件交给用户时，调用工具列表中的 deliver_file（参数 path，可附 label/summary），不要把整篇文档粘贴进回答。工具回执会返回真实路径、字节数与 SHA-256，对话窗口会直接生成文件卡片。`;
   }
 
   if (runtime.kind === "one" && isLocalSdkTransport(runtime)) {
@@ -7792,6 +8007,46 @@ export async function startAgentRuntimeTask(
           );
       }
       let artifactIds: string[] | undefined;
+      // Office tools cannot open a Host path. Extract staged PDFs here,
+      // without searching for a same-named file in either workspace.
+      if (task.attachments?.length) {
+        const documents = task.attachments.filter(
+          (item) =>
+            (runtime.kind === "pi" && item.kind === "text-file") ||
+            (item.kind === "path-ref" &&
+              (item.mime === "application/pdf" || /\.pdf$/i.test(item.name))),
+        );
+        if (documents.length) {
+          if (documents.some((item) => item.kind === "path-ref"))
+            appendRuntimeEvent(
+              record,
+              "progress",
+              "正在办公电脑提取 PDF 文字，扫描页将尝试本地 OCR。",
+            );
+          const abort = new AbortController();
+          record.inputAbort = abort;
+          const prepared = await prepareOneAttachments(
+            task.profile,
+            documents,
+            join(__dirname, "one-pdf-worker.mjs"),
+            abort.signal,
+          );
+          record.inputAbort = undefined;
+          if (record.cancelRequested || record.run.status !== "running")
+            return { ...record.run };
+          dispatchPrompt += prepared.context;
+          record.run = {
+            ...record.run,
+            inputArtifacts: [
+              ...(record.run.inputArtifacts || []),
+              ...prepared.artifacts,
+            ],
+          };
+          task.attachments = task.attachments.filter(
+            (item) => !documents.includes(item),
+          );
+        }
+      }
       if (task.attachments?.length) {
         const probe = await probeAgentsOneRemoteGateway(config, auth);
         if (!probe.healthy || probe.capabilities.artifactUpload !== true) {
@@ -7820,7 +8075,10 @@ export async function startAgentRuntimeTask(
         }
         record.run = {
           ...record.run,
-          inputArtifacts: prepared.artifacts,
+          inputArtifacts: [
+            ...(record.run.inputArtifacts || []),
+            ...prepared.artifacts,
+          ],
         };
       }
       const remoteRun = await startAgentsOneRemoteGatewayRun(
@@ -7846,6 +8104,7 @@ export async function startAgentRuntimeTask(
                   grantId: record.officeWorkspace.grant.grantId,
                   scopes: record.officeWorkspace.grant.scopes,
                   virtualCwd: "/office-workspace",
+                  rootPath: record.officeWorkspace.rootPath,
                 },
               }
             : {}),
@@ -7873,6 +8132,7 @@ export async function startAgentRuntimeTask(
             }
           : {}),
       };
+      openRemoteGatewaySubscription(record);
       if (!input.collaborationContext) {
         try {
           record.remoteGateway.hasRecoveryReceipt = writeGatewayRunReceipt(
@@ -8236,6 +8496,7 @@ export async function startAgentRuntimeTask(
 
   if (runtime.kind === "pi") {
     try {
+      let lastPiPush = 0;
       const pi = await startPiProcess(
         {
           executablePath: runtime.config.executablePath,
@@ -8248,14 +8509,34 @@ export async function startAgentRuntimeTask(
         { ...task, prompt: dispatchPrompt },
         (chunk) => {
           if (record.run.status !== "running") return;
+          const previousStage = record.run.startupStage;
+          const previousEvents = record.run.events;
           appendOutputEvent(record, "pi", chunk);
+          if (
+            (previousStage !== record.run.startupStage ||
+              previousEvents !== record.run.events) &&
+            Date.now() - lastPiPush >= 250
+          ) {
+            lastPiPush = Date.now();
+            notifyRuntimeRunUpdated(record);
+          }
           record.run = {
             ...record.run,
             output: `${record.run.output ?? ""}${chunk}`.slice(-512 * 1024),
           };
         },
         () => record.run.status === "running" && !record.cancelRequested,
+        () => {
+          if (
+            record.run.status === "running" &&
+            (!record.run.startupStage || record.run.startupStage === "process")
+          ) {
+            record.run.startupStage = "rpcReady";
+            notifyRuntimeRunUpdated(record);
+          }
+        },
       );
+      record.run.startupStage ??= "process";
       record.pi = { cancel: pi.cancel, steer: pi.steer };
       if (pi.inputArtifacts.length) {
         record.run = { ...record.run, inputArtifacts: pi.inputArtifacts };
@@ -8297,7 +8578,15 @@ export async function startAgentRuntimeTask(
               )
             : [];
         if (record.run.status !== "running") return;
-        const artifacts = [...result.artifacts, ...verifiedFiles];
+        const artifacts = [
+          ...result.artifacts,
+          ...verifiedFiles.filter(
+            (f) =>
+              !result.artifacts.some(
+                (a) => a.path === f.path && a.sha256 === f.sha256,
+              ),
+          ),
+        ];
         finishRuntimeRun(record, result.error ? "failed" : "succeeded", {
           output: result.output,
           sessionId: result.sessionId,
@@ -8452,25 +8741,177 @@ export async function getAgentRuntimeRun(
   const record = runtimeRunForControl(runId);
   if (!record) return null;
   if (record.remoteGateway && record.run.status === "running") {
-    if (Date.now() < record.remoteGateway.nextPollAt) {
+    const gateway = record.remoteGateway;
+    if (!gateway.subscription) openRemoteGatewaySubscription(record);
+    if (Date.now() < gateway.nextPollAt) {
       return { ...record.run };
     }
+    return queryRemoteGatewayRun(record, gateway, options);
+  }
+  return { ...record.run };
+}
+
+async function queryRemoteGatewayRun(
+  record: RuntimeRunRecord,
+  gateway: NonNullable<RuntimeRunRecord["remoteGateway"]>,
+  options?: { historyRead?: boolean },
+): Promise<AgentRuntimeRun | null> {
+  if (gateway.inFlight) return gateway.inFlight;
+  const poll = pollRemoteGatewayRun(record, gateway, options);
+  gateway.inFlight = poll;
+  try {
+    return await poll;
+  } finally {
+    gateway.inFlight = undefined;
+  }
+}
+
+/**
+ * Follow the Gateway's live event stream for this Run. Events are merged into
+ * the same id-deduplicated timeline as snapshots. Only snapshots move the
+ * durable polling cursor, so a push arriving ahead cannot skip evidence.
+ */
+function openRemoteGatewaySubscription(record: RuntimeRunRecord): void {
+  const gateway = record.remoteGateway;
+  if (
+    !gateway ||
+    gateway.subscription ||
+    gateway.subscriptionDisabled ||
+    !gateway.config.connect
+  )
+    return;
+  const runtime = listAgentRuntimes().find(
+    (item) => item.id === record.run.runtimeId,
+  );
+  const token = (
+    runtime ? runtimeAuth(runtime) : undefined
+  )?.bearerToken?.trim();
+  if (!token) return;
+  // An old Connector silently ignores subscribe frames; without a watchdog the
+  // stream would stay open forever while polling keeps doing all the work.
+  let pushed = false;
+  const watchdog = setTimeout(() => {
+    if (pushed) return;
+    gateway.subscriptionDisabled = true;
+    closeRemoteGatewaySubscription(record);
+  }, 20_000);
+  watchdog.unref?.();
+  gateway.subscriptionWatchdog = watchdog;
+  gateway.subscription = subscribeConnectTunnelEvents(
+    {
+      endpoint: gateway.config.connect.endpoint,
+      runtimeId: gateway.config.connect.runtimeId,
+      gatewayToken: token,
+      ...(gateway.config.timeoutMs === undefined
+        ? {}
+        : { timeoutMs: gateway.config.timeoutMs }),
+    },
+    gateway.runId,
+    gateway.eventCursor ?? 0,
+    {
+      onEvent: (raw) => {
+        pushed = true;
+        clearTimeout(watchdog);
+        if (!raw || typeof raw !== "object") return;
+        const event = raw as AgentEventStreamEvent & { transient?: boolean };
+        // Streaming deltas are transient; the durable output still arrives
+        // through the Gateway snapshot.
+        if (event.transient === true) return;
+        if (!event.id || !event.type) return;
+        // A live message may arrive ahead of a snapshot or after a gap. Only
+        // confirmed snapshots may advance the durable polling cursor.
+        appendRemoteGatewayEvents(record, [event]);
+        notifyRuntimeRunUpdated(record);
+      },
+      onEnd: (reason) => {
+        gateway.subscription = undefined;
+        gateway.subscriptionWatchdog = undefined;
+        clearTimeout(watchdog);
+        if (reason === "closed") return;
+        // EOF is not proof that the Run finished (e.g. a snapshot-only Host).
+        // Fall back for this Run rather than repeatedly subscribing to EOF.
+        gateway.subscriptionDisabled = true;
+        const pending = gateway.inFlight;
+        void (async () => {
+          await pending;
+          if (record.run.status !== "running") return;
+          gateway.nextPollAt = 0;
+          await queryRemoteGatewayRun(record, gateway);
+          notifyRuntimeRunUpdated(record);
+        })().catch(() => undefined);
+      },
+    },
+  );
+}
+
+function closeRemoteGatewaySubscription(record: RuntimeRunRecord): void {
+  const gateway = record.remoteGateway;
+  if (!gateway) return;
+  const subscription = gateway.subscription;
+  gateway.subscription = undefined;
+  if (gateway.subscriptionWatchdog) {
+    clearTimeout(gateway.subscriptionWatchdog);
+    gateway.subscriptionWatchdog = undefined;
+  }
+  subscription?.unsubscribe();
+}
+
+async function pollRemoteGatewayRun(
+  record: RuntimeRunRecord,
+  gateway: NonNullable<RuntimeRunRecord["remoteGateway"]>,
+  options?: { historyRead?: boolean },
+): Promise<AgentRuntimeRun | null> {
+  {
     try {
       const runtime = listAgentRuntimes().find(
         (item) => item.id === record.run.runtimeId,
       );
-      const remoteRun = await getAgentsOneRemoteGatewayRun(
-        record.remoteGateway.config,
-        record.remoteGateway.runId,
-        runtime ? runtimeAuth(runtime) : undefined,
+      const auth = runtime ? runtimeAuth(runtime) : undefined;
+      const buffer =
+        gateway.eventBuffer ?? new Map<string, AgentEventStreamEvent>();
+      gateway.eventBuffer = buffer;
+      let remoteRun = await getAgentsOneRemoteGatewayRun(
+        gateway.config,
+        gateway.runId,
+        auth,
+        {
+          ...(gateway.eventCursor === undefined
+            ? {}
+            : { afterSequence: gateway.eventCursor }),
+          knownEvents: [...buffer.values()],
+        },
       );
+      // A Host restart or journal rollback invalidates the cursor: resynchronise
+      // from a full snapshot instead of silently skipping evidence.
       if (
-        record.remoteGateway.restoredProfile &&
-        remoteRun.id !== record.remoteGateway.runId
+        gateway.eventCursor !== undefined &&
+        remoteRun.lastSequence !== undefined &&
+        remoteRun.lastSequence < gateway.eventCursor
       ) {
+        buffer.clear();
+        gateway.eventCursor = undefined;
+        remoteRun = await getAgentsOneRemoteGatewayRun(
+          gateway.config,
+          gateway.runId,
+          auth,
+        );
+      }
+      // Keep enough recent context for snapshot derivation, not a second
+      // unbounded journal alongside the Run's retained timeline.
+      for (const event of remoteRun.events || []) buffer.set(event.id, event);
+      while (buffer.size > MAX_RUNTIME_EVENTS) {
+        const first = buffer.keys().next().value;
+        if (first === undefined) break;
+        buffer.delete(first);
+      }
+      const highest = [...buffer.values()].reduce(
+        (max, event) => Math.max(max, event.sequence ?? 0),
+        0,
+      );
+      gateway.eventCursor = Math.max(remoteRun.lastSequence ?? 0, highest);
+      if (gateway.restoredProfile && remoteRun.id !== gateway.runId) {
         throw new Error("Gateway 返回的运行标识与恢复记录不一致。");
       }
-      const gateway = record.remoteGateway;
       // A restored receipt starts as provisionally running. If a background
       // history scan first finds a terminal snapshot, it did not observe a
       // live completion. The result still belongs in history and the API.
@@ -8504,15 +8945,13 @@ export async function getAgentRuntimeRun(
       }
       gateway.failures = 0;
       gateway.lastSuccessfulPollAt = Date.now();
-      record.remoteGateway.nextPollAt = 0;
-      return reconcileGatewayCancellation(
+      gateway.nextPollAt = 0;
+      const observed = reconcileGatewayCancellation(
         record,
-        await applyHydratedAgentsOneRemoteGatewayRun(
-          record,
-          remoteRun,
-          runtime ? runtimeAuth(runtime) : undefined,
-        ),
+        await applyHydratedAgentsOneRemoteGatewayRun(record, remoteRun, auth),
       );
+      if (observed.status !== "running") closeRemoteGatewaySubscription(record);
+      return observed;
     } catch (error) {
       if (isAgentsOneRemoteGatewayRunNotFound(error)) {
         return finishRuntimeRun(record, "failed", {
@@ -8520,24 +8959,18 @@ export async function getAgentRuntimeRun(
           error: explainAgentsOneRemoteGatewayError(error),
         });
       }
-      record.remoteGateway.failures += 1;
-      record.remoteGateway.nextPollAt =
+      gateway.failures += 1;
+      gateway.nextPollAt =
         Date.now() +
-        Math.min(
-          15_000,
-          1_000 * 2 ** Math.min(record.remoteGateway.failures - 1, 4),
-        );
-      if (
-        record.remoteGateway.failures === 1 ||
-        record.remoteGateway.failures === 3
-      ) {
+        Math.min(15_000, 1_000 * 2 ** Math.min(gateway.failures - 1, 4));
+      if (gateway.failures === 1 || gateway.failures === 3) {
         appendRuntimeEvent(
           record,
           "progress",
-          `Gateway 状态查询暂时失败，正在重试（${record.remoteGateway.failures}）。`,
+          `Gateway 状态查询暂时失败，正在重试（${gateway.failures}）。`,
         );
       }
-      if (Date.now() - record.remoteGateway.lastSuccessfulPollAt < 120_000) {
+      if (Date.now() - gateway.lastSuccessfulPollAt < 120_000) {
         return { ...record.run };
       }
       return finishRuntimeRun(record, "failed", {
@@ -8548,7 +8981,6 @@ export async function getAgentRuntimeRun(
       });
     }
   }
-  return { ...record.run };
 }
 
 /** Retry one previously unavailable remote artifact without re-running the task. */
@@ -8622,6 +9054,32 @@ export async function runAgentRuntimeTask(
   });
 }
 
+function stopOfficeWorkspace(record: RuntimeRunRecord, reason: string): void {
+  const office = record.officeWorkspace;
+  if (!office || office.stopping) return;
+  // Cancellation stops Office authority at once, not after a remote terminal
+  // snapshot. The Gateway can acknowledge before the native turn settles.
+  office.scheduler.stop(office.grant.grantId);
+  const stopLocal = office.processes.dispose();
+  const revokeLocal = officeWorkspaceGrants.revoke(
+    office.grant.grantId,
+    reason,
+  );
+  office.stopping = Promise.all([stopLocal, revokeLocal])
+    .then(async () => {
+      await office.transport.revoke(office.grant.grantId);
+    })
+    .catch((error) => {
+      appendRuntimeEvent(
+        record,
+        "progress",
+        `办公端 Workspace 停止未确认：${redactSensitiveText(
+          error instanceof Error ? error.message : String(error),
+        )}`,
+      );
+    });
+}
+
 async function requestRemoteGatewayCancellation(
   record: RuntimeRunRecord,
   status?: "timed_out",
@@ -8629,6 +9087,11 @@ async function requestRemoteGatewayCancellation(
   const gateway = record.remoteGateway;
   if (!gateway || record.run.status !== "running") return false;
   record.cancelRequested = true;
+  record.inputAbort?.abort();
+  stopOfficeWorkspace(
+    record,
+    status === "timed_out" ? "Task timed out." : "Cancelled by user.",
+  );
   if (status) record.terminationStatus = status;
   try {
     const runtime = listAgentRuntimes().find(
@@ -8704,6 +9167,7 @@ export async function cancelAgentRuntimeTask(runId: string): Promise<boolean> {
   const record = runtimeRunForControl(runId);
   if (!record || record.run.status !== "running") return false;
   record.cancelRequested = true;
+  record.inputAbort?.abort();
   if (record.remoteGateway) {
     return requestRemoteGatewayCancellation(record);
   }
@@ -8796,4 +9260,25 @@ export function onAgentRuntimeRunFinished(
 ): () => void {
   runtimeRunFinishedListeners.add(listener);
   return () => runtimeRunFinishedListeners.delete(listener);
+}
+
+/** Renderer-facing push for live Run progress; polling stays as a fallback. */
+export function onAgentRuntimeRunUpdated(
+  listener: (run: AgentRuntimeRun) => void,
+): () => void {
+  runtimeRunUpdatedListeners.add(listener);
+  return () => runtimeRunUpdatedListeners.delete(listener);
+}
+
+function notifyRuntimeRunUpdated(record: RuntimeRunRecord): void {
+  if (!runtimeRunUpdatedListeners.size) return;
+  const run = toRendererAgentRuntimeRun(record.run);
+  if (!run) return;
+  for (const listener of runtimeRunUpdatedListeners) {
+    try {
+      listener(run);
+    } catch {
+      // A broken listener must never break a Run.
+    }
+  }
 }

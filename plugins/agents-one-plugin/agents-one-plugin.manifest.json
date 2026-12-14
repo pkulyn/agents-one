@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "agents-one-plugin-sdk",
-  "version": "0.1.11",
+  "version": "0.1.14",
   "displayName": "Agents One Plugin SDK",
   "protocols": {
     "remoteGateway": ["agents-one-remote-gateway-v1"],
@@ -11,7 +11,7 @@
   "security": {
     "requiresBearerTokenForRemoteGateway": true,
     "forbidsRawChainOfThought": true,
-    "redactsCredentialsAndAbsolutePaths": true,
+    "redactsCredentialsOnly": true,
     "workspaceWritesRequireWorkspaceGrant": true
   }
 }

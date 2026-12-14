@@ -239,6 +239,7 @@ import {
   clearRuntimeConversationWorkspaceId,
 } from "../runtime-conversation-store";
 import { canUseSharedConversationModel } from "../mobile-control/conversation-models";
+import { onAgentRuntimeRunUpdated } from "../agent-runtimes";
 import { detectLocalCliPaths } from "../local-cli-detect";
 import { listRuntimeAdapterManifests } from "../runtime-adapters/registry";
 import type { ConnectRuntimeDescriptor } from "../../shared/agents-one-connect";
@@ -625,6 +626,7 @@ function isTitleBarColor(value: unknown): value is string {
 }
 
 let unsubscribeConversationChanges: (() => void) | undefined;
+let unsubscribeRunUpdates: (() => void) | undefined;
 export function registerIpcHandlers(context: IpcContext): void {
   const ipcMain = createScopedIpcMain(rawIpcMain, context.getMainWindow);
   unsubscribeConversationChanges?.();
@@ -632,6 +634,12 @@ export function registerIpcHandlers(context: IpcContext): void {
     const window = context.getMainWindow();
     if (window && !window.isDestroyed() && !window.webContents.isDestroyed())
       window.webContents.send("runtime-conversation-changed", change);
+  });
+  unsubscribeRunUpdates?.();
+  unsubscribeRunUpdates = onAgentRuntimeRunUpdated((run) => {
+    const window = context.getMainWindow();
+    if (window && !window.isDestroyed() && !window.webContents.isDestroyed())
+      window.webContents.send("agent-runtime-run-updated", run);
   });
   ipcMain.handle(
     "set-main-window-title-bar-colors",
