@@ -82,6 +82,8 @@ export interface AgentsOneRemoteGatewayRunInput {
     grantId: string;
     scopes: string[];
     virtualCwd?: string;
+    /** Real desktop project path, allowed inside the Grant root only. */
+    rootPath?: string;
   };
   timeoutSeconds: number;
   permission: "read" | "write";
@@ -102,6 +104,8 @@ export interface AgentsOneRemoteGatewayArtifact {
   size: number;
   sha256?: string;
   expiresAt?: string;
+  sourcePath?: string;
+  sourceMachine?: string;
 }
 
 export interface AgentsOneRemoteGatewayArtifactDownload extends AgentsOneRemoteGatewayArtifact {
@@ -125,6 +129,8 @@ export interface AgentsOneRemoteGatewayRun {
   requestedModel?: string;
   /** Optional structured trace emitted by an Event Stream v1 capable Gateway. */
   events?: AgentEventStreamEvent[];
+  /** Highest durable event sequence the Gateway has stored for this Run. */
+  lastSequence?: number;
   model?: AgentEventStreamModel;
   actualModel?: AgentEventStreamModel;
   usage?: AgentEventStreamUsage;
@@ -355,6 +361,12 @@ function string(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
+function number(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value)
+    ? value
+    : undefined;
+}
+
 function safeGatewayCommandText(
   value: unknown,
   limit = MAX_GATEWAY_COMMAND_RESULT_TEXT_LENGTH,
@@ -519,6 +531,21 @@ function outputFrom(root: Record<string, unknown>): string | undefined {
   );
 }
 
+function artifactOrigin(
+  raw: Record<string, unknown> | null | undefined,
+): Pick<AgentRuntimeArtifact, "sourcePath" | "sourceMachine"> {
+  const path = string(raw?.sourcePath);
+  const machine = string(raw?.sourceMachine);
+  return {
+    ...(path && path.length <= 2_048
+      ? { sourcePath: redactSensitiveText(path) }
+      : {}),
+    ...(machine && machine.length <= 255
+      ? { sourceMachine: redactSensitiveText(machine) }
+      : {}),
+  };
+}
+
 function artifactsFrom(value: unknown): AgentRuntimeArtifact[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const artifacts = value.flatMap((item): AgentRuntimeArtifact[] => {
@@ -541,6 +568,7 @@ function artifactsFrom(value: unknown): AgentRuntimeArtifact[] | undefined {
           ? { size: Math.floor(artifact.size) }
           : {}),
         ...(string(artifact.sha256) ? { sha256: string(artifact.sha256) } : {}),
+        ...artifactOrigin(artifact),
         ...(path ? { path } : {}),
         ...(content ? { content } : {}),
       },
@@ -902,16 +930,38 @@ function runEnvelopeFrom(value: unknown): {
   return { envelope, root };
 }
 
-function gatewayRunFrom(value: unknown): AgentsOneRemoteGatewayRun {
+/**
+ * Merge an incremental Gateway page into the events the desktop already holds.
+ * Identity is the stable event id, so a resumed cursor never duplicates a row.
+ */
+function mergeGatewayEvents(
+  known: AgentEventStreamEvent[],
+  incoming: AgentEventStreamEvent[],
+): AgentEventStreamEvent[] {
+  const byId = new Map<string, AgentEventStreamEvent>();
+  for (const event of [...known, ...incoming]) byId.set(event.id, event);
+  return [...byId.values()].sort(
+    (left, right) =>
+      (left.sequence ?? left.createdAt) - (right.sequence ?? right.createdAt),
+  );
+}
+
+function gatewayRunFrom(
+  value: unknown,
+  knownEvents?: AgentEventStreamEvent[],
+): AgentsOneRemoteGatewayRun {
   const { envelope, root } = runEnvelopeFrom(value);
   const id = string(root?.id) || string(root?.runId);
   const status = runStatus(root?.status);
   if (!root || !id || !status) {
     throw new Error("Gateway 返回了无效的运行记录。");
   }
-  const events = parseAgentEventStreamEvents(
+  const parsedEvents = parseAgentEventStreamEvents(
     root.events || envelope?.events || object(envelope?.data)?.events,
   );
+  const events = knownEvents?.length
+    ? mergeGatewayEvents(knownEvents, parsedEvents)
+    : parsedEvents;
   const output = outputFrom(root) || finalAssistantOutputFrom(events);
   const conversationId = string(root.conversationId);
   const sessionId = string(root.sessionId) || string(root.session_id);
@@ -949,9 +999,11 @@ function gatewayRunFrom(value: unknown): AgentsOneRemoteGatewayRun {
   const usage = usageFromRoot(root) || latestEventUsage(events);
   const requestedModel =
     string(root?.requestedModel) || string(root?.requested_model);
+  const lastSequence = number(root.lastSequence);
   return {
     id,
     status,
+    ...(lastSequence !== undefined ? { lastSequence } : {}),
     ...(output ? { output } : {}),
     ...(conversationId ? { conversationId } : {}),
     ...(sessionId ? { sessionId } : {}),
@@ -1140,6 +1192,9 @@ function capabilitiesFrom(value: unknown): AgentRuntimeCapabilities | null {
       object(capabilities.artifacts)?.download,
     ),
     artifactUpload: bool(object(capabilities.artifacts)?.upload),
+    ...(object(capabilities.artifacts)?.deliver === true
+      ? { artifactDeliver: true }
+      : {}),
     workspaceAccess,
     ...(officeWorkspace ? { officeWorkspace } : {}),
     ...(permissionModes ? { permissionModes } : {}),
@@ -1418,6 +1473,7 @@ function artifactFrom(value: unknown): AgentsOneRemoteGatewayArtifact {
     name,
     mime,
     size,
+    ...artifactOrigin(artifact),
     ...(string(artifact?.sha256) ? { sha256: string(artifact?.sha256) } : {}),
     ...(string(artifact?.expiresAt) || string(artifact?.expires_at)
       ? {
@@ -1553,10 +1609,24 @@ export async function getAgentsOneRemoteGatewayRun(
   config: AgentsOneRemoteGatewayConfig,
   runId: string,
   auth?: AgentsOneRemoteGatewayAuth,
+  options?: {
+    /** Ask the Gateway for events after this durable sequence only. */
+    afterSequence?: number;
+    /** Events the caller already holds, so derivation stays complete. */
+    knownEvents?: AgentEventStreamEvent[];
+  },
 ): Promise<AgentsOneRemoteGatewayRun> {
+  // Connect peers may only support bare Gateway paths. Keep the status
+  // fallback compatible even if Connect itself is rolled back.
+  const cursor =
+    !config.connect &&
+    options?.afterSequence !== undefined &&
+    options.afterSequence > 0
+      ? `?afterSequence=${Math.floor(options.afterSequence)}`
+      : "";
   const response = await requestJson(
     config,
-    `/runs/${encodeURIComponent(runId)}`,
+    `/runs/${encodeURIComponent(runId)}${cursor}`,
     auth,
   );
   if (!response.ok) {
@@ -1565,7 +1635,7 @@ export async function getAgentsOneRemoteGatewayRun(
       `Gateway 查询运行失败（HTTP ${response.status}）${detail ? `：${detail}` : "。"}`,
     );
   }
-  return gatewayRunFrom(response.body);
+  return gatewayRunFrom(response.body, options?.knownEvents);
 }
 
 export async function cancelAgentsOneRemoteGatewayRun(

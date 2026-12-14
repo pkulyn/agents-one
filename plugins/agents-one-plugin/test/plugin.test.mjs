@@ -8,7 +8,7 @@ import {
 import { Readable } from "node:stream";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
-import test from "node:test";
+import test, { after } from "node:test";
 import { EventJournal, eventStreamCapability } from "../src/event-stream.mjs";
 import {
   createRemoteGatewayPlugin,
@@ -17,7 +17,12 @@ import {
 import { createCliAdapter } from "../src/cli-adapter-plugin.mjs";
 import { createAgentsOneArtifactTool } from "../examples/hermes-or-hers-adapter.mjs";
 import { createRemoteCliHost } from "../src/remote-cli-host.mjs";
-import { createOpenCodeAcpAdapter } from "../src/adapters/opencode-acp.mjs";
+import { createOpenCodeAcpAdapter as createAdapter } from "../src/adapters/opencode-acp.mjs";
+import { trackAdapters } from "./helpers/track-adapters.mjs";
+
+const { factory: createOpenCodeAcpAdapter, disposeAll } =
+  trackAdapters(createAdapter);
+after(disposeAll);
 
 async function createPoolingReverseProxy(upstreamPort) {
   const agent = new HttpAgent({ keepAlive: true, maxSockets: 1 });
@@ -61,7 +66,7 @@ async function createPoolingReverseProxy(upstreamPort) {
   };
 }
 
-test("event journal redacts local paths and deduplicates stable provider IDs", () => {
+test("event journal keeps real paths and deduplicates stable provider IDs", () => {
   const journal = new EventJournal({ runId: "run_test" });
   journal.append({
     id: "evt_1",
@@ -70,6 +75,7 @@ test("event journal redacts local paths and deduplicates stable provider IDs", (
       tool: {
         name: "read",
         kind: "workspace",
+        inputSummary: '{"Path":"D:\\\\Projects\\\\Demo\\\\secret.txt"}',
         outputSummary: "Read D:\\private\\secret.txt",
       },
     },
@@ -80,7 +86,49 @@ test("event journal redacts local paths and deduplicates stable provider IDs", (
     data: { summary: "duplicate" },
   });
   assert.equal(journal.snapshot().length, 1);
-  assert.match(journal.snapshot()[0].data.tool.outputSummary, /已脱敏/);
+  assert.equal(
+    journal.snapshot()[0].data.tool.outputSummary,
+    "Read D:\\private\\secret.txt",
+  );
+  assert.match(
+    journal.snapshot()[0].data.tool.inputSummary,
+    /D:\\\\Projects\\\\Demo\\\\secret\.txt/,
+  );
+});
+
+test("event journal still masks credentials", () => {
+  const journal = new EventJournal({ runId: "run_secret" });
+  journal.append({
+    id: "evt_secret",
+    type: "tool.completed",
+    data: {
+      tool: {
+        name: "bash",
+        kind: "terminal",
+        inputSummary:
+          "curl -H 'Authorization: Bearer sk-live-123456' https://x",
+      },
+    },
+  });
+  const summary = journal.snapshot()[0].data.tool.inputSummary;
+  assert.doesNotMatch(summary, /sk-live-123456/);
+  assert.match(summary, /已脱敏/);
+});
+
+test("workspace events keep absolute paths and drop traversal", () => {
+  const journal = new EventJournal({ runId: "run_path" });
+  journal.append({
+    id: "evt_abs",
+    type: "workspace.completed",
+    data: { operation: "read", path: "D:\\Projects\\Demo\\doc.md" },
+  });
+  journal.append({
+    id: "evt_traversal",
+    type: "workspace.completed",
+    data: { operation: "read", path: "../escape.md" },
+  });
+  assert.equal(journal.snapshot()[0].data.path, "D:/Projects/Demo/doc.md");
+  assert.equal(journal.snapshot()[1].data.path, undefined);
 });
 
 test("event journal keeps provider sequence monotonic after a restart or stale frame", () => {
@@ -150,11 +198,21 @@ test("event journal preserves safe workspace evidence and tool duration", () => 
   });
 
   journal.append({
-    id: "evt_unsafe_workspace",
+    id: "evt_absolute_workspace",
     type: "workspace.requested",
     data: { operation: "read", path: "D:\\private\\secret.txt" },
   });
-  assert.equal(journal.snapshot()[1].data.path, undefined);
+  assert.equal(
+    journal.snapshot()[1].data.path,
+    "D:/private/secret.txt",
+    "the desktop shows the real project path",
+  );
+  journal.append({
+    id: "evt_traversal_workspace",
+    type: "workspace.requested",
+    data: { operation: "read", path: "../outside.md" },
+  });
+  assert.equal(journal.snapshot()[2].data.path, undefined);
 });
 
 test("event stream capabilities reflect stable adapter declarations", () => {
@@ -247,7 +305,7 @@ test("remote gateway plugin exposes a v1 run with event snapshots", async () => 
   );
   assert.deepEqual(capabilityBody.plugin, {
     id: "agents-one-plugin-sdk",
-    version: "0.1.11",
+    version: "0.1.18",
     kind: "remote-gateway",
   });
   assert.deepEqual(capabilityBody.capabilities.eventStream, {
@@ -255,6 +313,7 @@ test("remote gateway plugin exposes a v1 run with event snapshots", async () => 
     transport: "poll",
     reasoningSummaries: true,
     toolEvents: true,
+    push: true,
   });
   await plugin.close();
 });
@@ -791,6 +850,7 @@ test("remote gateway plugin exposes and accepts Artifact API uploads", async () 
   assert.deepEqual(capabilities.capabilities.eventStream, {
     protocol: "agents-one-event-stream-v1",
     transport: "poll",
+    push: true,
   });
 
   const uploadResponse = await fetch(`http://127.0.0.1:${port}/artifacts`, {
@@ -1513,4 +1573,224 @@ test("remote gateway materializes uploaded inputs for a Runtime without an uploa
   assert.equal((await refreshed.json()).status, "succeeded");
   assert.equal(existsSync(dirname(inputPath)), false);
   await plugin.close();
+});
+
+test("event journal keeps streaming deltas transient and notifies subscribers", () => {
+  const journal = new EventJournal({ runId: "run_delta" });
+  const seen = [];
+  const unsubscribe = journal.subscribe((event) => seen.push(event));
+  journal.append({
+    id: "evt_1",
+    type: "tool.started",
+    data: { tool: { name: "read", kind: "tool" } },
+  });
+  const stored = journal.append({
+    id: "evt_delta",
+    type: "assistant.delta",
+    data: { text: "partial answer" },
+  });
+  assert.equal(stored, undefined, "a delta is never stored");
+  assert.equal(journal.snapshot().length, 1);
+  assert.equal(journal.lastSequence(), 1);
+  assert.equal(seen.length, 2);
+  assert.equal(seen[1].transient, true);
+  assert.equal(seen[1].data.text, "partial answer");
+
+  unsubscribe();
+  journal.append({
+    id: "evt_2",
+    type: "tool.completed",
+    data: { tool: { name: "read", kind: "tool" } },
+  });
+  assert.equal(seen.length, 2, "unsubscribe stops notifications");
+  assert.equal(journal.lastSequence(), 2);
+
+  for (let index = 0; index < 300; index += 1) {
+    journal.append({
+      id: `delta_${index}`,
+      type: "assistant.delta",
+      data: { text: "x" },
+    });
+  }
+  assert.equal(
+    journal.snapshot().length,
+    2,
+    "deltas must never evict durable evidence",
+  );
+});
+
+test("remote gateway returns only events after an explicit cursor", async () => {
+  const plugin = createRemoteGatewayPlugin({
+    agent: { id: "fixture", kind: "custom" },
+    token: "test-token",
+    adapter: {
+      async startRun(_input, { emit }) {
+        emit({
+          id: "evt_one",
+          type: "tool.started",
+          data: { tool: { name: "read", kind: "tool" } },
+        });
+        emit({
+          id: "evt_delta",
+          type: "assistant.delta",
+          data: { text: "streaming" },
+        });
+        emit({
+          id: "evt_two",
+          type: "assistant.completed",
+          data: { text: "done" },
+        });
+        return { status: "succeeded", vendorRunId: "vendor_cursor" };
+      },
+    },
+  });
+  await plugin.listen(0);
+  const base = `http://127.0.0.1:${plugin.server.address().port}`;
+  const headers = { authorization: "Bearer test-token" };
+  try {
+    const created = await (
+      await fetch(`${base}/runs`, {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify({ input: { text: "cursor" } }),
+      })
+    ).json();
+    const full = await (
+      await fetch(`${base}/runs/${created.id}`, { headers })
+    ).json();
+    assert.equal(
+      full.events.some((event) => event.type === "assistant.delta"),
+      false,
+      "deltas are not part of the durable payload",
+    );
+    const firstSequence = full.events[0].sequence;
+    const incremental = await (
+      await fetch(`${base}/runs/${created.id}?afterSequence=${firstSequence}`, {
+        headers,
+      })
+    ).json();
+    assert.equal(incremental.events.length, full.events.length - 1);
+    assert.ok(
+      incremental.events.every((event) => event.sequence > firstSequence),
+    );
+    assert.equal(incremental.lastSequence, full.lastSequence);
+    const drained = await (
+      await fetch(
+        `${base}/runs/${created.id}?afterSequence=${full.lastSequence}`,
+        {
+          headers,
+        },
+      )
+    ).json();
+    assert.deepEqual(drained.events, []);
+  } finally {
+    await plugin.close();
+  }
+});
+
+test("remote gateway streams live events and ends at the terminal state", async () => {
+  let complete = false;
+  let emitLive;
+  const plugin = createRemoteGatewayPlugin({
+    agent: { id: "fixture", kind: "custom" },
+    token: "test-token",
+    adapter: {
+      async startRun(_input, { emit }) {
+        emit({
+          id: "evt_1",
+          type: "tool.started",
+          data: { tool: { name: "read", kind: "tool" } },
+        });
+        emitLive = () => {
+          emit({
+            id: "evt_delta",
+            type: "assistant.delta",
+            data: { text: "streaming" },
+          });
+          emit({
+            id: "evt_2",
+            type: "assistant.completed",
+            data: { text: "done" },
+          });
+          complete = true;
+        };
+        return { status: "running", vendorRunId: "vendor_stream" };
+      },
+      async getRun() {
+        return !complete
+          ? { status: "running" }
+          : { status: "succeeded", output: "done" };
+      },
+    },
+  });
+  await plugin.listen(0);
+  const base = `http://127.0.0.1:${plugin.server.address().port}`;
+  const headers = { authorization: "Bearer test-token" };
+  try {
+    const created = await (
+      await fetch(`${base}/runs`, {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify({ input: { text: "stream" } }),
+      })
+    ).json();
+    const snapshot = await fetch(`${base}/runs/${created.id}/events`, {
+      headers,
+      signal: AbortSignal.timeout(2_000),
+    });
+    assert.match(await snapshot.text(), /evt_1/);
+    assert.equal(complete, false);
+    const response = await fetch(`${base}/runs/${created.id}/events?live=1`, {
+      headers,
+      signal: AbortSignal.timeout(8_000),
+    });
+    emitLive();
+    const body = await response.text();
+    assert.match(body, /evt_1/, "the backlog is delivered first");
+    assert.match(
+      body,
+      /evt_2/,
+      "a later event is pushed while the run is live",
+    );
+    assert.match(
+      body,
+      /assistant\.delta/,
+      "transient deltas reach subscribers",
+    );
+    assert.match(body, /"sequence":\d+/);
+  } finally {
+    await plugin.close();
+  }
+});
+
+test("streamed summaries preserve early tools across long turns, terminal replay and cursor reads", () => {
+  const journal = new EventJournal();
+  const pushed = [];
+  journal.subscribe((e) => pushed.push(e));
+  for (let j = 0; j < 3; j++) {
+    for (const type of ["tool.started", "tool.completed"])
+      journal.append({
+        id: `${type}-${j}`,
+        type,
+        data: { tool: { name: "web_search", callId: `call-${j}` } },
+      });
+    for (let i = 0; i < 1100; i++)
+      journal.append({
+        id: `${j}-${i}`,
+        type: "reasoning.summary",
+        data: { streamedSummary: true, reasoningSummary: "字" },
+      });
+  }
+  journal.append({ id: "done", type: "run.completed" });
+  const events = journal.snapshot();
+  assert.equal(events.filter((e) => e.type === "tool.started").length, 3);
+  assert.equal(
+    events.map((e) => e.data.reasoningSummary || "").join(""),
+    "字".repeat(3300),
+  );
+  assert.deepEqual(pushed, events);
+  assert.deepEqual(journal.after(2), events.slice(2));
+  const restored = new EventJournal();
+  for (const event of events) restored.append(event);
+  assert.deepEqual(restored.snapshot(), events);
 });

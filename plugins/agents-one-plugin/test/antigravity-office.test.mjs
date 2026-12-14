@@ -2,8 +2,13 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
-import { createAntigravityAcpAdapter } from "../src/adapters/antigravity-acp.mjs";
+import test, { after } from "node:test";
+import { createAntigravityAcpAdapter as createAdapter } from "../src/adapters/antigravity-acp.mjs";
+import { trackAdapters } from "./helpers/track-adapters.mjs";
+
+const { factory: createAntigravityAcpAdapter, disposeAll } =
+  trackAdapters(createAdapter);
+after(disposeAll);
 
 const program = String.raw`
 const { createInterface } = require("node:readline");
@@ -43,7 +48,14 @@ test("Antigravity injects Office MCP into the ACP session and publishes writes",
       writes.push(request);
       const data =
         request.operation === "workspace.read"
-          ? { content: "antigravity-office", sha256: "a".repeat(64) }
+          ? {
+              content:
+                request.encoding === "base64"
+                  ? Buffer.from("antigravity-office", "utf8").toString("base64")
+                  : "antigravity-office",
+              sha256: "a".repeat(64),
+              absolutePath: `/office-workspace/${request.path}`,
+            }
           : request.operation === "workspace.write"
             ? { path: request.path, sha256: "b".repeat(64) }
             : {};
@@ -65,6 +77,7 @@ test("Antigravity injects Office MCP into the ACP session and publishes writes",
   };
   const artifacts = [];
   const adapter = createAntigravityAcpAdapter({
+    warm: false,
     executablePath: process.execPath,
     executableArgs: ["-e", program],
     workspaceRoot: workspace,
@@ -117,4 +130,22 @@ test("Antigravity injects Office MCP into the ACP session and publishes writes",
     if (started) await adapter.cancelRun(started.vendorRunId);
     rmSync(workspace, { recursive: true, force: true });
   }
+});
+
+test("ACP delivery-only servers and unrelated native tools are not Office grants", async () => {
+  const { markOfficeTool } = await import("../src/adapters/opencode-acp.mjs");
+  const run = {};
+  for (const [title, granted, expected] of [
+    ["Run mcp_office_write", false, false],
+    ["Run update_steps", true, false],
+    ["news On Web", true, false],
+    ["Run mcp_office_write", true, true],
+  ]) {
+    const tool = { callId: "test" };
+    markOfficeTool(run, { title }, tool, granted);
+    assert.equal(!!tool.office, expected);
+  }
+  const result = { callId: "test" };
+  markOfficeTool(run, {}, result, true);
+  assert.equal(result.office, true);
 });

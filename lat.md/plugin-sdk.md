@@ -162,7 +162,13 @@ The Connector leg receives an opaque unique correlation ID; responses restore th
 
 The desktop reports Connect WebSocket close code 4001 as invalid or revoked Runtime authorization. Ordinary socket closes retain the transport error.
 
-The Connect Gateway v1 path allowlist preserves URL-encoded Artifact IDs as one route segment, including IDs containing encoded slashes, while malformed escapes and decoded traversal remain rejected before forwarding.
+Connect and the loopback Connector preserve URL-encoded Artifact IDs as one route segment, including encoded slashes. Malformed escapes, control characters and decoded traversal remain rejected before forwarding. Live subscriptions use an opaque Connector-side ID and are bound to the originating sockets, Runtime and Run. They are never restored from disk, including stale subscription fields written by early versions.
+
+### Run status cursor compatibility
+
+A deployed Desktop can request a Run status with `?afterSequence=<integer>`. Connect normalizes that exact read to a bare Run path before forwarding to Connectors that only accept paths, returning the full snapshot without breaking the tunnel.
+
+New desktops use bare paths for Connect status reads so rolling Connect back does not reintroduce the close loop. Direct Gateway reads still support a cursor. Other routes, methods, and malformed cursor queries remain rejected by the existing path gate. The live event subscription and the `/events` cursor frame use their own contracts.
 
 ## Connect shutdown lifecycle
 
@@ -175,3 +181,15 @@ Outstanding Gateway requests receive a service-stopping transport error before c
 The Connect package stages the canonical mobile Owner runtime module and its two JSON contracts during npm prepack.
 
 Installed services load the packaged copy, while a fresh source checkout can load the repository contract directly. The packaged service starts without any checkout-adjacent contract directory.
+
+## Remote trace compaction
+
+The journal batches explicitly streamed summary fragments from Pi, Claude, OpenCode and Antigravity before allocating durable sequence numbers. The first fragment is immediate; tools, other events and terminal states flush pending content in order.
+
+Snapshots and replayed summaries are not deltas. Codex reports public completed summaries only. Pi observes the registered delivery extension as a tool without adding it to workspace permissions. The journal remains bounded to avoid unlimited history growth.
+
+## ACP Office badges
+
+A delivery server is not an Office Grant.
+
+`plugins/agents-one-plugin/src/adapters/opencode-acp.mjs#markOfficeTool` labels only recognized Office tools in a grant-bound session, carrying that classification to a nameless result by Run-local call ID.

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import { test } from "node:test";
 import { createPiOfficeBridge } from "../src/adapters/pi-office-bridge.mjs";
 
@@ -53,14 +54,44 @@ test("Office Pi extension registers grep/find and sends searches through the bri
     token: "bridge-token",
   });
   const url = await bridge.listen();
+  const delivered = [];
+  const deliveryServer = createServer((request, response) => {
+    let raw = "";
+    request.on("data", (chunk) => (raw += chunk));
+    request.on("end", () => {
+      delivered.push({
+        token: request.headers["x-agents-one-delivery-token"],
+        body: JSON.parse(raw),
+      });
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(
+        JSON.stringify({
+          delivered: true,
+          route: "office",
+          name: "note.md",
+          path: "D:/Demo/docs/note.md",
+          size: 14,
+          sha256: "b".repeat(64),
+        }),
+      );
+    });
+  });
+  await new Promise((resolve) =>
+    deliveryServer.listen(0, "127.0.0.1", resolve),
+  );
+  const deliveryAddress = deliveryServer.address();
   const previous = {
     url: process.env.AGENTS_ONE_OFFICE_BRIDGE_URL,
     token: process.env.AGENTS_ONE_OFFICE_BRIDGE_TOKEN,
     cwd: process.env.AGENTS_ONE_OFFICE_VIRTUAL_CWD,
+    deliveryUrl: process.env.AGENTS_ONE_DELIVERY_BRIDGE_URL,
+    deliveryToken: process.env.AGENTS_ONE_DELIVERY_BRIDGE_TOKEN,
   };
   process.env.AGENTS_ONE_OFFICE_BRIDGE_URL = url;
   process.env.AGENTS_ONE_OFFICE_BRIDGE_TOKEN = bridge.token;
   process.env.AGENTS_ONE_OFFICE_VIRTUAL_CWD = "/office-workspace";
+  process.env.AGENTS_ONE_DELIVERY_BRIDGE_URL = `http://127.0.0.1:${deliveryAddress.port}`;
+  process.env.AGENTS_ONE_DELIVERY_BRIDGE_TOKEN = "delivery-token";
   try {
     const module = await import(
       `../src/adapters/pi-office-workspace.mjs?test=${Date.now()}`
@@ -75,6 +106,7 @@ test("Office Pi extension registers grep/find and sends searches through the bri
     });
     assert.deepEqual([...tools.keys()].sort(), [
       "bash",
+      "deliver_file",
       "edit",
       "find",
       "grep",
@@ -82,6 +114,15 @@ test("Office Pi extension registers grep/find and sends searches through the bri
       "read",
       "write",
     ]);
+    const listed = await tools
+      .get("ls")
+      .execute("list-1", { path: "." }, undefined);
+    assert.match(listed.content[0].text, /note\.md/);
+    assert.equal(
+      queue.requests.filter((request) => request.operation === "workspace.list")
+        .length,
+      1,
+    );
     const grep = await tools
       .get("grep")
       .execute(
@@ -118,8 +159,30 @@ test("Office Pi extension registers grep/find and sends searches through the bri
       /Current working directory: \/office-workspace/,
     );
     assert.match(prompt.systemPrompt, /alias for the Office project root/);
+
+    const delivery = await tools
+      .get("deliver_file")
+      .execute(
+        "deliver-1",
+        { path: "/office-workspace/docs/note.md", label: "交付.md" },
+        undefined,
+      );
+    assert.match(delivery.content[0].text, /已回传/);
+    assert.equal(delivered.length, 1);
+    assert.equal(delivered[0].token, "delivery-token");
+    assert.deepEqual(delivered[0].body, {
+      path: "/office-workspace/docs/note.md",
+      label: "交付.md",
+    });
   } finally {
     await bridge.close();
+    await new Promise((resolve) => deliveryServer.close(resolve));
+    if (previous.deliveryUrl === undefined)
+      delete process.env.AGENTS_ONE_DELIVERY_BRIDGE_URL;
+    else process.env.AGENTS_ONE_DELIVERY_BRIDGE_URL = previous.deliveryUrl;
+    if (previous.deliveryToken === undefined)
+      delete process.env.AGENTS_ONE_DELIVERY_BRIDGE_TOKEN;
+    else process.env.AGENTS_ONE_DELIVERY_BRIDGE_TOKEN = previous.deliveryToken;
     if (previous.url === undefined)
       delete process.env.AGENTS_ONE_OFFICE_BRIDGE_URL;
     else process.env.AGENTS_ONE_OFFICE_BRIDGE_URL = previous.url;

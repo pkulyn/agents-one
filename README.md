@@ -58,12 +58,12 @@ Choose a project folder, continue an existing conversation, schedule recurring w
 
 See what is running, stop a task when needed, and continue from searchable history. Quick Chat keeps a lightweight entry nearby. The Android companion can access an authorized desktop through a separately configured connection service.
 
-## New in 1.2.0
+## New in 1.3.0
 
-- **Clearer collaboration.** Send a follow-up to the selected role, see each agent’s progress, and pause the handoff if a reviewer has not submitted a final answer.
-- **Files you can trust.** A project document card opens the verified project original. Merely citing a document does not create a delivery card.
-- **Easier model setup.** One includes an OpenCode Go preset. Chat shows your selected reasoning level, or the runtime’s reported level when available in automatic mode. Remote context usage appears only when the runtime reports both occupancy and capacity.
-- **A quieter Windows workspace.** The title bar follows your theme, live output stays at the bottom without dragging readers away from history, and quick task controls show the correct agent names and avatars.
+- **Continue in a phone browser.** Scan the QR code in desktop phone settings and approve the device on your desktop. Continue chats, follow desktop tasks and read authorized document text without installing an app. Requires a compatible Connect service.
+- **Work on desktop projects with remote agents.** Authorize project files and commands for one task without installing the corresponding CLI locally. Delivery cards show the source, path and checksum. Check that your project allows cross-device processing first.
+- **Read scanned documents.** Attach PDFs up to 50 MiB each. Windows can recognize scanned pages locally. Extracted text is sent to the selected agent.
+- **Follow longer tasks.** Improved progress and tool history, fixed duplicate replies and made file cards usable without restarting. One embeds Pi SDK 1.10.0 and the desktop supports local Pi 1.10.0.
 
 ## Get started
 

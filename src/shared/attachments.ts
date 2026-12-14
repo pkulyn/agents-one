@@ -27,6 +27,9 @@ export interface Attachment {
   runtimeArtifact?: {
     runId: string;
     artifactId: string;
+    sourceMachine?: string;
+    sourcePath?: string;
+    sha256?: string;
   };
 }
 
@@ -61,6 +64,9 @@ export const MAX_IMAGE_TARGET_BYTES = 5 * 1024 * 1024; // 5 MB
 // (notably tests). Equivalent to the new INPUT cap — same semantics.
 export const MAX_IMAGE_BYTES = MAX_IMAGE_INPUT_BYTES;
 
+// Scanned PDFs are parsed locally. Only extracted text crosses the Gateway.
+export const MAX_PDF_INPUT_BYTES = 50 * 1024 * 1024;
+export const MAX_PDF_BATCH_BYTES = 100 * 1024 * 1024;
 export const MAX_TEXT_BYTES = 256 * 1024; // 256 KB
 export const MAX_ATTACHMENTS_PER_MESSAGE = 10;
 

@@ -1153,3 +1153,19 @@ describe("runtime question cards", () => {
     expect(messages[0]).toMatchObject({ content: "旧问题" });
   });
 });
+
+it("hides duplicate checkpoints but preserves identical answers from different runs", () => {
+  const msg: RuntimeConversationMessage = {
+    id: "x",
+    role: "agent",
+    content: "same",
+    createdAt: 1,
+    execution: { runId: "r1", events: [] },
+  };
+  const result = runtimeConversationToChatMessages([
+    msg,
+    { ...msg, id: "y" },
+    { ...msg, id: "z", execution: { runId: "r2", events: [] } },
+  ]);
+  expect(result.map((m) => m.id)).toEqual(["x", "z"]);
+});

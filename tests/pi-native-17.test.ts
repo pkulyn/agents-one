@@ -13,13 +13,17 @@ import {
 import { inspectPiVersion } from "../src/main/pi-capabilities";
 import { summarizeTaskOutput } from "../src/shared/runtime-output";
 
-const executable = process.env.AGENTS_ONE_TEST_PI_1_7;
+const executable =
+  process.env.AGENTS_ONE_TEST_PI_1_10 || process.env.AGENTS_ONE_TEST_PI_1_7;
+const expectedVersion = process.env.AGENTS_ONE_TEST_PI_1_10
+  ? "1.10.0"
+  : "1.7.0";
 const taskModel = "fixture/native-permissions";
 type ToolCall = { name: string; input: Record<string, unknown> };
 
 // Exercises the installed CLI and trusted extension, not a simulated Pi
 // process. The loopback service only replaces the model's decisions.
-describe.skipIf(!executable)("native Pi 1.7.0 compatibility", () => {
+describe.skipIf(!executable)(`native Pi ${expectedVersion}`, () => {
   let root: string;
   let native: string;
   let workspace: string;
@@ -34,7 +38,7 @@ describe.skipIf(!executable)("native Pi 1.7.0 compatibility", () => {
   let disconnect: () => void;
 
   beforeEach(async () => {
-    root = await mkdtemp(join(tmpdir(), "agents-one-pi-17-"));
+    root = await mkdtemp(join(tmpdir(), "agents-one-pi-native-"));
     native = join(root, "native");
     workspace = join(root, "project");
     await mkdir(native);
@@ -153,16 +157,22 @@ describe.skipIf(!executable)("native Pi 1.7.0 compatibility", () => {
     "keeps the native %s boundary, progress and final answer",
     async (mode) => {
       expect((await inspectPiVersion(piInvocation(executable!))).version).toBe(
-        "1.7.0",
+        expectedVersion,
       );
       calls = [
         { name: "read", input: { path: "note.txt" } },
-        { name: "write", input: { path: "draft.txt", content: "in scope\n" } },
+        {
+          name: "write",
+          input: { path: "draft.txt", content: "in scope\n" },
+        },
         {
           name: "write",
           input: { path: join(root, "outside.txt"), content: "unexpected\n" },
         },
-        { name: "bash", input: { command: "echo harmless synthetic fixture" } },
+        {
+          name: "bash",
+          input: { command: "echo harmless synthetic fixture" },
+        },
       ];
       if (mode === "safe_write")
         calls.splice(2, 0, {
@@ -230,7 +240,7 @@ describe.skipIf(!executable)("native Pi 1.7.0 compatibility", () => {
   it("discovers the installed CLI and stops an in-flight native request", async () => {
     expect(await probePiRuntime({ executablePath: executable })).toMatchObject({
       healthy: true,
-      message: "1.7.0",
+      message: expectedVersion,
     });
     const models = await executePiRpcCommand(
       { executablePath: executable },

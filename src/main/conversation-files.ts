@@ -1,6 +1,8 @@
+import { piWrittenDocument } from "./pi-delivery";
 import { resolveStagedCollaborationArtifact } from "./remote-collaboration-artifact";
 import {
   matchOfficeDelivery,
+  reverifyOfficeDeliveries,
   verifiedOfficeDeliveries,
 } from "./office-workspace/delivery-evidence";
 import { officeWorkspaceSnapshots } from "./office-workspace/snapshot-service";
@@ -34,6 +36,7 @@ const remoteDownloads = new Map<string, Promise<string | null>>();
 /** Read-only authority is tied to one saved assistant reply, never a directory grant. */
 export async function resolveConversationFile(
   ref: ConversationFileRef,
+  verifiedOnly = false,
 ): Promise<ConversationFileInfo | null> {
   const profile = getActiveProfileNameSync();
   if (
@@ -81,6 +84,32 @@ export async function resolveConversationFile(
       (runtime?.location ?? conversation.runtimeLocation) === "remote";
     const runId = message.execution!.runId;
     if (
+      !projectBound &&
+      !remote &&
+      (runtime?.kind ?? conversation.runtimeKind) === "pi" &&
+      artifact.id?.startsWith(`local-${runId}-`) &&
+      artifact.relativePath
+    ) {
+      privateWorkspaceRoot = resolve(
+        agentsOneProfileHome(profile),
+        "desktop",
+        "runtime-chat",
+        "pi",
+      );
+      const verified = piWrittenDocument(
+        privateWorkspaceRoot,
+        artifact.relativePath,
+      );
+      if (
+        !verified?.path ||
+        verified.label !== artifact.label ||
+        verified.size !== artifact.size ||
+        verified.sha256 !== artifact.sha256
+      )
+        return null;
+      candidate = verified.path;
+    }
+    if (
       remote &&
       workspace &&
       isAuthorizedWorkspaceRoot(workspace) &&
@@ -92,6 +121,23 @@ export async function resolveConversationFile(
         artifact,
       );
       if (original) candidate = original.absolutePath;
+      if (!candidate && artifact.relativePath) {
+        const receipt = officeWorkspaceSnapshots()
+          .deliveryReceipts(workspace)
+          .find(
+            (row) =>
+              row.runId === runId &&
+              row.path === artifact.relativePath &&
+              row.label === artifact.label &&
+              row.sha256 === artifact.sha256 &&
+              row.size === artifact.size,
+          );
+        if (receipt) {
+          candidate = reverifyOfficeDeliveries(workspace, [
+            { ...receipt, relativePath: receipt.path, absolutePath: "" },
+          ]).verified[0]?.absolutePath;
+        }
+      }
     }
     if (!candidate && projectRoot && remote)
       candidate = resolveStagedCollaborationArtifact(
@@ -123,7 +169,9 @@ export async function resolveConversationFile(
         runtime?.location === "local" ||
         (!runtime && conversation.runtimeLocation === "local")
       ) {
-        const paths = findDocumentReferences(message.content)
+        const paths = (
+          verifiedOnly ? [] : findDocumentReferences(message.content)
+        )
           .map((item) => item.path)
           .filter((path) => path.split(/[\\/]/).pop() === artifact.label);
         const unique = [...new Set(paths)];
@@ -198,7 +246,11 @@ export async function resolveConversationFile(
           )) || undefined;
       }
     }
-  } else if (typeof ref.path === "string" && ref.path.length <= 32768) {
+  } else if (
+    !verifiedOnly &&
+    typeof ref.path === "string" &&
+    ref.path.length <= 32768
+  ) {
     const requested = documentPath(ref.path);
     if (
       !requested ||

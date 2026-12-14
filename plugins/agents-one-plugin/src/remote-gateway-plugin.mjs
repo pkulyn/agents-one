@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import {
   EVENT_STREAM_PROTOCOL,
   EventJournal,
@@ -21,8 +21,17 @@ import {
 } from "./event-stream.mjs";
 
 export const AGENTS_ONE_PLUGIN_ID = "agents-one-plugin-sdk";
-export const AGENTS_ONE_PLUGIN_VERSION = "0.1.11";
+export const AGENTS_ONE_PLUGIN_VERSION = "0.1.18";
 const MAX_ARTIFACT_UPLOAD_REQUEST_BYTES = 16 * 1024 * 1024;
+/** Bounded live event streams; each one holds a refresh timer. */
+const MAX_EVENT_STREAMS = 16;
+/** How long an idle Office pull is held before answering 202. */
+const PULL_LONG_POLL_MS = 15_000;
+const EVENT_STREAM_REFRESH_MS = 250;
+const TERMINAL_STATUSES = ["succeeded", "failed", "cancelled", "timed_out"];
+/** Per-Run budget so a long turn cannot grow Host memory without bound. */
+const MAX_PUBLISHED_ARTIFACTS_PER_RUN = 32;
+const MAX_PUBLISHED_BYTES_PER_RUN = 128 * 1024 * 1024;
 const MAX_UPLOADED_INPUTS = 64;
 const MAX_INPUT_ARTIFACTS_PER_RUN = 16;
 const UPLOADED_INPUT_TTL_MS = 60 * 60 * 1000;
@@ -139,7 +148,8 @@ function requestFingerprint(input) {
     .digest("hex");
 }
 
-function runPayload(record) {
+function runPayload(record, afterSequence) {
+  const incremental = Number.isSafeInteger(afterSequence) && afterSequence >= 0;
   return {
     id: record.id,
     status: record.status,
@@ -160,7 +170,10 @@ function runPayload(record) {
           ),
         }
       : {}),
-    events: record.journal.snapshot(),
+    events: incremental
+      ? record.journal.after(afterSequence)
+      : record.journal.snapshot(),
+    lastSequence: record.journal.lastSequence(),
   };
 }
 
@@ -487,6 +500,25 @@ export function createRemoteGatewayPlugin({
       if (bytes.length > maxArtifactBytes) {
         throw new Error("Artifact exceeds the publish limit.");
       }
+      const id =
+        typeof input.id === "string" && input.id.trim()
+          ? input.id.trim()
+          : `artifact_${randomUUID()}`;
+      const existing = publishedArtifacts.get(id);
+      // A Run must not be able to grow Host memory without bound. Re-publishing
+      // the same id is an idempotent retry and does not consume budget.
+      if (!existing) {
+        record.publishedCount = (record.publishedCount || 0) + 1;
+        record.publishedBytes = (record.publishedBytes || 0) + bytes.length;
+        if (record.publishedCount > MAX_PUBLISHED_ARTIFACTS_PER_RUN)
+          throw new Error(
+            `Run exceeded the ${MAX_PUBLISHED_ARTIFACTS_PER_RUN} artifact limit.`,
+          );
+        if (record.publishedBytes > MAX_PUBLISHED_BYTES_PER_RUN)
+          throw new Error(
+            `Run exceeded the ${MAX_PUBLISHED_BYTES_PER_RUN} published byte limit.`,
+          );
+      }
       const sha256 = createHash("sha256").update(bytes).digest("hex");
       if (
         typeof input.sha256 === "string" &&
@@ -495,21 +527,21 @@ export function createRemoteGatewayPlugin({
       ) {
         throw new Error("Artifact SHA-256 does not match its bytes.");
       }
-      const id =
-        typeof input.id === "string" && input.id.trim()
-          ? input.id.trim()
-          : `artifact_${randomUUID()}`;
-      const existing = publishedArtifacts.get(id);
       if (existing && !artifactBelongsToRuntime(existing, record.runtimeId)) {
         throw new Error("Artifact id is already bound to another Runtime.");
       }
       if (existing && existing.sha256 !== sha256) {
         throw new Error("Artifact id is already bound to different bytes.");
       }
+      const sourcePath =
+        typeof input.sourcePath === "string" && input.sourcePath.length <= 2_048
+          ? sanitizeEventText(input.sourcePath)
+          : undefined;
       const artifact = {
         id,
         name,
         label: name,
+        ...(sourcePath ? { sourcePath, sourceMachine: hostname() } : {}),
         mime,
         size: bytes.length,
         sha256,
@@ -627,6 +659,16 @@ export function createRemoteGatewayPlugin({
     persistState();
   }
 
+  const activeStreams = new Set();
+
+  function closeStream(stream) {
+    if (!activeStreams.delete(stream)) return;
+    clearInterval(stream.timer);
+    stream.unsubscribe?.();
+    if (!stream.response.writableEnded && !stream.response.destroyed)
+      stream.response.end();
+  }
+
   const server = createServer(async (request, response) => {
     try {
       if (!authorize(bearer(request)))
@@ -725,11 +767,16 @@ export function createRemoteGatewayPlugin({
               // when the vendor adapter has no upload helper of its own.
               upload: true,
               download: reported.artifacts?.download !== false,
+              // Every Host-managed CLI adapter now exposes a deliver_file tool
+              // unless it explicitly opts out.
+              deliver: reported.artifacts?.deliver !== false,
             },
-            eventStream: eventStreamCapability(
-              "poll",
-              reported.eventStream || {},
-            ),
+            eventStream: {
+              ...eventStreamCapability("poll", reported.eventStream || {}),
+              // This Host streams /runs/{id}/events instead of ending it after
+              // the backlog, so a desktop may subscribe instead of polling.
+              push: true,
+            },
             ...(reported.officeWorkspace === true
               ? {
                   officeWorkspaceBridge: {
@@ -742,6 +789,7 @@ export function createRemoteGatewayPlugin({
                       "workspace.write",
                       "workspace.move",
                       "workspace.delete",
+                      "workspace.deliver",
                       "workspace.git.read",
                       "workspace.git.write",
                       "workspace.process.start",
@@ -1093,12 +1141,44 @@ export function createRemoteGatewayPlugin({
           );
         }
         if (action === "pull" && request.method === "POST") {
-          const pulled = workspaceBridge.pull(grantId);
-          return json(response, pulled.request ? 200 : 202, {
-            ...pulled,
-            grantId,
-            runtimeId: grantState.runtimeId,
-          });
+          // Long poll: an idle Office scheduler should not spend a fixed
+          // interval sleeping while a remote tool call is waiting for it.
+          const controller = new AbortController();
+          const abort = () => controller.abort();
+          response.once("close", abort);
+          if (response.destroyed) abort();
+          try {
+            const pulled =
+              typeof workspaceBridge.pullLong === "function"
+                ? await workspaceBridge.pullLong(
+                    grantId,
+                    PULL_LONG_POLL_MS,
+                    controller.signal,
+                  )
+                : workspaceBridge.pull(grantId);
+            if (!controller.signal.aborted)
+              return json(response, pulled.request ? 200 : 202, {
+                ...pulled,
+                grantId,
+                runtimeId: grantState.runtimeId,
+              });
+          } catch (cause) {
+            if (controller.signal.aborted) return;
+            try {
+              workspaceBridge.getState(grantId);
+            } catch {
+              return error(
+                response,
+                404,
+                "grant_not_found",
+                "Grant not found.",
+              );
+            }
+            throw cause;
+          } finally {
+            response.off("close", abort);
+          }
+          return;
         }
         if (action === "results" && request.method === "POST") {
           const input = await readJsonBody(request);
@@ -1274,7 +1354,8 @@ export function createRemoteGatewayPlugin({
         record.persist = persistState;
         const emit = (event) => {
           const appended = record.journal.append(event);
-          persistState();
+          // Transient deltas are forwarded to subscribers but never persisted.
+          if (appended) persistState();
           return appended;
         };
         emit({
@@ -1490,21 +1571,75 @@ export function createRemoteGatewayPlugin({
       await refresh(record);
       if (request.method === "GET" && match[2] === "events") {
         const after = eventCursor(request, url, record.journal);
+        const live = url.searchParams.get("live") === "1";
+        if (live && activeStreams.size >= MAX_EVENT_STREAMS) {
+          return error(
+            response,
+            503,
+            "event_stream_busy",
+            "Too many live event streams.",
+          );
+        }
         response.writeHead(200, {
           "content-type": "text/event-stream; charset=utf-8",
           "cache-control": "no-cache, no-transform",
           "x-accel-buffering": "no",
         });
-        for (const event of record.journal.after(after)) {
+        const write = (event) => {
+          if (response.writableEnded || response.destroyed) return;
           response.write(
             `id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`,
           );
+          if (live && response.writableLength > 1024 * 1024) response.destroy();
+        };
+        for (const event of record.journal.after(after)) write(event);
+        // Snapshot reads retain their original finite-response contract.
+        if (
+          !live ||
+          TERMINAL_STATUSES.includes(record.status) ||
+          response.destroyed
+        ) {
+          if (!response.destroyed) response.end();
+          return;
         }
-        response.end();
+        const stream = {
+          record,
+          response,
+          timer: undefined,
+          unsubscribe: undefined,
+        };
+        stream.unsubscribe = record.journal.subscribe((event) => {
+          write(event);
+          if (TERMINAL_STATUSES.includes(record.status)) closeStream(stream);
+        });
+        // Adapter emits only update the journal; status, output, artifacts and
+        // model metadata still advance through refresh, so a live stream needs
+        // its own bounded refresh loop.
+        stream.timer = setInterval(() => {
+          void refresh(record)
+            .then(() => {
+              if (TERMINAL_STATUSES.includes(record.status))
+                closeStream(stream);
+            })
+            .catch(() => undefined);
+        }, EVENT_STREAM_REFRESH_MS);
+        stream.timer.unref?.();
+        activeStreams.add(stream);
+        response.once("close", () => closeStream(stream));
         return;
       }
-      if (request.method === "GET")
-        return json(response, 200, runPayload(record));
+      if (request.method === "GET") {
+        const raw = url.searchParams.get("afterSequence");
+        const parsed = raw === null ? undefined : Number(raw);
+        return json(
+          response,
+          200,
+          runPayload(
+            record,
+            Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : undefined,
+          ),
+        );
+      }
       return error(response, 405, "method_not_allowed", "Method not allowed.");
     } catch (cause) {
       const status =
@@ -1528,6 +1663,7 @@ export function createRemoteGatewayPlugin({
     listen: (port, host = "127.0.0.1") =>
       new Promise((resolve) => server.listen(port, host, resolve)),
     close: () => {
+      for (const stream of [...activeStreams]) closeStream(stream);
       for (const run of runs.values()) {
         run.permissionRevoked = true;
         for (const permission of run.permissionRequests?.values() || [])

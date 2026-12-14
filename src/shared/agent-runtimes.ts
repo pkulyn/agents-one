@@ -264,6 +264,8 @@ export interface AgentRuntimeCapabilities {
   artifacts: boolean;
   /** Whether the runtime accepts user attachments through the Artifact API. */
   artifactUpload?: boolean;
+  /** Whether the runtime can hand a file back with its deliver_file tool. */
+  artifactDeliver?: boolean;
   workspaceAccess: boolean;
   /** Office-pulled workspace bridge announced by the Remote Gateway. */
   officeWorkspace?: {
@@ -620,6 +622,8 @@ export interface AgentRuntimeArtifact {
   sha256?: string;
   /** Adapter-owned execution environment after independent verification. */
   sourceMachine?: string;
+  /** Display-only execution-host path; never a local open/save target. */
+  sourcePath?: string;
   /** Adapter-owned summary attached to a verified file delivery. */
   changeSummary?: string;
   /** Main-process diagnostic when a remote artifact could not be materialized. */
@@ -659,6 +663,8 @@ export interface AgentRuntimeEvent {
 }
 
 export interface AgentRuntimeRun {
+  /** Live UI facts only; not assistant text, durable reasoning or a new permission. */
+  startupStage?: "process" | "rpcReady" | "prompt" | "generating";
   /** Revision committed by Main's desktop conversation claim. */
   conversationRevision?: string;
   id: string;

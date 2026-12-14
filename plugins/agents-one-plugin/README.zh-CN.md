@@ -22,13 +22,13 @@ node --test ./test/*.test.mjs
 
 ## 安装与升级
 
-当前源码版本为 0.1.11，包仍为 private，未发布到公共 npm 注册表。可从同一源码版本打包为 tarball，再安装到自己维护的 Gateway 工程：
+当前源码版本为 0.1.14，包仍为 private，未发布到公共 npm 注册表。可从同一源码版本打包为 tarball，再安装到自己维护的 Gateway 工程：
 
 ```powershell
 cd <repo>\plugins\agents-one-plugin
 npm.cmd pack
 # 将生成的 tgz 复制到你的 Gateway 工程目录，再在该目录执行：
-npm.cmd install .\agents-one-plugin-sdk-0.1.11.tgz
+npm.cmd install .\agents-one-plugin-sdk-0.1.14.tgz
 ```
 
 `agents-one-plugin.manifest.json` 声明该包支持的协议与安全约束。升级插件后应重新执行 `agents-one-plugin-verify`、插件自身回归和目标智能体的真实对话/工具/工作区验收；只有破坏性协议变更才升级到 v2。
@@ -201,15 +201,16 @@ const result = await adapter.run({ input: "分析当前项目", runId: "run_123"
 
 CLI 的原始事件格式由对应 mapper 负责。没有结构化事件时，保留原始记录，不得伪造思考或工具调用。
 
-CLI Adapter 只以参数数组启动进程，不调用 Shell，也不替换 CLI 的工具、模型或工作区权限。默认诊断日志会脱敏并限制数量；不要将原始 stdout、stderr 或环境变量直接回传给桌面 UI。
+CLI Adapter 只以参数数组启动进程，不调用 Shell，也不替换 CLI 的工具、模型或工作区权限。默认诊断日志会遮蔽凭据（Token/Cookie/密码），但保留真实文件路径，因为接入的是用户自己的设备，桌面需要用这些路径核对与后续管理文档；不要将原始 stdout、stderr 或环境变量直接回传给桌面 UI。
 
 ## 契约与安全
 
 - 远程侧遵循 `docs/AGENTS_ONE_REMOTE_GATEWAY_V1.md`。
 - 事件字段遵循 `docs/AGENT_EVENT_STREAM_V1.md`。
 - 插件实现与验收要求见 `docs/AGENT_EVENT_STREAM_PLUGIN_GUIDE.md`。
-- 只上传用户可理解的推理摘要，禁止原始思维链、Token、Cookie、环境变量、绝对路径及完整敏感文件内容。
+- 只上传用户可理解的推理摘要，禁止原始思维链、Token、Cookie、环境变量及完整敏感文件内容。文件路径按用户要求保留真实值。
 - 真实文件、代码变更和测试报告才是 artifact；普通最终答复不是 artifact。
+- Host 管理的 CLI Adapter 默认注入 `deliver_file` 工具：办公项目文件走桌面 `workspace.deliver` 直接生成真实路径卡片，执行主机上的文件由 Host 发布为 artifact 后下载为卡片。适配器只负责把该工具暴露给模型，不应自行粘贴整篇文档。
 - 若需要桌面端“上传附件”，适配器必须实现 `uploadArtifact(input, context)`；SDK 会暴露 `POST /artifacts`，并在 `/runs` 的 `input.artifactIds` 中传入不可变附件 ID。
 - 若需要桌面端显示远端生成的图片/文件，适配器可实现 `getArtifact(artifactId, context)`，或使用运行上下文的 `publishArtifact`；SDK 会暴露 `GET /artifacts/{artifactId}`，返回元数据及 `contentBase64`。
 - SDK v0.1.2 支持通过 `startRun` 上下文中的 `publishArtifact({ name, mime, bytes })` 发布输出文件；它会自动计算 SHA-256、登记运行产物、写入 `artifact.created` 并提供下载接口。Connector 仍须把该回调接入远端智能体的真实工具系统。

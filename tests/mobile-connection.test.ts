@@ -221,10 +221,10 @@ describe("desktop mobile connection", () => {
       "http://connect.example/mobile-web/",
       "https://other.example/mobile-web/",
       "https://connect.example:8443/mobile-web/",
-      Object.assign(new URL("https://connect.example/mobile-web/"), {
-        username: "fixture",
-        password: "synthetic",
-      }).href,
+      new URL("/mobile-web/", "https://connect.example").href.replace(
+        "//",
+        "//user:password@",
+      ),
       "https://@connect.example/mobile-web/",
       "https://connect.example/mobile-web",
       "https://connect.example/MOBILE-WEB/",

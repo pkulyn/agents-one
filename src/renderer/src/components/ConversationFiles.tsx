@@ -28,7 +28,39 @@ interface FileEntry {
   info: ConversationFileInfo | null;
   name: string;
   summary?: string;
+  sourceMachine?: string;
+  sourcePath?: string;
+  sha256?: string;
+  size?: number;
+  relativePath?: string;
 }
+// Keep the old references for inline links. A verified explicit delivery
+// supersedes only its anonymous write echo, never a second named source.
+function visibleCard(
+  entry: FileEntry,
+  _: number,
+  entries: FileEntry[],
+): boolean {
+  if (!entry.ref.artifactId) return false;
+  if (
+    entry.sourcePath ||
+    entry.relativePath ||
+    entry.sourceMachine ||
+    !entry.sha256 ||
+    entry.size === undefined
+  )
+    return true;
+  return !entries.some(
+    (other) =>
+      other.ref.artifactId &&
+      other.info &&
+      other.sourcePath &&
+      other.name === entry.name &&
+      other.size === entry.size &&
+      other.sha256 === entry.sha256,
+  );
+}
+
 const Files = createContext<FileEntry[]>([]);
 const FileScope = createContext(false);
 const nameOf = (path: string): string => path.split(/[\\/]/).pop() || path;
@@ -155,11 +187,18 @@ function FileCard({ entry }: { entry: FileEntry }): React.JSX.Element {
         <small>{t("chat.files.unavailable")}</small>
       </div>
     );
+  const provenance = [
+    entry.sourceMachine,
+    entry.sourcePath,
+    entry.sha256 ? `SHA-256: ${entry.sha256}` : undefined,
+  ]
+    .filter(Boolean)
+    .join("\n");
   const ext = entry.name.split(".").pop()?.toUpperCase() || "FILE";
   return (
     <div
       className="chat-delivered-file"
-      title={entry.info.path}
+      title={provenance || entry.info.path}
       onContextMenu={(event) => {
         event.preventDefault();
         act("menu");
@@ -199,6 +238,7 @@ function FileCard({ entry }: { entry: FileEntry }): React.JSX.Element {
               {entry.info.size < 1024
                 ? entry.info.size + " B"
                 : (entry.info.size / 1024).toFixed(1) + " KB"}
+              {entry.sourceMachine ? ` · ${entry.sourceMachine}` : ""}
             </small>
           </span>
         </button>
@@ -243,14 +283,29 @@ export function ConversationFiles({
           (artifact.kind === "file" || artifact.kind === "final") &&
           artifact.id,
       )
-      .map(({ id, kind, label, changeSummary, sha256, size }) => ({
-        id,
-        kind,
-        label,
-        changeSummary,
-        sha256,
-        size,
-      })),
+      .map(
+        ({
+          id,
+          kind,
+          label,
+          changeSummary,
+          sha256,
+          size,
+          sourceMachine,
+          sourcePath,
+          relativePath,
+        }) => ({
+          id,
+          kind,
+          label,
+          changeSummary,
+          sha256,
+          size,
+          sourceMachine,
+          sourcePath,
+          relativePath,
+        }),
+      ),
   });
   const candidates = useMemo(() => {
     const snapshot = JSON.parse(candidateKey) as Delivery & { content: string };
@@ -265,6 +320,11 @@ export function ConversationFiles({
         name: a.label,
         info: null,
         summary: a.changeSummary,
+        sourceMachine: a.sourceMachine,
+        sourcePath: a.sourcePath,
+        sha256: a.sha256,
+        size: a.size,
+        relativePath: a.relativePath,
       }));
     for (const match of findDocumentReferences(snapshot.content)) {
       if (entries.some((e) => e.ref.path && samePath(e.ref.path, match.path)))
@@ -315,14 +375,12 @@ export function ConversationFiles({
         {children}
         {ready && entries.some((e) => e.ref.artifactId) && (
           <div className="chat-document-list">
-            {entries
-              .filter((e) => e.ref.artifactId)
-              .map((entry, index) => (
-                <FileCard
-                  key={entry.ref.artifactId || entry.ref.path || index}
-                  entry={entry}
-                />
-              ))}
+            {entries.filter(visibleCard).map((entry, index) => (
+              <FileCard
+                key={entry.ref.artifactId || entry.ref.path || index}
+                entry={entry}
+              />
+            ))}
           </div>
         )}
         {diffs.map((diff, index) => {

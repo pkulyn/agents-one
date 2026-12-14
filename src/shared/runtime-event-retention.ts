@@ -23,10 +23,27 @@ export function retainRuntimeEvents(
     }
     return true;
   });
-  const tail = evidence.slice(-limit);
+
   const initialReasoning = evidence.find(
     (event) => event.type === "progress" && !event.code && event.summary.trim(),
   );
+  // A legacy Host can send hundreds of token-sized progress events. Once
+  // plain answer fragments are gone, trim progress before evicting tool pairs.
+  const tail = evidence
+    .filter((event, index) => {
+      if (
+        overflow > 0 &&
+        index !== evidence.length - 1 &&
+        event !== initialReasoning &&
+        event.type === "progress" &&
+        !event.tool
+      ) {
+        overflow--;
+        return false;
+      }
+      return true;
+    })
+    .slice(-limit);
   // Keep the newest terminal/status event even for a one-event budget.
   if (limit > 1 && initialReasoning && !tail.includes(initialReasoning)) {
     return [initialReasoning, ...tail.slice(1)];

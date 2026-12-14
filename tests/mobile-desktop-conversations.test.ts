@@ -319,8 +319,16 @@ describe("profile-bound original desktop source repository", () => {
       content: "Tool result: read_file",
     });
     expect(source.projectId).toBe("project-1");
+    const platform = rows
+      .flatMap((row) => row.messages)
+      .filter((message) => ["platform", "original-event"].includes(message.id));
+    expect(platform).toHaveLength(2);
+    for (const message of platform) {
+      expect(message.content).toContain("D:\\internal\\file");
+      expect(message.content).toContain("[redacted]");
+    }
     expect(JSON.stringify(rows)).not.toMatch(
-      /private-key|private extension|Private chain|Private audit|internal/,
+      /private-key|private extension|Private chain|Private audit|synthetic/,
     );
     expect(rows.find((row) => row.id === "task-1")?.messages[0].id).toBe(
       "original-event",

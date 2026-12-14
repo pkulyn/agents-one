@@ -1,7 +1,7 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   officeWorkspaceScopesForPermission,
   type OfficeWorkspaceGrant,
@@ -124,6 +124,29 @@ describe("OfficeWorkspaceProcessService", () => {
     await allowedService.dispose();
   });
 
+  it("does not spawn an approved command after its Run was stopped", async () => {
+    let answer!: (allow: boolean) => void;
+    const approval = new Promise<boolean>((resolve) => {
+      answer = resolve;
+    });
+    const stopped = new OfficeWorkspaceProcessService({
+      rootPath: root,
+      providerDeviceId: "office-device",
+      approveCommand: () => approval,
+    });
+    const starting = stopped.start(
+      grant({ approvalPolicy: "command" }),
+      startRequest(),
+    );
+    await stopped.dispose();
+    answer(true);
+    await expect(starting).resolves.toMatchObject({
+      status: "denied",
+      summary: "Workspace Grant is no longer available for execution.",
+    });
+    expect((await starting).data?.executionId).toBeUndefined();
+  });
+
   it("runs a process in the Office project and returns output plus a receipt", async () => {
     const started = await service.start(grant(), startRequest());
     expect(started.status).toBe("succeeded");
@@ -191,6 +214,30 @@ describe("OfficeWorkspaceProcessService", () => {
     expect(output.receipt?.status).toBe("cancelled");
     expect(output.receipt?.signal).toBe("cancelled_by_owner");
   });
+
+  it("stops a shell descendant before it can write after cancellation", async () => {
+    const makeChild =
+      "const f=require('node:fs');f.writeFileSync('started','1');setTimeout(()=>f.writeFileSync('late','1'),2400)";
+    const exe = process.execPath.replaceAll("\\", "/");
+    const command =
+      process.platform === "win32"
+        ? `& "${exe}" -e "${makeChild}"`
+        : `"${exe}" -e "${makeChild}"`;
+    const started = await service.start(grant(), startRequest({ command }));
+    expect(started.status).toBe("succeeded");
+    await vi.waitFor(
+      () => expect(existsSync(join(root, "docs", "started"))).toBe(true),
+      { timeout: 1800 },
+    );
+    if (process.platform === "win32") vi.stubEnv("PATH", join(root, "no-bin"));
+    try {
+      await service.dispose();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 2600));
+    expect(existsSync(join(root, "docs", "late"))).toBe(false);
+  }, 9_000);
 
   it("rejects a foreign Grant and an escaped cwd", async () => {
     const foreign = await service.start(

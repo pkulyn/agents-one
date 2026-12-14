@@ -13,6 +13,15 @@ interface PendingRequest {
   timer: ReturnType<typeof setTimeout>;
 }
 
+export interface TunnelSubscriptionHandlers {
+  onEvent: (event: unknown, sequence: number) => void;
+  onEnd: (reason: "completed" | "closed" | "error") => void;
+}
+
+interface TunnelSubscription extends TunnelSubscriptionHandlers {
+  runId: string;
+}
+
 const MAX_PENDING_REQUESTS = 64;
 const DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
 const DEFAULT_HEARTBEAT_MS = 20_000;
@@ -26,8 +35,11 @@ export class ConnectTunnelClient {
   private socket: WebSocket | undefined;
   private connectPromise: Promise<void> | undefined;
   private readonly pending = new Map<string, PendingRequest>();
+  private readonly subscriptions = new Map<string, TunnelSubscription>();
   private heartbeat: ReturnType<typeof setInterval> | undefined;
   private closed = false;
+  /** Advertised by Connect; older deployments reject subscribe frames. */
+  private supportsSubscriptions = false;
 
   constructor(
     private readonly options: {
@@ -82,8 +94,63 @@ export class ConnectTunnelClient {
     });
   }
 
+  /**
+   * Follow a Run's live event stream. The Gateway pushes each event as it
+   * happens, so the desktop no longer has to poll for progress.
+   */
+  subscribe(
+    runId: string,
+    afterSequence: number,
+    handlers: TunnelSubscriptionHandlers,
+  ): { unsubscribe: () => void } {
+    const subscriptionId = `sub_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+    this.subscriptions.set(subscriptionId, { ...handlers, runId });
+    const unsubscribe = (): void => {
+      if (!this.subscriptions.delete(subscriptionId)) return;
+      if (this.socket?.readyState !== WebSocket.OPEN) return;
+      try {
+        this.socket.send(
+          JSON.stringify({
+            type: "unsubscribe",
+            subscriptionId,
+            runtimeId: this.options.runtimeId,
+          }),
+        );
+      } catch {
+        // The socket is closing; the Connector drops the stream on close.
+      }
+    };
+    void this.ensureConnected()
+      .then(() => {
+        if (!this.supportsSubscriptions) {
+          if (this.subscriptions.delete(subscriptionId))
+            handlers.onEnd("error");
+          return;
+        }
+        if (!this.subscriptions.has(subscriptionId)) return;
+        this.socket?.send(
+          JSON.stringify({
+            type: "subscribe",
+            subscriptionId,
+            runtimeId: this.options.runtimeId,
+            runId,
+            ...(Number.isSafeInteger(afterSequence) && afterSequence > 0
+              ? { afterSequence }
+              : {}),
+          }),
+        );
+      })
+      .catch(() => {
+        if (this.subscriptions.delete(subscriptionId)) handlers.onEnd("error");
+      });
+    return { unsubscribe };
+  }
+
   close(): void {
     this.closed = true;
+    for (const subscription of this.subscriptions.values())
+      subscription.onEnd("closed");
+    this.subscriptions.clear();
     if (this.heartbeat) clearInterval(this.heartbeat);
     this.heartbeat = undefined;
     this.socket?.close();
@@ -94,6 +161,8 @@ export class ConnectTunnelClient {
   }
 
   private ensureConnected(): Promise<void> {
+    if (this.closed)
+      return Promise.reject(new Error("Agents One Connect tunnel closed."));
     if (this.socket?.readyState === WebSocket.OPEN && !this.connectPromise)
       return Promise.resolve();
     if (this.connectPromise) return this.connectPromise;
@@ -165,12 +234,42 @@ export class ConnectTunnelClient {
             socket.close();
             return;
           }
+          const capabilities = frame.capabilities as
+            | { subscriptions?: boolean }
+            | undefined;
+          this.supportsSubscriptions = capabilities?.subscriptions === true;
           if (ready) return;
           ready = true;
           clearTimeout(connectTimeout);
           this.connectPromise = undefined;
           this.startHeartbeat();
           resolve();
+          return;
+        }
+        if (
+          frame.type === "event" ||
+          frame.type === "event_end" ||
+          frame.type === "subscribe_error"
+        ) {
+          const subscriptionId = String(frame.subscriptionId || "");
+          const subscription = this.subscriptions.get(subscriptionId);
+          if (!subscription) return;
+          if (frame.type === "event") {
+            subscription.onEvent(
+              frame.event,
+              typeof frame.sequence === "number" &&
+                Number.isSafeInteger(frame.sequence)
+                ? frame.sequence
+                : 0,
+            );
+            return;
+          }
+          this.subscriptions.delete(subscriptionId);
+          subscription.onEnd(
+            frame.type === "event_end" && frame.reason !== "error"
+              ? "completed"
+              : "error",
+          );
           return;
         }
         if (frame.type !== "response" || typeof frame.requestId !== "string")
@@ -222,6 +321,9 @@ export class ConnectTunnelClient {
       pending.reject(error);
     }
     this.pending.clear();
+    for (const subscription of this.subscriptions.values())
+      subscription.onEnd("closed");
+    this.subscriptions.clear();
   }
 }
 
@@ -259,6 +361,41 @@ export function requestConnectTunnelJson(
     clients.set(key, client);
   }
   return client.request(path, init, input.timeoutMs);
+}
+
+/** Subscribe to a Run's live events on the shared socket for this route. */
+export function subscribeConnectTunnelEvents(
+  input: {
+    endpoint: string;
+    runtimeId: string;
+    gatewayToken: string;
+    timeoutMs?: number;
+  },
+  runId: string,
+  afterSequence: number,
+  handlers: TunnelSubscriptionHandlers,
+): { unsubscribe: () => void } {
+  const key = JSON.stringify([
+    input.endpoint,
+    input.runtimeId,
+    input.gatewayToken,
+  ]);
+  let client = clients.get(key);
+  if (!client) {
+    const url = new URL(input.endpoint);
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    url.pathname = "/connect/v1/tunnel";
+    client = new ConnectTunnelClient({
+      wsUrl: url.toString(),
+      runtimeId: input.runtimeId,
+      gatewayToken: input.gatewayToken,
+      onClosed: () => {
+        if (clients.get(key) === client) clients.delete(key);
+      },
+    });
+    clients.set(key, client);
+  }
+  return client.subscribe(runId, afterSequence, handlers);
 }
 
 export function closeAllConnectTunnels(): void {

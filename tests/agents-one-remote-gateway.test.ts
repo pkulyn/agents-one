@@ -307,6 +307,97 @@ describe("Agents One Remote Gateway run contract", () => {
     ).rejects.toThrow("超过 4 MiB 上限");
   });
 
+  it("queries legacy Connect with a bare Run path even after seeing a cursor", async () => {
+    const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    let observedPath;
+    server.on("connection", (socket) => {
+      socket.on("message", (raw) => {
+        const frame = JSON.parse(raw.toString());
+        if (frame.type === "hello") {
+          socket.send(JSON.stringify({ type: "hello_ack", state: "online" }));
+        } else if (frame.type === "request") {
+          observedPath = frame.path;
+          if (frame.path !== "/runs/run-1") return socket.close(4000);
+          socket.send(
+            JSON.stringify({
+              type: "response",
+              requestId: frame.requestId,
+              status: 200,
+              body: { id: "run-1", status: "succeeded", lastSequence: 12 },
+            }),
+          );
+        }
+      });
+    });
+    try {
+      await once(server, "listening");
+      const address = server.address();
+      if (typeof address === "string" || !address)
+        throw new Error("Missing loopback port.");
+      const endpoint = `http://127.0.0.1:${address.port}`;
+      await expect(
+        getAgentsOneRemoteGatewayRun(
+          { endpoint, connect: { endpoint, runtimeId: "legacy-runtime" } },
+          "run-1",
+          { bearerToken: "fixture-token" },
+          { afterSequence: 4 },
+        ),
+      ).resolves.toMatchObject({
+        id: "run-1",
+        status: "succeeded",
+        lastSequence: 12,
+      });
+      expect(observedPath).toBe("/runs/run-1");
+    } finally {
+      for (const socket of server.clients) socket.terminate();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("asks for events after a cursor and merges them with known events", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          id: "run-1",
+          status: "running",
+          lastSequence: 4,
+          events: [
+            {
+              id: "evt_4",
+              type: "tool.completed",
+              sequence: 4,
+              createdAt: 4,
+              data: { tool: { name: "read", kind: "tool" } },
+            },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+
+    const run = await getAgentsOneRemoteGatewayRun(
+      { endpoint: "https://relay.example/agents-one/v1" },
+      "run-1",
+      undefined,
+      {
+        afterSequence: 3,
+        knownEvents: [
+          {
+            id: "evt_3",
+            type: "assistant.completed",
+            sequence: 3,
+            createdAt: 3,
+            data: { text: "partial" },
+          },
+        ],
+      },
+    );
+
+    expect(String(fetchSpy.mock.calls[0][0])).toContain("afterSequence=3");
+    expect(run.lastSequence).toBe(4);
+    expect(run.events?.map((event) => event.id)).toEqual(["evt_3", "evt_4"]);
+  });
+
   it("recognizes an SDK-backed Gateway without changing its runtime contract", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       new Response(

@@ -1,3 +1,4 @@
+import { MAX_PDF_INPUT_BYTES } from "../shared/attachments";
 import {
   mkdirSync,
   writeFileSync,
@@ -91,6 +92,14 @@ export function stageAttachment(
   base64Bytes: string,
 ): string {
   assertAgentsOneWritesAllowed();
+  const maxBytes = /\.pdf$/i.test(filename)
+    ? MAX_PDF_INPUT_BYTES
+    : MAX_STAGED_ATTACHMENT_BYTES;
+  if (
+    typeof base64Bytes === "string" &&
+    base64Bytes.length > 4 * Math.ceil(maxBytes / 3)
+  )
+    throw new Error(`附件不能超过 ${maxBytes / 1024 / 1024} MiB。`);
   if (
     typeof base64Bytes !== "string" ||
     !/^[A-Za-z0-9+/=\s]+$/.test(base64Bytes)
@@ -98,7 +107,7 @@ export function stageAttachment(
     throw new Error("Attachment bytes are invalid.");
   }
   const bytes = Buffer.from(base64Bytes.replace(/\s/g, ""), "base64");
-  if (!bytes.length || bytes.length > MAX_STAGED_ATTACHMENT_BYTES) {
+  if (!bytes.length || bytes.length > maxBytes) {
     throw new Error("Attachment exceeds the staging size limit.");
   }
   const sessionSegment = sanitizeSegment(sessionId || "default", "default");

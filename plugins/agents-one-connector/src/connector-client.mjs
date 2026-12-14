@@ -3,7 +3,7 @@ import WebSocket from "ws";
 import { createCredentialStore } from "./credential-store.mjs";
 
 const CONNECT_PROTOCOL_VERSION = "1.1";
-const CONNECTOR_VERSION = "0.1.0";
+const CONNECTOR_VERSION = "0.1.1";
 const RUNTIME_ID_PATTERN = /^[a-z][a-z0-9-]{1,63}$/;
 
 function normalizeRuntimeDescriptors({ runtimes, runtimeId, displayName }) {
@@ -439,6 +439,15 @@ export function openConnectorTunnel({
   const send = (frame) => {
     if (socket.readyState === 1) socket.send(JSON.stringify(frame));
   };
+  // Live event subscriptions opened by the Desktop. Each one holds a streaming
+  // fetch against the local Gateway; they are aborted on unsubscribe or close.
+  const subscriptions = new Map();
+  const closeSubscription = (subscriptionId) => {
+    const active = subscriptions.get(subscriptionId);
+    if (!active) return;
+    subscriptions.delete(subscriptionId);
+    active.controller.abort();
+  };
   socket.on("open", () => {
     send({
       type: "hello",
@@ -480,6 +489,71 @@ export function openConnectorTunnel({
     if (frame.type === "heartbeat_ack") return;
     if (frame.type === "event") {
       await onEvent?.(frame);
+      return;
+    }
+    if (frame.type === "unsubscribe") {
+      const active = subscriptions.get(frame.subscriptionId);
+      if (active?.runtimeId === frame.runtimeId)
+        closeSubscription(frame.subscriptionId);
+      return;
+    }
+    if (frame.type === "subscribe") {
+      const runtimeId = frame.runtimeId || credentials.runtimeId;
+      const runtime = credentials.runtimes.find(
+        (item) => item.runtimeId === runtimeId,
+      );
+      const handler =
+        runtimeAdapters?.[runtimeId] ||
+        (credentials.runtimes.length === 1 && typeof onRequest === "function"
+          ? onRequest
+          : undefined);
+      const end = (reason) =>
+        send({
+          type: "event_end",
+          subscriptionId: frame.subscriptionId,
+          runtimeId,
+          runId: frame.runId,
+          ...(reason ? { reason } : {}),
+        });
+      if (
+        !runtime ||
+        runtime.enabled === false ||
+        typeof handler?.subscribe !== "function"
+      ) {
+        end("error");
+        return;
+      }
+      closeSubscription(frame.subscriptionId);
+      const controller = new AbortController();
+      const active = { controller, runtimeId };
+      subscriptions.set(frame.subscriptionId, active);
+      const owns = () => subscriptions.get(frame.subscriptionId) === active;
+      try {
+        await handler.subscribe({
+          runId: frame.runId,
+          runtimeId,
+          afterSequence: frame.afterSequence,
+          signal: controller.signal,
+          onEvent: (event) => {
+            if (!owns()) return;
+            send({
+              type: "event",
+              subscriptionId: frame.subscriptionId,
+              runtimeId,
+              runId: frame.runId,
+              sequence: Number.isSafeInteger(event?.sequence)
+                ? event.sequence
+                : 0,
+              event,
+            });
+          },
+        });
+        if (owns()) end();
+      } catch {
+        if (owns()) end("error");
+      } finally {
+        if (owns()) subscriptions.delete(frame.subscriptionId);
+      }
       return;
     }
     if (frame.type !== "request") return;
@@ -542,6 +616,8 @@ export function openConnectorTunnel({
   socket.on("error", failBeforeReady);
   socket.on("close", (code, reason) => {
     if (heartbeat) clearInterval(heartbeat);
+    for (const subscriptionId of [...subscriptions.keys()])
+      closeSubscription(subscriptionId);
     failBeforeReady(
       new Error(`Connector tunnel closed (${code}): ${reason.toString()}`),
     );

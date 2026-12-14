@@ -20,6 +20,44 @@ beforeEach(() => {
     },
   });
 });
+it("shows a remote delivery's provenance without taking authority from its source path", async () => {
+  const source = "C:/WinPC/default-workspace/fixture.md";
+  const checksum = "f".repeat(64);
+  const { container } = render(
+    <ConversationFiles
+      delivery={{
+        ...delivery,
+        artifacts: [
+          {
+            kind: "file",
+            id: "remote-1",
+            label: "fixture.md",
+            sourceMachine: "WinPC",
+            sourcePath: source,
+            sha256: checksum,
+          },
+        ],
+      }}
+      content="Delivered"
+    >
+      Delivered
+    </ConversationFiles>,
+  );
+  await waitFor(() =>
+    expect(container.querySelector(".chat-delivered-file")).not.toBeNull(),
+  );
+  expect(container.querySelector(".chat-delivered-file")).toHaveAttribute(
+    "title",
+    `WinPC\n${source}\nSHA-256: ${checksum}`,
+  );
+  fireEvent.click(screen.getByRole("button", { name: /fixture.md/ }));
+  expect(window.agentsOneAPI.conversationFileAction).toHaveBeenCalledWith(
+    { conversationId: "c", messageId: "m", artifactId: "remote-1" },
+    "open",
+    expect.any(Object),
+  );
+});
+
 describe("delivered documents", () => {
   it("keeps list structure, renders clickable references without delivery cards, and routes the native menu to the same reply", async () => {
     const content = "1. 已完成文件：`" + path + "`\n2. 其他说明不变。";
@@ -231,4 +269,37 @@ describe("legacy remote artifact kinds", () => {
       artifactId: "artifact-1",
     });
   });
+});
+
+it("hides only the anonymous echo of a matching explicit delivery", async () => {
+  const file = {
+    kind: "file" as const,
+    label: "brief.md",
+    sha256: "1".repeat(64),
+    size: 22,
+  };
+  const { container } = render(
+    <ConversationFiles
+      delivery={{
+        ...delivery,
+        artifacts: [
+          { ...file, id: "copy" },
+          {
+            ...file,
+            id: "source",
+            sourcePath: "C:/brief.md",
+            sourceMachine: "WinPC",
+          },
+          { ...file, id: "other", sha256: "2".repeat(64) },
+        ],
+      }}
+      content="test"
+    >
+      test
+    </ConversationFiles>,
+  );
+  await waitFor(() =>
+    expect(container.querySelectorAll(".chat-delivered-file")).toHaveLength(2),
+  );
+  expect(container.querySelector('[title*="WinPC"]')).not.toBeNull();
 });

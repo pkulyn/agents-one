@@ -98,6 +98,7 @@ export function originalRunReferences(
   });
 }
 export interface MobileRunReadRepository {
+  live?(row: SourceConversation): Promise<Json | undefined>;
   sync(): Promise<void>;
   list(): Json[];
   get(id: string): Json | undefined;
@@ -135,6 +136,48 @@ export class OriginalMobileRunRepository implements MobileRunReadRepository {
       })
       .catch(() => {});
     return work;
+  }
+  // Focused activity never walks unrelated historical Runs, rehydrates their
+  // gateways, or mutates the original-run cursor/snapshot cache.
+  async live(row: SourceConversation): Promise<Json | undefined> {
+    this.source.guard();
+    const [id] = row.activeRunIds;
+    if (
+      !id ||
+      row.activeRunIds.length !== 1 ||
+      row.sourceKind !== "runtime_conversation" ||
+      (await this.ledger.execution(id))
+    )
+      return;
+    const native = await this.source.native(id);
+    this.source.guard();
+    if (
+      !native ||
+      native.id !== id ||
+      native.runtimeId !== row.runtimeId ||
+      native.status !== "running"
+    )
+      return;
+    const owners = this.source
+      .conversations()
+      .filter((c) => c.activeRuntimeRunId === id);
+    if (
+      owners.length !== 1 ||
+      owners[0].id !== row.id ||
+      owners[0].runtimeId !== row.runtimeId
+    )
+      return;
+    return {
+      runId: id,
+      conversationId: row.id,
+      runtimeId: row.runtimeId,
+      status: native.userActionRequired ? "review_required" : "running",
+      startedAt: time(native.startedAt),
+      lastRunEventSeq: "0",
+      activity: projectMobileRunActivity(native.events),
+      artifacts: [],
+      allowedActions: this.controlAvailable() ? ["read", "cancel"] : ["read"],
+    };
   }
   private async refresh(): Promise<void> {
     this.source.guard();

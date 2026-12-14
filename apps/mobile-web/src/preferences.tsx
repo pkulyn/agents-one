@@ -35,6 +35,13 @@ export function saveAlias(binding: string, value: string): string {
 }
 
 const zh: Record<string, string> = {
+  "Read document": "阅读文档",
+  "Close document": "收起文档",
+  "Loading document…": "正在读取文档…",
+  "Preview unavailable. Check the original file on the computer.":
+    "无法预览，请在电脑上检查原文件。",
+  "Showing the first part only.": "仅展示文档前半部分。",
+  "Task is active. Refreshing progress…": "任务正在执行，正在获取最新进度…",
   "Select computer": "选择电脑",
   "Authorized computer": "已授权的电脑",
   "Refresh computer": "刷新电脑",
@@ -147,8 +154,10 @@ const zh: Record<string, string> = {
   "Create task": "创建任务",
   "Execution policy": "执行策略",
   "Select a policy": "选择策略",
-  "Read-only": "只读",
-  Automatic: "自动",
+  "Read-only": "只读模式",
+  bytes: "字节",
+  Close: "关闭",
+  Autonomous: "自主模式",
   "Desktop execution": "桌面执行",
   "Full access": "完全访问",
   Inspect: "检查",

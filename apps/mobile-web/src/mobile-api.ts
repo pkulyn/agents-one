@@ -111,10 +111,27 @@ export interface Conversation {
   restrictionReason?: Enum<"RestrictionReason"> | null;
   lastRunStatus?: Enum<"RunStatus"> | null;
   recentMessages?: MessagePage;
+  liveRun?: Run;
+  documentPreview?: {
+    messageId: string;
+    sha256: string;
+    text: string;
+    truncated: boolean;
+  };
   updatedAt: string;
   allowedActions: ("read" | "advance" | "manage" | "cancel")[];
 }
+export interface DeliveryCard {
+  name: string;
+  size: number;
+  sha256: string;
+  source?: string;
+  path?: string;
+  summary?: string;
+}
 export interface Message {
+  runId?: string;
+  deliveries?: DeliveryCard[];
   id: string;
   conversationId: string;
   messageSeq: string;
@@ -395,9 +412,11 @@ export class OwnerApi {
   private readonly path: string;
   private hasComposerQuery = true;
   private hasRecentMessagesQuery = true;
+  private hasDeliveriesQuery = true;
   private hasLightBootstrap = true;
   private hasRuntimeDisplay = true;
   private hasActivityOnly = true;
+  private hasLive = true;
   constructor(
     readonly owner: Owner,
     private readonly csrf: string,
@@ -423,6 +442,29 @@ export class OwnerApi {
     signal?: AbortSignal,
     params?: Record<string, string>,
   ): Promise<ReadShapes[K]> {
+    if (
+      this.hasDeliveriesQuery &&
+      (schema === "MessagePage" ||
+        (schema === "Conversation" && params?.recentMessages === "true"))
+    ) {
+      try {
+        return decode(
+          schema,
+          await this.request(
+            suffix + query({ ...params, deliveries: "true" }),
+            { signal },
+          ),
+        );
+      } catch (error) {
+        if (
+          signal?.aborted ||
+          !(error instanceof MobileWebError) ||
+          error.code !== "invalid_input"
+        )
+          throw error;
+        this.hasDeliveriesQuery = false;
+      }
+    }
     return decode(
       schema,
       await this.request(suffix + query(params), { signal }),
@@ -434,6 +476,32 @@ export class OwnerApi {
     includeRecent = false,
   ): Promise<Conversation> {
     const suffix = `conversations/${part(id)}`;
+    if (this.hasLive) {
+      try {
+        return decode(
+          "Conversation",
+          await this.request(
+            suffix +
+              query({
+                composer: "true",
+                live: "true",
+                ...(includeRecent
+                  ? { recentMessages: "true", deliveries: "true" }
+                  : {}),
+              }),
+            { signal },
+          ),
+        );
+      } catch (e) {
+        if (
+          signal.aborted ||
+          !(e instanceof MobileWebError) ||
+          e.code !== "invalid_input"
+        )
+          throw e;
+        this.hasLive = false;
+      }
+    }
     if (includeRecent && this.hasRecentMessagesQuery) {
       try {
         return await this.read("Conversation", suffix, signal, {

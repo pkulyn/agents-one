@@ -2,6 +2,7 @@ import {
   type Attachment,
   MAX_ATTACHMENTS_PER_MESSAGE,
   MAX_IMAGE_INPUT_BYTES,
+  MAX_PDF_INPUT_BYTES,
   MAX_IMAGE_TARGET_BYTES,
   MAX_TEXT_BYTES,
   isImageMime,
@@ -454,6 +455,14 @@ export async function processFiles(
     // A picked File is explicit user input, but its renderer-exposed path is
     // not a durable main-process capability. Always stage bytes first so a
     // Runtime can never be pointed at an arbitrary renderer-supplied path.
+    if (/\.pdf$/i.test(name) && file.size > MAX_PDF_INPUT_BYTES) {
+      errors.push({
+        code: "read-failed",
+        filename: name,
+        detail: "PDF 超过 50 MiB，请拆分后发送。",
+      });
+      continue;
+    }
     let path = "";
     try {
       const base64 = await readAsBase64(file);

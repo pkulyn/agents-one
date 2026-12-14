@@ -16,6 +16,16 @@ export interface MobileScheduleReadRepository {
   ): ReturnType<typeof previewTaskSchedule>;
 }
 
+/** Schedule summaries are not conversation attachment evidence. */
+function scheduleSummary(value: string): string {
+  return publicPlatformText(value)
+    .replace(/(?:[A-Za-z]:[\\/]|\\\\)[^\s"'<>]+/g, "[local path]")
+    .replace(
+      /\/(?:Users|home|tmp|var|etc|private|mnt|opt|root)\/[^\s"'<>]+/g,
+      "[local path]",
+    );
+}
+
 function fail(code: string, status = 409): never {
   throw Object.assign(Error(code), { code, status });
 }
@@ -141,7 +151,7 @@ export class DesktopMobileScheduleReadRepository implements MobileScheduleReadRe
         ? {}
         : { completedAt: iso(run.completedAt) }),
       ...(typeof run.summary === "string"
-        ? { summary: publicPlatformText(run.summary).slice(0, 1000) }
+        ? { summary: scheduleSummary(run.summary).slice(0, 1000) }
         : {}),
     };
     try {

@@ -109,7 +109,14 @@ function baseEnvironment(extra?: Record<string, string>): NodeJS.ProcessEnv {
   for (const [key, value] of Object.entries(extra || {})) {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || value.includes("\0"))
       throw new Error("Workspace environment variable is invalid.");
-    env[key] = value;
+    if (process.platform !== "win32" || key.toUpperCase() !== "PATHEXT") {
+      env[key] = value;
+    }
+  }
+  // PowerShell uses PATHEXT to identify native applications. Without it, a
+  // launched .exe can outlive its shell even for an ordinary foreground call.
+  if (process.platform === "win32") {
+    env.PATHEXT = process.env.PATHEXT || ".COM;.EXE;.BAT;.CMD";
   }
   return env;
 }
@@ -152,6 +159,7 @@ function shellCommand(request: OfficeWorkspaceProcessStartRequest): {
  */
 export class OfficeWorkspaceProcessService {
   private readonly executions = new Map<string, ExecutionRecord>();
+  private disposed = false;
   private readonly now: () => number;
   private readonly maxOutputBytes: number;
   private readonly maxExecutionMs: number;
@@ -167,6 +175,8 @@ export class OfficeWorkspaceProcessService {
     request: OfficeWorkspaceProcessStartRequest,
   ): Promise<OfficeWorkspaceResult> {
     try {
+      if (this.disposed)
+        throw new Error("Workspace process service was stopped.");
       if (!isOfficeWorkspaceGrantActive(grant, this.now()))
         throw new Error("Workspace Grant has expired or was revoked.");
       if (request.grantId !== grant.grantId)
@@ -205,6 +215,12 @@ export class OfficeWorkspaceProcessService {
           "The Office user denied this command.",
         );
       }
+      // An approval dialog can outlive its Run. Do not spawn if cancellation
+      // or expiry happened while awaiting the user's answer.
+      if (this.disposed || !isOfficeWorkspaceGrantActive(grant, this.now()))
+        throw new Error(
+          "Workspace Grant is no longer available for execution.",
+        );
       const env = baseEnvironment(request.envAllowlist);
       const { executable, args } = shellCommand(request);
       const executionId = `workspace-exec-${randomUUID()}`;
@@ -367,7 +383,9 @@ export class OfficeWorkspaceProcessService {
     if (record.status === "running") {
       record.status = "cancelled";
       record.terminationReason = reason;
-      await terminateProcessTree(record.child);
+      await terminateProcessTree(record.child, {
+        detached: process.platform !== "win32",
+      });
       await record.settled;
       record.endedAt ||= new Date(this.now()).toISOString();
     }
@@ -428,6 +446,7 @@ export class OfficeWorkspaceProcessService {
   }
 
   async dispose(): Promise<void> {
+    this.disposed = true;
     const ids = [...this.executions.values()]
       .filter((record) => record.status === "running")
       .map((record) => record.executionId);

@@ -58,7 +58,11 @@ export function resolveWorkspaceToolPath(root, path, allowMissing) {
 
 const MAX_ARTIFACT_BYTES = 4 * 1024 * 1024;
 
-export function readWorkspaceArtifact(cwd, path) {
+export function readWorkspaceArtifact(
+  cwd,
+  path,
+  maxBytes = MAX_ARTIFACT_BYTES,
+) {
   if (!resolveWorkspaceToolPath(cwd, path, false)) return undefined;
   let fd;
   try {
@@ -72,7 +76,7 @@ export function readWorkspaceArtifact(cwd, path) {
       state.dev !== current.dev ||
       state.ino !== current.ino ||
       state.size === 0 ||
-      state.size > MAX_ARTIFACT_BYTES
+      state.size > maxBytes
     )
       return undefined;
     const content = Buffer.alloc(state.size + 1);

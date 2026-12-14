@@ -21,6 +21,7 @@ class GeneratedContractTest {
         json.decodeFromJsonElement<Project>(objects["Project"]!!)
         json.decodeFromJsonElement<ExecutionPolicy>(objects["ExecutionPolicy"]!!)
         json.decodeFromJsonElement<Conversation>(objects["Conversation"]!!)
+        json.decodeFromJsonElement<DeliveryCard>(objects["DeliveryCard"]!!)
         json.decodeFromJsonElement<Message>(objects["Message"]!!)
         json.decodeFromJsonElement<Turn>(objects["Turn"]!!)
         json.decodeFromJsonElement<Artifact>(objects["Artifact"]!!)

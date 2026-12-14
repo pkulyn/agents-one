@@ -112,7 +112,8 @@ export type OfficeWorkspaceFileOperation =
   | "workspace.search"
   | "workspace.write"
   | "workspace.move"
-  | "workspace.delete";
+  | "workspace.delete"
+  | "workspace.deliver";
 
 export type OfficeWorkspaceGitOperation =
   | "workspace.git.read"
@@ -147,6 +148,10 @@ export interface OfficeWorkspaceFileRequest extends OfficeWorkspaceEnvelope {
   expectedSha256?: string;
   encoding?: "utf8" | "base64";
   query?: string;
+  /** Display name the Runtime asked the desktop to show for a delivery. */
+  label?: string;
+  /** One-line note the Runtime attached to a delivery. */
+  summary?: string;
   /** Restrict search to files whose project-relative path matches this glob. */
   glob?: string;
   /** Treat query as a JavaScript regular expression instead of a literal. */
@@ -207,8 +212,13 @@ export interface OfficeWorkspaceResult {
   summary: string;
   data?: {
     path?: string;
+    /** Real Office path, so the desktop can show and reopen the document. */
+    absolutePath?: string;
     destinationPath?: string;
     content?: string;
+    /** Set when `content` is base64 rather than UTF-8 text. */
+    encoding?: "utf8" | "base64";
+    name?: string;
     sha256?: string;
     bytes?: number;
     entries?: Array<{
@@ -290,6 +300,7 @@ export const OFFICE_WORKSPACE_OPERATIONS: readonly OfficeWorkspaceOperation[] =
     "workspace.write",
     "workspace.move",
     "workspace.delete",
+    "workspace.deliver",
     "workspace.git.read",
     "workspace.git.write",
     "workspace.process.start",

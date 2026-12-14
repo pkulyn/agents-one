@@ -45,6 +45,8 @@ import {
   Cloud,
   GitBranch,
   Monitor,
+  ShieldQuestionMark,
+  ShieldX,
   ShieldCheck,
   Users,
 } from "lucide-react";
@@ -833,57 +835,23 @@ function appendArtifacts(
   return [...byId.values()].slice(-200);
 }
 
-function redactLocalWorkspaceReference(
-  value: string,
-  projectFolder?: string,
-  hideAllLocalPaths = false,
-): string {
-  let redacted = value;
-  if (projectFolder) {
-    const normalizedRoot = projectFolder.replace(/[\\/]+$/, "");
-    if (normalizedRoot) {
-      const escapedRoot = normalizedRoot.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      redacted = redacted.replace(
-        new RegExp(escapedRoot.replace(/\\\\/g, "[\\\\/]"), "gi"),
-        "<本地项目>",
-      );
-    }
-  }
-  // A handoff can carry an implementation contract generated before the
-  // evidence bundle. Never forward a Windows local path to a remote role.
-  return hideAllLocalPaths
-    ? redacted.replace(/\b[A-Za-z]:[\\/][^\r\n<>|?*"]+/g, "<本地路径>")
-    : redacted;
-}
-
-function artifactEvidence(
-  artifacts: TaskCollaborationArtifact[],
-  options?: { redactProjectFolder?: string; hideAllLocalPaths?: boolean },
-): string {
+function artifactEvidence(artifacts: TaskCollaborationArtifact[]): string {
   if (!artifacts.length)
     return "当前没有 Runtime 已确认的文件、代码变更或测试结果。不得仅凭口头回复判定通过。";
-  const redact = (value: string): string =>
-    redactLocalWorkspaceReference(
-      value,
-      options?.redactProjectFolder,
-      options?.hideAllLocalPaths,
-    );
   return artifacts
     .map((artifact, index) =>
       [
         `产物 #${index + 1}（${artifact.kind === "file" ? "文件" : artifact.kind === "code_diff" ? "代码变更" : "测试结果"}）`,
         `角色：${artifact.role}`,
         `说明：${artifact.label}`,
-        artifact.path ? `路径：${redact(artifact.path)}` : "",
+        artifact.path ? `路径：${artifact.path}` : "",
         typeof artifact.size === "number" ? `大小：${artifact.size} 字节` : "",
         artifact.sourceMachine ? `来源机器：${artifact.sourceMachine}` : "",
         artifact.sha256 ? `SHA-256：${artifact.sha256}` : "",
         artifact.changeSummary
-          ? `变更摘要：${redact(artifact.changeSummary.slice(0, 1_500))}`
+          ? `变更摘要：${artifact.changeSummary.slice(0, 1_500)}`
           : "",
-        artifact.summary
-          ? `证据：${redact(artifact.summary.slice(0, 1_500))}`
-          : "",
+        artifact.summary ? `证据：${artifact.summary.slice(0, 1_500)}` : "",
       ]
         .filter(Boolean)
         .join("；"),
@@ -1104,15 +1072,7 @@ export function collaborationRolePrompt(
     )
     .map(
       (item, index) =>
-        `【${textReview ? "交接 H" + (index + 1) + " · " : ""}${item.role} 已完成】\n${
-          recipientIsRemote
-            ? redactLocalWorkspaceReference(
-                item.handoff as string,
-                projectFolder,
-                true,
-              )
-            : item.handoff
-        }`,
+        `【${textReview ? "交接 H" + (index + 1) + " · " : ""}${item.role} 已完成】\n${item.handoff}`,
     )
     .join("\n\n")
     .slice(-12_000);
@@ -1171,14 +1131,14 @@ export function collaborationRolePrompt(
     !roleIsAcceptance(recipient) &&
     collaborationSharesContext(recipient, "artifacts") &&
     visibleArtifacts.length
-      ? `\n平台交付与验证证据：\n${artifactEvidence(visibleArtifacts, recipientIsRemote ? { redactProjectFolder: projectFolder, hideAllLocalPaths: true } : undefined)}`
+      ? `\n平台交付与验证证据：\n${artifactEvidence(visibleArtifacts)}`
       : "",
     textReview
       ? "\n这是文本成果复核，没有文件实施角色。仅依据上述平台已记录的交接 H1、H2 和任务标准复核；不得声称已验证文件、哈希或执行。输出格式：\n[验收结论]\n状态：通过 / 不通过 / 需人工复核\n依据：H1、H2（仅引用实际收到的交接）\n结论：简明说明证据与限制。"
       : roleIsAcceptance(recipient)
-        ? `\n待验收的真实产物（只可据此验收）：\n${artifactEvidence(visibleArtifacts, recipientIsRemote ? { redactProjectFolder: projectFolder, hideAllLocalPaths: true } : undefined)}${
+        ? `\n待验收的真实产物（只可据此验收）：\n${artifactEvidence(visibleArtifacts)}${
             recipientIsRemote
-              ? "\n\n远程终验规则：这是平台证据审查，不是远程文件系统复查。禁止调用 read_file、bash、SSH 或任何工具重新访问本机路径；本机路径已被隐藏。带有路径、SHA-256、来源机器和变更摘要的文件产物，已经由 Agents One 桌面主进程在本机独立核验，必须直接作为可信证据使用。若实施交付和本地复核均已完成且证据契约完整，应据此输出“通过”；只有缺少平台证据或证据明确不一致时才输出“不通过”或“需人工复核”。"
+              ? "\n\n远程终验规则：这是平台证据审查，不是远程文件系统复查。产物里的路径是办公电脑上的真实路径，只用于对齐与排查；远程设备无法直接读写它，禁止声称已经自己重新读取或验证本机文件。带有路径、SHA-256、来源机器和变更摘要的文件产物，已经由 Agents One 桌面主进程在本机独立核验，必须直接作为可信证据使用。若实施交付和本地复核均已完成且证据契约完整，应据此输出“通过”；只有缺少平台证据或证据明确不一致时才输出“不通过”或“需人工复核”。"
               : ""
           }\n\n完成验收时必须用以下格式：\n[验收结论]\n状态：通过 / 不通过 / 需人工复核\n依据：#1、#2（只能引用上述真实产物编号）\n结论：简明说明。`
         : "",
@@ -1452,7 +1412,6 @@ export default function RuntimeChat({
       ? t("runtimeChat.permissions.hostFullNeedsProject")
       : t("runtimeChat.permissions.hostFullUnavailable")
     : undefined;
-  const [officeCommandApproval, setOfficeCommandApproval] = useState(false);
   const [savedAccessMode, setAccessMode] = useState<
     "auto" | "analysis" | "full_access"
   >(initialAccessMode);
@@ -1461,6 +1420,12 @@ export default function RuntimeChat({
     savedAccessMode === "full_access" && !remoteFullAccess
       ? "auto"
       : savedAccessMode;
+  const PermissionIcon =
+    accessMode === "auto"
+      ? ShieldQuestionMark
+      : accessMode === "analysis"
+        ? ShieldX
+        : ShieldCheck;
   const [permissionMenuOpen, setPermissionMenuOpen] = useState(false);
   const [taskRun, setTaskRun] = useState<AgentRuntimeRun | null>(null);
   const [retryingArtifactIds, setRetryingArtifactIds] = useState<
@@ -1521,6 +1486,8 @@ export default function RuntimeChat({
   const conversationIdRef = useRef<string | null>(initialConversationId);
   const mainOwnedRunIdsRef = useRef(new Set<string>());
   const mainObserverAliveRef = useRef(true);
+  const lastPushAtRef = useRef(0);
+  const pollWakeRef = useRef<(() => void) | null>(null);
   useEffect(() => {
     mainObserverAliveRef.current = true;
     return () => {
@@ -1872,7 +1839,7 @@ export default function RuntimeChat({
           agentIdentity: liveIdentity,
           translate: t,
         });
-        return live.some((message) => message.kind === "reasoning")
+        return live.length
           ? live
           : [
               {
@@ -1918,7 +1885,20 @@ export default function RuntimeChat({
         }),
       ];
     }
-    if (!loading || !currentRunId) return history;
+    if (!loading) return history;
+    if (!currentRunId)
+      return [
+        ...history,
+        {
+          id: `dispatch:${runId}`,
+          kind: "assistant" as const,
+          role: "agent" as const,
+          content: t("runtimeChat.progress.dispatching"),
+          pending: true,
+          agentRuntimeId: runtime.id,
+          agentName: runtime.name,
+        },
+      ];
     const liveAssignmentId = collaborationExecution?.activeAssignmentId;
     const liveRole = collaborationExecution?.roleRuns.find(
       (item) => item.assignmentId === liveAssignmentId,
@@ -1944,18 +1924,19 @@ export default function RuntimeChat({
       agentIdentity: liveIdentity,
       translate: t,
     });
-    const hasReasoning = live.some((message) => message.kind === "reasoning");
-    const liveMessages: ChatMessage[] = hasReasoning
+    const liveMessages: ChatMessage[] = live.length
       ? live
       : [
           {
-            id: `live:${currentRunId}:thinking`,
-            kind: "reasoning",
+            id: `live:${currentRunId}:stage`,
+            kind: "assistant",
             role: "agent",
-            text: t("runtimeChat.progress.preparing"),
+            pending: true,
+            content: t(
+              `runtimeChat.progress.${taskRun?.startupStage ?? "accepted"}`,
+            ),
             ...liveIdentity,
           },
-          ...live,
         ];
     return [...history, ...liveMessages];
   }, [
@@ -1967,6 +1948,8 @@ export default function RuntimeChat({
     history,
     activeTraceRuntime,
     loading,
+    runId,
+    runtime.name,
     runtime.id,
     runtimeCatalog,
     taskRun,
@@ -2372,7 +2355,10 @@ export default function RuntimeChat({
     [profile],
   );
 
-  const pollRun = useCallback(
+  // A persisted checkpoint notification and send() can both observe the
+  // same admission before startAgentRuntimeTask returns. Only one writer.
+  const pollingRuns = useRef(new Set<string>());
+  const observeRun = useCallback(
     async (runtimeRunId: string): Promise<void> => {
       if (
         conversationIdRef.current &&
@@ -2474,16 +2460,26 @@ export default function RuntimeChat({
           }
         }
         if (observed.status === "running") {
-          // Each remote poll is one tunnel round trip, so keep the idle
-          // cadence unchanged but follow the stream faster while the runtime
-          // is actively emitting output; the trace then flows smoothly
-          // instead of arriving in fixed one-second bursts.
+          // Each remote poll is one tunnel round trip. While the Gateway is
+          // pushing live events, polling only has to reconcile status and
+          // output, so it drops to a slow safety cadence; a pushed terminal
+          // state wakes it immediately.
           const progressed =
             observed.output !== previous?.output ||
             (observed.events?.length ?? 0) > (previous?.events?.length ?? 0);
-          await new Promise((resolve) =>
-            setTimeout(resolve, progressed ? 450 : 900),
-          );
+          const pushing = Date.now() - lastPushAtRef.current < 5_000;
+          const delay = pushing ? 5_000 : progressed ? 450 : 900;
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(() => {
+              pollWakeRef.current = null;
+              resolve();
+            }, delay);
+            pollWakeRef.current = () => {
+              clearTimeout(timer);
+              pollWakeRef.current = null;
+              resolve();
+            };
+          });
           continue;
         }
         const persistedConversation = conversationIdRef.current
@@ -2499,6 +2495,13 @@ export default function RuntimeChat({
         ) {
           messagesRef.current = persistedConversation.messages;
           setMessages(persistedConversation.messages);
+          setLoading(false);
+          setCurrentRunId(null);
+          return;
+        }
+        if (
+          messagesRef.current.some((m) => m.execution?.runId === observed.id)
+        ) {
           setLoading(false);
           setCurrentRunId(null);
           return;
@@ -2544,13 +2547,14 @@ export default function RuntimeChat({
           ...messagesRef.current,
           newMessage(terminalRole, terminalText, execution),
         ];
-        messagesRef.current = nextMessages;
-        setMessages(nextMessages);
+        // conversationFileInfo resolves saved message ids, not optimistic UI.
         try {
-          await persistConversation(nextMessages, {
+          const saved = await persistConversation(nextMessages, {
             runtimeSessionId: observed.sessionId || runtimeSessionIdRef.current,
             activeRuntimeRunId: null,
           });
+          messagesRef.current = saved.messages;
+          setMessages(saved.messages);
         } catch {
           const visibleMessages = [
             ...nextMessages,
@@ -2581,6 +2585,38 @@ export default function RuntimeChat({
       t,
     ],
   );
+
+  const pollRun = useCallback(
+    async (id: string) => {
+      if (pollingRuns.current.has(id)) return;
+      pollingRuns.current.add(id);
+      try {
+        await observeRun(id);
+      } finally {
+        pollingRuns.current.delete(id);
+      }
+    },
+    [observeRun],
+  );
+
+  // Live Gateway events arrive through Main instead of a poll round trip.
+  useEffect(() => {
+    const subscribe = window.agentsOneAPI.onAgentRuntimeRunUpdated;
+    if (!subscribe) return;
+    return subscribe((run) => {
+      if (cancelledRef.current) return;
+      if (taskRunRef.current?.id !== run.id) return;
+      lastPushAtRef.current = Date.now();
+      if (run.status !== "running") {
+        // The terminal commit stays in the poll path; wake it immediately.
+        pollWakeRef.current?.();
+        return;
+      }
+      const merged = mergeRuntimeRunObservation(taskRunRef.current, run);
+      taskRunRef.current = merged;
+      setTaskRun(merged);
+    });
+  }, []);
 
   useEffect(() => {
     if (
@@ -3280,7 +3316,6 @@ export default function RuntimeChat({
                       : {}),
                     mode: roleMode,
                     fullAccessConfirmed: roleMode === "full_access",
-                    officeCommandApproval: officeCommandApproval || undefined,
                     model:
                       assignedRuntime.id === runtime.id
                         ? selectedRuntimeModel || undefined
@@ -3806,7 +3841,6 @@ ${reason}`,
                 : {}),
               mode: roleMode,
               fullAccessConfirmed: roleMode === "full_access",
-              officeCommandApproval: officeCommandApproval || undefined,
               model:
                 assignedRuntime.id === runtime.id
                   ? selectedRuntimeModel || undefined
@@ -4279,7 +4313,6 @@ ${reason}`,
       runtime,
       runtimeCatalog,
       selectedRuntimeModel,
-      officeCommandApproval,
       t,
       updateActiveCollaborationRun,
       workspaceId,
@@ -5452,7 +5485,6 @@ ${reason}`,
           : {}),
         mode: resolvedAccessMode,
         fullAccessConfirmed: resolvedAccessMode === "full_access",
-        officeCommandApproval: officeCommandApproval || undefined,
         // Keep the first turn in conversation mode even before the Gateway
         // returns a resumable session id.
         conversation: true,
@@ -6263,7 +6295,7 @@ ${reason}`,
                           disabled={loading || permissionSaving}
                           onClick={() => setPermissionMenuOpen((open) => !open)}
                         >
-                          <ShieldCheck size={14} />
+                          <PermissionIcon size={16} aria-hidden="true" />
                           <span className="runtime-permission-label">
                             {accessMode === "auto"
                               ? t("runtimeChat.permissions.auto")
@@ -6283,12 +6315,32 @@ ${reason}`,
                             <button
                               type="button"
                               role="menuitemradio"
+                              aria-checked={accessMode === "analysis"}
+                              onClick={() => {
+                                void chooseAccessMode("analysis");
+                              }}
+                            >
+                              <strong>
+                                <ShieldX size={16} aria-hidden="true" />
+                                {t("runtimeChat.permissions.readOnly")}
+                              </strong>
+                              <small>
+                                {t("runtimeChat.permissions.readOnlyHint")}
+                              </small>
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitemradio"
                               aria-checked={accessMode === "auto"}
                               onClick={() => {
                                 void chooseAccessMode("auto");
                               }}
                             >
                               <strong>
+                                <ShieldQuestionMark
+                                  size={16}
+                                  aria-hidden="true"
+                                />
                                 {t("runtimeChat.permissions.auto")}
                               </strong>
                               <small>
@@ -6297,21 +6349,6 @@ ${reason}`,
                                     ? "runtimeChat.permissions.hostReadOnlyHint"
                                     : "runtimeChat.permissions.autoHint",
                                 )}
-                              </small>
-                            </button>
-                            <button
-                              type="button"
-                              role="menuitemradio"
-                              aria-checked={accessMode === "analysis"}
-                              onClick={() => {
-                                void chooseAccessMode("analysis");
-                              }}
-                            >
-                              <strong>
-                                {t("runtimeChat.permissions.readOnly")}
-                              </strong>
-                              <small>
-                                {t("runtimeChat.permissions.readOnlyHint")}
                               </small>
                             </button>
                             <button
@@ -6326,6 +6363,7 @@ ${reason}`,
                               }}
                             >
                               <strong>
+                                <ShieldCheck size={16} aria-hidden="true" />
                                 {t("runtimeChat.permissions.fullAccess")}
                               </strong>
                               <small>
@@ -6337,29 +6375,6 @@ ${reason}`,
                           </span>
                         ) : null}
                       </span>
-                    ) : null}
-                    {runtime.location === "remote" &&
-                    officeWorkspaceProcessAvailable &&
-                    hasSelectedProject &&
-                    accessMode === "full_access" ? (
-                      <details className="runtime-office-options">
-                        <summary
-                          className="runtime-permission-trigger"
-                          title={t("runtimeChat.permissions.officeOptions")}
-                        >
-                          {t("runtimeChat.permissions.officeOptions")}
-                        </summary>
-                        <label className="runtime-office-options-menu">
-                          <input
-                            type="checkbox"
-                            checked={officeCommandApproval}
-                            onChange={(event) =>
-                              setOfficeCommandApproval(event.target.checked)
-                            }
-                          />
-                          {t("runtimeChat.permissions.officeCommandApproval")}
-                        </label>
-                      </details>
                     ) : null}
                     <button
                       className="chat-model-trigger runtime-chat-model-trigger"

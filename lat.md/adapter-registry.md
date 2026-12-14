@@ -59,3 +59,9 @@ Hosts that support this advertise `permissions.nativeFullAccess: true`; older Ho
 The Gateway Host accepts input attachments without a per-vendor upload helper and removes them with the Run.
 
 Uploaded bytes stay in memory until a Run claims them, are written into a per-Run directory on the execution host, and are named in the prompt with their absolute paths. The directory is deleted when the Run reaches a terminal state. This lets remote Pi, Claude, Codex, OpenCode, and Antigravity read pasted files with their native tools without adding a per-vendor file protocol.
+
+## Remote file delivery
+
+Host-managed CLI adapters expose one `deliver_file` tool instead of a per-vendor file protocol.
+
+The tool calls a loopback, token-protected per-Run delivery bridge; a path inside the Office project becomes `workspace.deliver` so the desktop shows a card for the real document, while any other execution-host path is read, hashed and published through the Artifact API. ACP, Codex and Claude receive the bridge through their MCP/native tool configuration; Pi registers it from the Office or delivery extension, including full-access runs. Hosts advertise `artifacts.deliver` so Main can hint the tool without guessing. Delivery receipts carry the real path, size and SHA-256, and credential masking is unchanged.

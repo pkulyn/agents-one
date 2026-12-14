@@ -193,6 +193,52 @@ const body = async (value: OwnerControlRequest): Promise<Json> =>
 const items = (value: Json): Json[] => value.items as Json[];
 
 describe("real desktop conversation control routes", () => {
+  it("exposes delivery metadata only to opted-in artifact readers without changing message identity", async () => {
+    const conversations = rows();
+    conversations[0].messages.at(-1)!.execution = {
+      runId: "run-proof",
+      events: [],
+      artifacts: [
+        {
+          id: "file-1",
+          kind: "file",
+          label: "report.docx",
+          path: "D:/private/cache/secret.docx",
+          sourcePath: "D:/office/report.docx",
+          size: 36970,
+          sha256: "a".repeat(64),
+          changeSummary: "secret=do-not-send",
+          content: "never-send-bytes",
+        },
+      ],
+    };
+    writeFileSync(file(), JSON.stringify({ conversations }));
+    const req = request("/conversations/a/messages", "GET", {
+      query: { deliveries: "true" },
+    });
+    const before = items(await body(req)).at(-1)!;
+    expect(before).not.toHaveProperty("deliveries");
+    req.device.scopes.push("artifact:read");
+    const card = items(await body(req)).at(-1)!;
+    expect(card).toMatchObject({
+      ...before,
+      deliveries: [
+        { name: "report.docx", size: 36970, path: "D:/office/report.docx" },
+      ],
+    });
+    expect(JSON.stringify(card)).not.toMatch(
+      /never-send-bytes|do-not-send|private\/cache/,
+    );
+    const combined = await body(
+      request("/conversations/a", "GET", {
+        device: req.device,
+        query: { recentMessages: "true", deliveries: "true" },
+      }),
+    );
+    expect(items(combined.recentMessages as Json).at(-1)).toEqual(card);
+    req.query = {};
+    expect(items(await body(req)).at(-1)).toEqual(before);
+  });
   it("returns the same authorized 30 latest messages inline only on opt-in", async () => {
     const normal = await body(request("/conversations/a"));
     expect(normal).not.toHaveProperty("recentMessages");
@@ -1181,4 +1227,59 @@ describe("real desktop conversation control routes", () => {
       ),
     ).toEqual([]);
   });
+});
+
+it("opens one visible saved delivery only with both scopes and exact message plus digest", async () => {
+  const fixture = rows(),
+    m = fixture[0].messages.at(-1)!;
+  m.execution = {
+    runId: "run-proof",
+    events: [],
+    artifacts: [
+      {
+        kind: "file",
+        label: "test.md",
+        id: "file-1",
+        size: 12,
+        sha256: "a".repeat(64),
+      },
+    ],
+  };
+  writeFileSync(file(), JSON.stringify({ conversations: fixture }));
+  const read = vi.fn(async () => ({ text: "example text", truncated: false }));
+  const reader = new MobileConversationController(
+    repository,
+    ledger,
+    "Owner",
+    () => now,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    read,
+  );
+  const req = request("/conversations/a", "GET", {
+    query: { previewMessage: m.id, previewHash: "a".repeat(64) },
+  });
+  await expect(reader.handle(req)).rejects.toMatchObject({
+    code: "scope_denied",
+  });
+  req.device.scopes.push("artifact:read");
+  req.query.previewHash = "b".repeat(64);
+  await expect(reader.handle(req)).rejects.toMatchObject({
+    code: "resource_not_found",
+  });
+  expect(read).not.toHaveBeenCalled();
+  req.query.previewHash = "a".repeat(64);
+  expect((await reader.handle(req)).body).toMatchObject({
+    documentPreview: { messageId: m.id, text: "example text" },
+  });
+  expect(read).toHaveBeenCalledOnce();
 });

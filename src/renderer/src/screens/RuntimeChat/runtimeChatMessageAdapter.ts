@@ -258,6 +258,11 @@ function runtimeArtifactAttachments(
       runtimeArtifact: {
         runId: execution!.runId,
         artifactId: artifact.id!,
+        ...(artifact.sourcePath ? { sourcePath: artifact.sourcePath } : {}),
+        ...(artifact.sourceMachine
+          ? { sourceMachine: artifact.sourceMachine }
+          : {}),
+        ...(artifact.sha256 ? { sha256: artifact.sha256 } : {}),
       },
     }));
 }
@@ -624,7 +629,17 @@ export function runtimeConversationToChatMessages(
   options: RuntimeChatMessageAdapterOptions = {},
 ): ChatMessage[] {
   const result: ChatMessage[] = [];
+  const replies = new Map<string, string>();
   for (const message of messages) {
+    if (message.role === "agent" && message.execution?.runId) {
+      const key = JSON.stringify([
+        message.execution.runId,
+        message.agentRuntimeId,
+        message.collaborationAssignmentId,
+      ]);
+      if (replies.get(key) === message.content) continue;
+      replies.set(key, message.content);
+    }
     if (
       message.controlAudit?.outcome === "handled" &&
       ["model", "thinking"].includes(message.controlAudit.command)

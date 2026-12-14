@@ -3,6 +3,9 @@ import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { basename } from "node:path";
 import type { OfficeWorkspaceFileSnapshot } from "../../shared/office-workspace";
 import { resolveRemoteWorkspacePath } from "../remote-workspace-gateway";
+import { hashFileSync } from "./file-service";
+
+const MAX_DELIVERY_BYTES = 64 * 1024 * 1024;
 
 export interface OfficeDeliveryEvidence {
   absolutePath: string;
@@ -10,6 +13,8 @@ export interface OfficeDeliveryEvidence {
   label: string;
   sha256: string;
   size: number;
+  /** Present when the Runtime named the delivery (explicit delivery tool). */
+  mime?: string;
 }
 
 /** A write receipt is evidence only while the same bytes are in the project. */
@@ -65,6 +70,43 @@ export function verifiedOfficeDeliveries(
     }
   }
   return verified;
+}
+
+/**
+ * Re-read explicit Runtime deliveries before they become chat cards. A file
+ * that changed after the delivery call must not be presented with a stale
+ * digest, so it is reported instead of silently shown as verified evidence.
+ */
+export function reverifyOfficeDeliveries(
+  root: string,
+  deliveries: OfficeDeliveryEvidence[],
+): {
+  verified: OfficeDeliveryEvidence[];
+  changed: OfficeDeliveryEvidence[];
+} {
+  const verified: OfficeDeliveryEvidence[] = [];
+  const changed: OfficeDeliveryEvidence[] = [];
+  for (const delivery of deliveries) {
+    try {
+      const file = resolveRemoteWorkspacePath(
+        root,
+        delivery.relativePath,
+        "Office delivery",
+      );
+      const digest = hashFileSync(file.absolutePath, MAX_DELIVERY_BYTES);
+      if (
+        digest.sha256 !== delivery.sha256.toLowerCase() ||
+        digest.size !== delivery.size
+      ) {
+        changed.push(delivery);
+        continue;
+      }
+      verified.push({ ...delivery, absolutePath: file.absolutePath });
+    } catch {
+      changed.push(delivery);
+    }
+  }
+  return { verified, changed };
 }
 
 export function matchOfficeDelivery(

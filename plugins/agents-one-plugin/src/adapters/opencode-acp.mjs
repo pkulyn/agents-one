@@ -16,6 +16,8 @@ import { extname, isAbsolute, join, relative, resolve } from "node:path";
 import { sanitizeEventText } from "../event-stream.mjs";
 import { detectCommandVersion } from "../native-version.mjs";
 import { createPiOfficeBridge } from "./pi-office-bridge.mjs";
+import { createDeliveryBridge } from "./delivery-bridge.mjs";
+import { createWarmPool } from "./warm-pool.mjs";
 import { publishDeclaredOfficeDeliveries } from "./delivery-artifacts.mjs";
 import { createOpenCodeOfficeClient } from "./opencode-office-client.mjs";
 
@@ -23,7 +25,7 @@ const OFFICE_MCP_SCRIPT = fileURLToPath(
   new URL("./opencode-office-mcp.mjs", import.meta.url),
 );
 
-function officeOpenCodeConfig(officeUrl, token, virtualCwd) {
+function officeOpenCodeConfig(office, delivery) {
   let base = {};
   try {
     const parsed = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || "{}");
@@ -32,34 +34,49 @@ function officeOpenCodeConfig(officeUrl, token, virtualCwd) {
   } catch {
     base = {};
   }
+  const environment = {
+    ...(office
+      ? {
+          AGENTS_ONE_OFFICE_BRIDGE_URL: office.url,
+          AGENTS_ONE_OFFICE_BRIDGE_TOKEN: office.token,
+          AGENTS_ONE_OFFICE_VIRTUAL_CWD: office.virtualCwd,
+        }
+      : {}),
+    ...(delivery
+      ? {
+          AGENTS_ONE_DELIVERY_BRIDGE_URL: delivery.url,
+          AGENTS_ONE_DELIVERY_BRIDGE_TOKEN: delivery.token,
+        }
+      : {}),
+  };
   return JSON.stringify({
     ...base,
     mcp: {
       ...(base.mcp && typeof base.mcp === "object" ? base.mcp : {}),
-      office: {
+      [office ? "office" : "delivery"]: {
         type: "local",
         enabled: true,
         command: [process.execPath, OFFICE_MCP_SCRIPT],
-        environment: {
-          AGENTS_ONE_OFFICE_BRIDGE_URL: officeUrl,
-          AGENTS_ONE_OFFICE_BRIDGE_TOKEN: token,
-          AGENTS_ONE_OFFICE_VIRTUAL_CWD: virtualCwd,
-        },
+        environment,
       },
     },
-    tools: {
-      ...(base.tools && typeof base.tools === "object" ? base.tools : {}),
-      bash: false,
-      edit: false,
-      write: false,
-      read: false,
-      grep: false,
-      glob: false,
-      list: false,
-      patch: false,
-      multiedit: false,
-      task: false,
-    },
+    ...(office
+      ? {
+          tools: {
+            ...(base.tools && typeof base.tools === "object" ? base.tools : {}),
+            bash: false,
+            edit: false,
+            write: false,
+            read: false,
+            grep: false,
+            glob: false,
+            list: false,
+            patch: false,
+            multiedit: false,
+            task: false,
+          },
+        }
+      : {}),
   });
 }
 
@@ -525,6 +542,32 @@ export class AcpClient {
     });
   }
 
+  /**
+   * Rebind the per-Run context on a warm client. The child process and the
+   * native session stay untouched; only the handlers and the Office client
+   * that belong to the next Run are replaced.
+   */
+  bind({
+    onUpdate,
+    mode,
+    authorizeTool,
+    onPermissionDenied,
+    office,
+    onNonJsonLine,
+  } = {}) {
+    this.onUpdate = onUpdate;
+    if (mode !== undefined) this.mode = mode;
+    this.authorizeTool = authorizeTool;
+    this.onPermissionDenied = onPermissionDenied;
+    this.office = office;
+    this.onNonJsonLine = onNonJsonLine;
+    this.replayingHistory = false;
+  }
+
+  get dead() {
+    return this.closed || this.child?.exitCode !== null;
+  }
+
   handle(value) {
     const message = record(value);
     if (
@@ -883,6 +926,22 @@ function modelFromInit(init) {
   return model(option?.currentValue ?? option?.value);
 }
 
+// A delivery-only MCP server is not an Office grant. ACP completion
+// updates often omit the tool name, so correlate within this run only.
+export function markOfficeTool(run, update, tool, granted) {
+  if (!granted) return;
+  const { callId } = tool;
+  const office = [update.name, update.toolName, update.title].some(
+    (value) =>
+      typeof value === "string" &&
+      /^(?:Run\s+)?(?:mcp_+)?office_+(?:read|write|edit|ls|grep|bash|deliver_file)(?:\s|$)/i.test(
+        value.trim(),
+      ),
+  );
+  if (office && callId) (run.officeCallIds ??= new Set()).add(callId);
+  if (office || (callId && run.officeCallIds?.has(callId))) tool.office = true;
+}
+
 export function toolEvent(update) {
   if (!["tool_call", "tool_call_update"].includes(update.sessionUpdate))
     return undefined;
@@ -975,11 +1034,18 @@ async function publishChangedArtifacts(
   }
 }
 
-async function executeRun(run, input, context, options) {
+async function executeRun(run, input, context, options, pool) {
   let terminalStatus;
   let officeBridge;
+  let deliveryBridge;
   let officeClient;
   let officeConfig;
+  let warmKey = "";
+  let warmHandle;
+  let officeUrl;
+  let deliveryUrl;
+  let sessionResult;
+  let sessionInit;
   const mode =
     input.execution?.permissionMode ||
     input.input?.permissionMode ||
@@ -1010,7 +1076,49 @@ async function executeRun(run, input, context, options) {
   try {
     cwd = workspacePath(options.workspaceRoot, requestedWorkspace);
     const office = input.officeWorkspace || input.input?.officeWorkspace;
-    if (office) {
+    const requestedSessionId = input.sessionId || input.input?.sessionId;
+    // The key describes how the process was started; the native session is
+    // verified separately so a new conversation never inherits another one.
+    // A process holding an Office MCP endpoint must not cross Grant turns.
+    warmKey = office
+      ? ""
+      : JSON.stringify([mode, cwd, Boolean(context.publishArtifact)]);
+    warmHandle = warmKey ? pool?.acquire(warmKey) : undefined;
+    if (
+      warmHandle &&
+      (!requestedSessionId || warmHandle.sessionId !== requestedSessionId)
+    ) {
+      void warmHandle.dispose?.();
+      warmHandle = undefined;
+    }
+    if (warmHandle) {
+      officeBridge = warmHandle.officeBridge;
+      deliveryBridge = warmHandle.deliveryBridge;
+      officeUrl = warmHandle.officeUrl;
+      deliveryUrl = warmHandle.deliveryUrl;
+      if (officeBridge && office)
+        officeBridge.bind({
+          grantId: office.grantId,
+          hostCwd: cwd,
+          officeRoot: office.rootPath,
+          virtualCwd: office.virtualCwd,
+          scopes: office.scopes,
+        });
+      if (deliveryBridge)
+        deliveryBridge.bind({
+          publishArtifact: context.publishArtifact,
+          hostWorkspace: cwd,
+          office: officeBridge
+            ? {
+                url: officeUrl,
+                token: officeBridge.token,
+                virtualCwd: office ? office.virtualCwd : undefined,
+                rootPath: office ? office.rootPath : undefined,
+              }
+            : null,
+        });
+    }
+    if (office && !officeBridge) {
       if (
         typeof office.grantId !== "string" ||
         !Array.isArray(office.scopes) ||
@@ -1021,41 +1129,73 @@ async function executeRun(run, input, context, options) {
         workspaceBridge: context.workspaceBridge,
         grantId: office.grantId,
         hostCwd: cwd,
+        officeRoot: office.rootPath,
         virtualCwd: office.virtualCwd,
         scopes: office.scopes,
       });
-      const officeUrl = await officeBridge.listen();
+      officeUrl = await officeBridge.listen();
+    }
+    if (officeBridge) {
       officeClient = createOpenCodeOfficeClient({
         bridgeUrl: officeUrl,
         token: officeBridge.token,
-        virtualCwd: office.virtualCwd,
+        virtualCwd: office ? office.virtualCwd : undefined,
       });
+    }
+    if (typeof context.publishArtifact === "function" && !deliveryBridge) {
+      deliveryBridge = createDeliveryBridge({
+        publishArtifact: context.publishArtifact,
+        hostWorkspace: cwd,
+        office:
+          officeBridge && officeUrl && office
+            ? {
+                url: officeUrl,
+                token: officeBridge.token,
+                virtualCwd: office.virtualCwd,
+                rootPath: office.rootPath,
+              }
+            : null,
+      });
+      deliveryUrl = await deliveryBridge.listen();
+    }
+    const deliveryInfo = deliveryBridge
+      ? { url: deliveryUrl, token: deliveryBridge.token }
+      : null;
+    if (officeBridge || deliveryInfo) {
       officeConfig = officeOpenCodeConfig(
-        officeUrl,
-        officeBridge.token,
-        office.virtualCwd,
+        officeBridge && officeUrl && office
+          ? {
+              url: officeUrl,
+              token: officeBridge.token,
+              virtualCwd: office.virtualCwd,
+            }
+          : null,
+        deliveryInfo || null,
       );
     }
-    const invocation = executableConfig({
-      ...options,
-      model: options.model || input.model || input.input?.model,
-    });
-    const child = spawn(invocation.command, invocation.args, {
-      cwd,
-      env: {
-        ...childEnvironment(options),
-        ...(officeConfig ? { OPENCODE_CONFIG_CONTENT: officeConfig } : {}),
-        OPENCODE_PERMISSION: JSON.stringify({
-          "*": mode === "full_access" ? "allow" : "ask",
-          edit: mode === "full_access" ? "allow" : "ask",
-          bash: mode === "full_access" ? "allow" : "ask",
-          task: mode === "full_access" ? "allow" : "ask",
-        }),
-      },
-      shell: false,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-    run.client = new AcpClient(child, {
+    let child;
+    if (!warmHandle) {
+      const invocation = executableConfig({
+        ...options,
+        model: options.model || input.model || input.input?.model,
+      });
+      child = spawn(invocation.command, invocation.args, {
+        cwd,
+        env: {
+          ...childEnvironment(options),
+          ...(officeConfig ? { OPENCODE_CONFIG_CONTENT: officeConfig } : {}),
+          OPENCODE_PERMISSION: JSON.stringify({
+            "*": mode === "full_access" ? "allow" : "ask",
+            edit: mode === "full_access" ? "allow" : "ask",
+            bash: mode === "full_access" ? "allow" : "ask",
+            task: mode === "full_access" ? "allow" : "ask",
+          }),
+        },
+        shell: false,
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+    }
+    const clientOptions = {
       mode,
       ...(officeClient ? { office: officeClient } : {}),
       authorizeTool: context.authorizeTool,
@@ -1085,11 +1225,12 @@ async function executeRun(run, input, context, options) {
             : undefined;
         if (thought)
           emit(context, run, "reasoning.summary", {
+            streamedSummary: true,
             reasoningSummary: thought,
           });
         const tool = toolEvent(update);
         if (tool) {
-          if (officeClient) tool.data.tool.office = true;
+          markOfficeTool(run, update, tool.data.tool, office);
           const callId = tool.data?.tool?.callId;
           const previous = callId ? run.toolStates.get(callId) : undefined;
           if (!callId || previous !== tool.type) {
@@ -1102,12 +1243,23 @@ async function executeRun(run, input, context, options) {
         const updateUsage = usage(update.usage || update);
         if (updateUsage) run.usage = { ...(run.usage || {}), ...updateUsage };
       },
-    });
+    };
+    if (warmHandle) {
+      run.client = warmHandle.client;
+      run.client.bind(clientOptions);
+    } else {
+      run.client = new AcpClient(child, clientOptions);
+    }
     const before = snapshot(cwd, maxWorkspaceFiles);
-    const session = await run.client.newSession(
-      cwd,
-      input.sessionId || input.input?.sessionId,
-    );
+    const session = warmHandle
+      ? {
+          sessionId: warmHandle.sessionId,
+          init: warmHandle.init,
+          result: warmHandle.sessionResult,
+        }
+      : await run.client.newSession(cwd, requestedSessionId);
+    sessionResult = session.result;
+    sessionInit = session.init;
     run.sessionId = session.sessionId;
     const requestedModel = input.model || input.input?.model;
     if (requestedModel) {
@@ -1140,7 +1292,6 @@ async function executeRun(run, input, context, options) {
         ...(run.model ? { model: run.model } : {}),
         ...(run.usage ? { usage: run.usage } : {}),
       });
-    await run.client.close();
     if (officeBridge) {
       const written = officeBridge.writtenFiles();
       for (const artifact of written) {
@@ -1187,17 +1338,55 @@ async function executeRun(run, input, context, options) {
         "OpenCode ACP 运行失败。";
     terminalStatus = run.cancelRequested ? "cancelled" : "failed";
   } finally {
-    try {
-      await run.client?.close();
-    } catch {
-      run.error = "OpenCode ACP process shutdown was not confirmed.";
-      terminalStatus = "failed";
-    }
-    try {
-      await officeBridge?.close();
-    } catch {
-      run.error ||= "OpenCode Office bridge shutdown was not confirmed.";
-      terminalStatus = "failed";
+    const client = run.client;
+    const reusable =
+      Boolean(pool) &&
+      warmKey &&
+      terminalStatus === "succeeded" &&
+      !run.cancelRequested &&
+      !run.permissionDenied &&
+      client &&
+      !client.dead;
+    if (reusable) {
+      deliveryBridge?.unbind();
+      const entry = {
+        client,
+        sessionId: run.sessionId,
+        init: sessionInit,
+        sessionResult,
+        officeBridge,
+        officeUrl,
+        deliveryBridge,
+        deliveryUrl,
+        alive: () => !client.dead,
+        dispose: async () => {
+          await client.close().catch(() => undefined);
+          await deliveryBridge?.close().catch(() => undefined);
+          await officeBridge?.close().catch(() => undefined);
+        },
+      };
+      // A pooled process must not stay reachable from a finished Run.
+      run.client = undefined;
+      pool.release(warmKey, entry);
+    } else {
+      try {
+        await client?.close();
+      } catch {
+        run.error = "OpenCode ACP process shutdown was not confirmed.";
+        terminalStatus = "failed";
+      }
+      try {
+        await deliveryBridge?.close();
+      } catch {
+        run.error ||= "OpenCode delivery bridge shutdown was not confirmed.";
+        terminalStatus = "failed";
+      }
+      try {
+        await officeBridge?.close();
+      } catch {
+        run.error ||= "OpenCode Office bridge shutdown was not confirmed.";
+        terminalStatus = "failed";
+      }
     }
     run.status = terminalStatus;
     run.completedAt = Date.now();
@@ -1206,6 +1395,16 @@ async function executeRun(run, input, context, options) {
 
 export function createOpenCodeAcpAdapter(options = {}) {
   const runs = new Map();
+  // Warm native processes are reused for continuation turns and recycled after
+  // ten idle minutes, so a follow-up turn skips spawn and the ACP handshake.
+  const pool =
+    options.warm === false
+      ? undefined
+      : createWarmPool({
+          idleMs: Number.isFinite(options.warmIdleMs)
+            ? Math.max(30_000, options.warmIdleMs)
+            : 10 * 60_000,
+        });
   const capabilities = {
     eventStream: {
       reasoningSummaries: true,
@@ -1250,8 +1449,11 @@ export function createOpenCodeAcpAdapter(options = {}) {
         toolStates: new Map(),
       };
       runs.set(vendorRunId, run);
-      run.completion = executeRun(run, input, context, options);
+      run.completion = executeRun(run, input, context, options, pool);
       return { vendorRunId, status: "running" };
+    },
+    async dispose() {
+      await pool?.disposeAll();
     },
     async getRun(vendorRunId) {
       const run = runs.get(vendorRunId);

@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import WebSocket from "ws";
 import { createConnectService } from "../src/server.mjs";
@@ -31,11 +34,12 @@ function inbox(socket) {
     },
   };
 }
-async function setup() {
+async function setup(storagePath) {
   let clock = Date.now();
-  const service = createConnectService({ now: () => clock });
-  const address = await service.listen();
-  const base = "http://127.0.0.1:" + address.port;
+  const create = () => createConnectService({ now: () => clock, storagePath });
+  let service = create();
+  let address = await service.listen();
+  let base = "http://127.0.0.1:" + address.port;
   const runtimes = [
     { runtimeId: "fixture-one", displayName: "One" },
     { runtimeId: "fixture-two", displayName: "Two" },
@@ -54,6 +58,17 @@ async function setup() {
     runtimes,
     publicKey: Buffer.alloc(32, 3).toString("base64"),
   });
+  if (storagePath) {
+    await service.close();
+    const state = JSON.parse(readFileSync(storagePath));
+    state.devices.find(
+      (item) => item.deviceId === device.deviceId,
+    ).subscriptions = {};
+    writeFileSync(storagePath, JSON.stringify(state));
+    service = create();
+    address = await service.listen();
+    base = "http://127.0.0.1:" + address.port;
+  }
   const clients = [];
   async function open(
     role,
@@ -310,5 +325,72 @@ test("normal shutdown settles pending transport work before closing authenticate
     assert.equal(ctx.state().pendingRequests.size, 0);
   } finally {
     await ctx.close();
+  }
+});
+
+test("subscription IDs are scoped and Desktop disconnect aborts its Connector stream", async () => {
+  const f = await setup();
+  try {
+    const connector = await f.open("connector");
+    const one = await f.open("desktop", f.runtimes[0].runtimeId);
+    const two = await f.open("desktop", f.runtimes[1].runtimeId);
+    const subscribe = {
+      type: "subscribe",
+      subscriptionId: "sub_same",
+      runId: "run_1",
+    };
+    one.send(subscribe);
+    const first = await connector.box.next();
+    two.send(subscribe);
+    const second = await connector.box.next();
+    assert.notEqual(first.subscriptionId, second.subscriptionId);
+    connector.send({ ...first, type: "event_end", runId: "different" });
+    connector.send({
+      ...first,
+      type: "event",
+      sequence: 1,
+      event: { id: "evt_1" },
+    });
+    assert.equal((await one.box.next()).sequence, 1);
+    one.socket.terminate();
+    assert.deepEqual(await connector.box.next(), {
+      type: "unsubscribe",
+      runtimeId: first.runtimeId,
+      subscriptionId: first.subscriptionId,
+    });
+    connector.send({ ...second, type: "event_end" });
+    assert.equal((await two.box.next()).subscriptionId, "sub_same");
+    assert.equal(f.state().subscriptions.size, 0);
+  } finally {
+    await f.close();
+  }
+});
+
+test("reopens live subscriptions after restoring a legacy serialized subscriptions field", async () => {
+  const storagePath = join(
+    mkdtempSync(join(tmpdir(), "legacy-subscriptions-")),
+    "state.json",
+  );
+  const f = await setup(storagePath);
+  try {
+    const connector = await f.open("connector");
+    const desktop = await f.open("desktop");
+    desktop.send({
+      type: "subscribe",
+      subscriptionId: "sub_1",
+      runId: "run_1",
+    });
+    const request = await connector.box.next();
+    assert.equal(request.type, "subscribe");
+    assert.equal(f.state().subscriptions.size, 1);
+    // A fresh Connector hello persists pairing metadata while a live relay exists.
+    await f.open("connector");
+    assert.ok(
+      JSON.parse(readFileSync(storagePath)).devices.every(
+        (device) => !Object.hasOwn(device, "subscriptions"),
+      ),
+    );
+  } finally {
+    await f.close();
   }
 });

@@ -19,6 +19,7 @@ export interface SourceMessage {
   createdAt: number;
   runtimeId?: string;
   runId?: string;
+  deliveryArtifacts?: import("../../shared/agent-runtimes").AgentRuntimeArtifact[];
 }
 export interface SourceConversation {
   id: string;
@@ -50,14 +51,13 @@ export interface SourceConversation {
   /** Internal ancestry evidence; never included in the public Conversation projection. */
   parentConversationId?: string;
 }
-/** Only platform-generated summaries are redacted; user/assistant body remains original. */
+/**
+ * Only platform-generated summaries are redacted; user/assistant body remains
+ * original. Credentials stay masked, while real project paths are preserved so
+ * the user's own phone shows the same execution evidence as the desktop.
+ */
 export function publicPlatformText(value: string): string {
-  return redactSensitiveText(value)
-    .replace(/(?:[A-Za-z]:[\\/]|\\\\)[^\s"'<>]+/g, "[local path]")
-    .replace(
-      /\/(?:Users|home|tmp|var|etc|private|mnt|opt|root)\/[^\s"'<>]+/g,
-      "[local path]",
-    );
+  return redactSensitiveText(value);
 }
 
 /** Excerpts only messages already admitted by the original source projection. */
@@ -158,6 +158,9 @@ export function projectRuntimeConversation(
             : message.content,
         createdAt: message.createdAt,
         runtimeId: message.agentRuntimeId ?? value.runtimeId,
+        ...(message.role === "agent" && message.execution?.artifacts?.length
+          ? { deliveryArtifacts: message.execution.artifacts }
+          : {}),
         ...(message.execution?.runId ? { runId: message.execution.runId } : {}),
       })),
   };

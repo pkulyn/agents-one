@@ -36,6 +36,18 @@ A remote Runtime that creates a document through a shell or another path the Off
 
 The Runtime environment preface asks every task to append a bounded `[交付物]` block with a path, optional SHA-256 and a one-line summary. `plugins/agents-one-plugin/src/adapters/delivery-artifacts.mjs#publishDeclaredOfficeDeliveries` reads each declared path through the Office bridge, verifies a supplied digest, and publishes it as a normal artifact; the Antigravity, Claude, Codex and OpenCode adapters call it after their observed-write artifacts. Existing Pi delivery parsing is unchanged. A failed or checksum-mismatched declaration produces a progress note rather than failing the turn.
 
+## Explicit file delivery tool
+
+Every Host-managed CLI Runtime now exposes a `deliver_file` tool, so a model can hand a file to the chat instead of pasting the whole document into its answer.
+
+`plugins/agents-one-plugin/src/adapters/delivery-bridge.mjs#createDeliveryBridge` binds a loopback, token-protected endpoint per Run and decides the route: a path inside the granted Office project becomes `workspace.deliver`, which the desktop verifies and records as a delivery card pointing at the real document; any other readable path on the execution host is read, hashed and published through the existing Artifact API, then downloaded and materialized by the desktop. The Office MCP server, the Pi Office and delivery extensions and the in-process Claude tools all call this one endpoint, so the vendor CLIs do not each need their own file protocol. Delivery receipts include the real path, byte count and SHA-256.
+
+## Real paths in the execution record
+
+Paths are user-facing evidence rather than secrets: every paired execution host belongs to the same user, and the desktop needs the real document paths to audit and manage deliveries.
+
+`plugins/agents-one-plugin/src/event-stream.mjs#sanitizeEventText` still masks bearer tokens, API keys and passwords but no longer replaces Windows or POSIX paths, and workspace events may carry absolute paths while `..` traversal remains rejected. Remote prompts now state the desktop project root, accept both relative and in-root absolute tool paths, and no longer instruct a model to guess or avoid the Office path. Collaboration handoffs and acceptance evidence pass the real paths through instead of `<本地路径>` placeholders; the remote boundary is stated as an access limit, not a hiding rule. Runs recorded before this change keep their previously redacted text because the original path was never stored.
+
 ## Remote model and reasoning status
 
 Remote Runtime toolbars keep model and reasoning information visible instead of silently omitting the controls.
@@ -93,6 +105,8 @@ The composer no longer repeats a read-only execution-path popover; the session t
 Full access means the Runtime's own execution host, not the desktop project, and no longer requires an Office Grant.
 
 [[src/main/agent-runtimes.ts#startAgentRuntimeTask]] still requires `fullAccessConfirmed` and rechecks a remote pilot's advertised `permissionModes` before dispatch. Claude runs with `bypassPermissions` and native settings/tools/skills/MCP, Pi starts without the restricted policy extension or tool allowlist, Codex uses the App Server `danger-full-access` sandbox, and the ACP adapters keep their native modes. When a desktop project is linked, the Office bridge is added on top; without one, the agent works inside its native host authority.
+
+The permission trigger and menu use a wand, eye and open lock for Auto, Read only and Full access. All permit web search. Ordinary chat no longer offers a separate Office command checkbox; explicit API command approval remains supported. Saved duplicate write echoes yield to verified cards with matching names, sizes and digests.
 
 The composer shows the modes a probe actually advertises. An older or read-only Host keeps the automatic option mapped to analysis and disables full access with an explanation instead of failing after send. Projectless full access additionally requires the Host's `permissions.nativeFullAccess` capability; an older Host that advertises `full_access` only with a project keeps that restriction and the UI states it. Main rechecks the same capability before dispatch.
 
@@ -288,7 +302,13 @@ Version health discovery runs without user loader controls, credentials or nativ
 
 Restricted Pi tasks require a reviewed native CLI version before any task content, attachments or workspace preparation reaches the executor. Unknown versions fail with a fixed diagnostic.
 
-[[src/main/pi-capabilities.ts#verifyPiStrictCapabilities]] resolves and binds the actual command and wrapper entry, queries version in a temporary isolated home/config with minimal OS environment and offline resource-disabled flags, and accepts only exact reviewed Pi 1.4.0, 1.5.0 or 1.7.0. Each task rechecks file identity after metadata and before dispatch without a cached approval. Main checks task cancellation across startup waits so Stop cannot be followed by delayed prompt dispatch. Full access retains its explicit project requirement for the local Pi executor; the remote Host adapter does not share this local gate. Version metadata is compatibility evidence for a trusted user-selected CLI; it cannot sandbox a malicious binary or concurrent same-user filesystem changes.
+[[src/main/pi-capabilities.ts#verifyPiStrictCapabilities]] resolves and binds the actual command and wrapper entry, queries version in a temporary isolated home/config with minimal OS environment and offline resource-disabled flags, and accepts only exact reviewed Pi 1.4.0, 1.5.0, 1.7.0 or 1.10.0. Each task rechecks file identity after metadata and before dispatch without a cached approval. Main checks task cancellation across startup waits so Stop cannot be followed by delayed prompt dispatch. Full access retains its explicit project requirement for the local Pi executor; the remote Host adapter does not share this local gate. Version metadata is compatibility evidence for a trusted user-selected CLI; it cannot sandbox a malicious binary or concurrent same-user filesystem changes.
+
+## Pi 1.10.0 native compatibility
+
+Local Pi 1.10.0 uses the existing isolated strict startup and native task RPC path. On Windows the verified 1.7.0 settlement drain also prevents a Node 25 libuv exit fault with 1.10.0. Unreviewed variants still fail closed.
+
+Set `AGENTS_ONE_TEST_PI_1_10` to a real Pi 1.10.0 launcher to run the native permission, model discovery and abort tests. The initial native-resource RPC acknowledgement uses the existing 30-second allowance; steering and task timeouts remain unchanged.
 
 ## Pi 1.7.0 native compatibility
 
@@ -725,3 +745,35 @@ Runtime permission cards show the three standard choices where capabilities allo
 Applicable full-access tasks put the checkbox in collapsed Office options. Execution permissions and request fields are unchanged.
 
 The archive uses [[src/renderer/src/components/common/AgentAvatar.tsx#AgentAvatar]] for registry and conversation snapshot identities, including remote Pi and provider marks when no custom avatar was supplied. This does not migrate archives or write appearance settings.
+
+## Pushed run updates
+
+The renderer no longer has to poll for every remote progress step.
+
+Main subscribes to the Gateway event stream for a running remote Run, merges durable pushes into the same ID-deduplicated timeline without advancing the snapshot cursor, and sends the updated Run to the renderer through the `agent-runtime-run-updated` IPC event. [[src/renderer/src/screens/RuntimeChat/RuntimeChat.tsx]] applies a pushed Run directly, drops its poll to a five-second safety cadence while events are arriving, and wakes the poll immediately when a pushed Run is terminal so the existing terminal commit path still owns persistence. A subscription that ends or reports an error coalesces a final status query and wakes the renderer once reconciliation completes. An idle Connect that never answers disables streaming for the Run and leaves polling as the fallback. Transient text deltas do not enter the persisted timeline; the final text comes from the authoritative snapshot.
+
+## Durable local execution and mobile delivery cards
+
+One and local Pi keep native thinking snapshots by assistant message and content position. Repeated text after a tool is a new step. Native tool lifecycle and result messages share the same call identity.
+
+The bounded desktop trace drops ordinary answer fragments and excess progress before tool evidence. Permission choices display 只读模式、 自主模式、完全访问 in that order without changing stored policy IDs. Sent attachments inherit the dark user bubble palette.
+
+Mobile Web opts in to delivery metadata on inline and paginated reads. Only artifact readers receive matching assistant file metadata after message indexing. The expandable card hides paired receipt prose, never elevates a path into a file capability and falls back to the existing transcript on older Owners.
+
+Native `turn_end` echoes the prior assistant message after tool settlement and does not start a second trace. Mobile browsers with dialog support show a shield for each policy, with a native selector fallback in older WebViews.
+
+## Desktop checkpoints and native Pi output
+
+One poller owns each renderer Run. A terminal message must be saved before its file capability is resolved. Views suppress duplicate agent checkpoints for the same Run and body without changing saved history or message cursors.
+
+[[src/main/pi-delivery.ts#PiWrites]] matches successful native document writes by call id. Private Pi files are reopened only with workspace containment and matching size, name and SHA-256. Never recover an arbitrary desktop file from a path in model prose.
+
+Pi 1.10 RPC sends delta-only thinking updates. Their content index and message identity converge with final snapshots. Dispatch, accepted task, Pi process and native prompt status are ephemeral, not fabricated thoughts. A short npm transport hint is bound to node, CLI and manifest identity; restricted checks remain fresh.
+
+## Mobile focused run and document reading
+
+A detail read can opt into one live original desktop Run without refreshing every historic Run. The owner checks the conversation, runtime and live identity and projects bounded activity. Other clients retain the existing run-reading path.
+
+A separate on-demand read uses a saved message ID and delivery hash under both conversation and artifact read scopes. The desktop resolves the original file capability and checks fresh bytes before producing bounded text; no general filesystem or download route is exposed.
+
+Supported mobile reading formats include UTF-8 notes and Markdown, PDF, DOCX, PPTX and XLSX. Office ZIPs have an expansion limit, XML rejects DTDs, and the reader does not execute formulas or follow external content. A Pi RPC state response is a readiness signal, not the start of model inference.

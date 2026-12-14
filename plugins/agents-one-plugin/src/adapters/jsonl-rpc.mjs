@@ -27,6 +27,8 @@ export function openJsonlRpc({
   let buffer = "";
   let failure;
   let signalFailure;
+  // A warm process outlives one Run, so the frame handler must be swappable.
+  let messageHandler = onMessage;
   const failed = new Promise((resolve) => {
     signalFailure = resolve;
   });
@@ -46,7 +48,7 @@ export function openJsonlRpc({
     if (!frame || typeof frame !== "object" || Array.isArray(frame)) return;
     if (pi ? frame.type !== "response" : typeof frame.method === "string") {
       Promise.resolve()
-        .then(() => onMessage?.(frame))
+        .then(() => messageHandler?.(frame))
         .catch(fail);
       return;
     }
@@ -116,6 +118,12 @@ export function openJsonlRpc({
   return {
     failed,
     send,
+    setMessageHandler(handler) {
+      messageHandler = handler;
+    },
+    get dead() {
+      return Boolean(failure);
+    },
     request(method, params, timeoutMs = 10_000) {
       if (failure) return Promise.reject(failure);
       sequence++;

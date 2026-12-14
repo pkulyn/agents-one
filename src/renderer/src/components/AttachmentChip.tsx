@@ -54,11 +54,20 @@ export function AttachmentChip({
   // request-body cap (#405), surface the size delta in the tooltip so the
   // user knows quality changed and isn't surprised by a "compressed"
   // version appearing in the chat transcript.
-  const tooltip =
+  const sizeTooltip =
     localFilePath ||
     (attachment.originalSize && attachment.originalSize > attachment.size
       ? `${attachment.name} (${formatSize(attachment.originalSize)} -> ${formatSize(attachment.size)}, ${t("chat.attachmentCompressed")})`
       : `${attachment.name} (${formatSize(attachment.size)})`);
+
+  const tooltip = [
+    sizeTooltip,
+    runtimeArtifact?.sourceMachine,
+    runtimeArtifact?.sourcePath,
+    runtimeArtifact?.sha256 ? `SHA-256: ${runtimeArtifact.sha256}` : undefined,
+  ]
+    .filter(Boolean)
+    .join("\n");
 
   const media =
     isImage && attachment.dataUrl ? (

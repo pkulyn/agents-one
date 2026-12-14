@@ -97,6 +97,56 @@ export class OfficeWorkspaceSnapshotStore {
     return join(this.storageRoot, workspaceKey(rootPath));
   }
 
+  // Explicit delivery is a read receipt, not a reversible write.
+  recordDelivery(
+    root: string,
+    runId: string,
+    file: { relativePath: string; label: string; size: number; sha256: string },
+  ): void {
+    const directory = this.directory(root);
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    const receipt = {
+      runId,
+      path: safeRelativePath(file.relativePath),
+      label: file.label,
+      size: file.size,
+      sha256: file.sha256,
+    };
+    atomicWritePrivate(
+      join(directory, "deliveries.json"),
+      JSON.stringify([receipt, ...this.deliveryReceipts(root)].slice(0, 500)),
+    );
+  }
+
+  deliveryReceipts(root: string): Array<{
+    runId: string;
+    path: string;
+    label: string;
+    size: number;
+    sha256: string;
+  }> {
+    try {
+      const rows = JSON.parse(
+        readFileSync(join(this.directory(root), "deliveries.json"), "utf8"),
+      );
+      return Array.isArray(rows)
+        ? rows
+            .slice(0, 500)
+            .filter(
+              (row) =>
+                row &&
+                typeof row.runId === "string" &&
+                typeof row.path === "string" &&
+                typeof row.label === "string" &&
+                Number.isSafeInteger(row.size) &&
+                VALID_SHA256.test(row.sha256),
+            )
+        : [];
+    } catch {
+      return [];
+    }
+  }
+
   private load(rootPath: string): SnapshotIndex {
     const path = join(this.directory(rootPath), "index.json");
     if (!existsSync(path)) return { version: 1, snapshots: [] };

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { after } from "node:test";
 import { mkdtempSync, readFileSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,13 +7,19 @@ import {
   permissionCases,
   permissionProgram,
 } from "./fixtures/acp-permission.mjs";
-import { createOpenCodeAcpAdapter } from "../src/adapters/opencode-acp.mjs";
+import { createOpenCodeAcpAdapter as createAdapter } from "../src/adapters/opencode-acp.mjs";
+import { trackAdapters } from "./helpers/track-adapters.mjs";
+
+const { factory: createOpenCodeAcpAdapter, disposeAll } =
+  trackAdapters(createAdapter);
+after(disposeAll);
 
 for (const input of permissionCases)
   test("remote ACP keeps task-scoped authority: " + input.name, async () => {
     const workspace = mkdtempSync(join(tmpdir(), "remote-acp-authority-"));
     const events = [];
     const adapter = createOpenCodeAcpAdapter({
+      warm: false,
       executablePath: process.execPath,
       acpArgs: ["-e", permissionProgram(input)],
       workspaceRoot: workspace,

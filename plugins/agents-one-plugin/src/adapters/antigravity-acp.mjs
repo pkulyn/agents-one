@@ -10,6 +10,7 @@ import {
   model,
   record,
   toolEvent,
+  markOfficeTool,
   usage as normalizeUsage,
 } from "./opencode-acp.mjs";
 import { fileURLToPath } from "node:url";
@@ -17,6 +18,8 @@ import { basename } from "node:path";
 import { sanitizeEventText } from "../event-stream.mjs";
 import { resolveHostWorkspace } from "./remote-workspace.mjs";
 import { createPiOfficeBridge } from "./pi-office-bridge.mjs";
+import { createDeliveryBridge } from "./delivery-bridge.mjs";
+import { createWarmPool } from "./warm-pool.mjs";
 import { publishDeclaredOfficeDeliveries } from "./delivery-artifacts.mjs";
 import { detectCommandVersion } from "../native-version.mjs";
 
@@ -24,16 +27,32 @@ const OFFICE_MCP_SCRIPT = fileURLToPath(
   new URL("./opencode-office-mcp.mjs", import.meta.url),
 );
 
-function antigravityOfficeMcp(officeUrl, token, virtualCwd) {
+function antigravityOfficeMcp({ office, delivery }) {
   return {
     type: "stdio",
-    name: "office",
+    name: office ? "office" : "delivery",
     command: process.execPath,
     args: [OFFICE_MCP_SCRIPT],
     env: [
-      { name: "AGENTS_ONE_OFFICE_BRIDGE_URL", value: officeUrl },
-      { name: "AGENTS_ONE_OFFICE_BRIDGE_TOKEN", value: token },
-      { name: "AGENTS_ONE_OFFICE_VIRTUAL_CWD", value: virtualCwd },
+      ...(office
+        ? [
+            { name: "AGENTS_ONE_OFFICE_BRIDGE_URL", value: office.url },
+            { name: "AGENTS_ONE_OFFICE_BRIDGE_TOKEN", value: office.token },
+            { name: "AGENTS_ONE_OFFICE_VIRTUAL_CWD", value: office.virtualCwd },
+          ]
+        : []),
+      ...(delivery
+        ? [
+            {
+              name: "AGENTS_ONE_DELIVERY_BRIDGE_URL",
+              value: delivery.url,
+            },
+            {
+              name: "AGENTS_ONE_DELIVERY_BRIDGE_TOKEN",
+              value: delivery.token,
+            },
+          ]
+        : []),
     ],
   };
 }
@@ -226,10 +245,17 @@ function antigravityLaunchArgs() {
   return ["acp"];
 }
 
-async function execute(run, input, context, options) {
+async function execute(run, input, context, options, pool) {
   let terminalStatus = "failed";
   let officeBridge;
+  let deliveryBridge;
   let officeMcpServers = [];
+  let warmKey = "";
+  let warmHandle;
+  let officeUrl;
+  let deliveryUrl;
+  let sessionResult;
+  let sessionInit;
   // The AcpClient gates tool calls through the Host permission policy for
   // this mode; the CLI session itself stays on its own advertised mode.
   const mode = requestedMode(input);
@@ -237,7 +263,50 @@ async function execute(run, input, context, options) {
   try {
     const cwd = resolveHostWorkspace(options.workspaceRoot);
     const office = input.officeWorkspace || input.input?.officeWorkspace;
-    if (office) {
+    const requestedSessionId =
+      input.sessionId || input.input?.sessionId || undefined;
+    // The key describes how the process was started; the native session is
+    // verified separately so a new conversation never inherits another one.
+    // A process holding an Office MCP endpoint must not cross Grant turns.
+    warmKey = office
+      ? ""
+      : JSON.stringify([mode, cwd, Boolean(context.publishArtifact)]);
+    warmHandle = warmKey ? pool?.acquire(warmKey) : undefined;
+    if (
+      warmHandle &&
+      (!requestedSessionId || warmHandle.sessionId !== requestedSessionId)
+    ) {
+      void warmHandle.dispose?.();
+      warmHandle = undefined;
+    }
+    if (warmHandle) {
+      officeBridge = warmHandle.officeBridge;
+      deliveryBridge = warmHandle.deliveryBridge;
+      officeUrl = warmHandle.officeUrl;
+      deliveryUrl = warmHandle.deliveryUrl;
+      if (officeBridge && office)
+        officeBridge.bind({
+          grantId: office.grantId,
+          hostCwd: cwd,
+          officeRoot: office.rootPath,
+          virtualCwd: office.virtualCwd,
+          scopes: office.scopes,
+        });
+      if (deliveryBridge)
+        deliveryBridge.bind({
+          publishArtifact: context.publishArtifact,
+          hostWorkspace: cwd,
+          office: officeBridge
+            ? {
+                url: officeUrl,
+                token: officeBridge.token,
+                virtualCwd: office ? office.virtualCwd : undefined,
+                rootPath: office ? office.rootPath : undefined,
+              }
+            : null,
+        });
+    }
+    if (office && !officeBridge) {
       if (
         typeof office.grantId !== "string" ||
         !Array.isArray(office.scopes) ||
@@ -248,50 +317,82 @@ async function execute(run, input, context, options) {
         workspaceBridge: context.workspaceBridge,
         grantId: office.grantId,
         hostCwd: cwd,
+        officeRoot: office.rootPath,
         virtualCwd: office.virtualCwd,
         scopes: office.scopes,
       });
-      const officeUrl = await officeBridge.listen();
+      officeUrl = await officeBridge.listen();
+    }
+    if (typeof context.publishArtifact === "function" && !deliveryBridge) {
+      deliveryBridge = createDeliveryBridge({
+        publishArtifact: context.publishArtifact,
+        hostWorkspace: cwd,
+        office:
+          officeBridge && officeUrl && office
+            ? {
+                url: officeUrl,
+                token: officeBridge.token,
+                virtualCwd: office.virtualCwd,
+                rootPath: office.rootPath,
+              }
+            : null,
+      });
+      deliveryUrl = await deliveryBridge.listen();
+    }
+    const deliveryInfo = deliveryBridge
+      ? { url: deliveryUrl, token: deliveryBridge.token }
+      : null;
+    if (officeBridge || deliveryInfo) {
       officeMcpServers = [
-        antigravityOfficeMcp(officeUrl, officeBridge.token, office.virtualCwd),
+        antigravityOfficeMcp({
+          office:
+            officeBridge && officeUrl && office
+              ? {
+                  url: officeUrl,
+                  token: officeBridge.token,
+                  virtualCwd: office.virtualCwd,
+                }
+              : null,
+          delivery: deliveryInfo || null,
+        }),
       ];
     }
-    const command =
-      typeof options.executablePath === "string" &&
-      options.executablePath.trim()
-        ? options.executablePath.trim()
-        : "agy";
-    if (/\.(cmd|bat|ps1)$/i.test(command))
-      throw new Error(
-        "Antigravity Host requires a native executable or a directly executable command.",
+    const maxOutput = MAX_OUTPUT_CHARS;
+    const promptTimeoutMs = Number(options.promptTimeoutMs);
+    let child = warmHandle?.child;
+    if (!child) {
+      const command =
+        typeof options.executablePath === "string" &&
+        options.executablePath.trim()
+          ? options.executablePath.trim()
+          : "agy";
+      if (/\.(cmd|bat|ps1)$/i.test(command))
+        throw new Error(
+          "Antigravity Host requires a native executable or a directly executable command.",
+        );
+      child = spawn(
+        command,
+        [
+          ...(Array.isArray(options.executableArgs)
+            ? options.executableArgs
+            : []),
+          ...antigravityLaunchArgs(),
+        ],
+        {
+          cwd,
+          env: localEnvironment(options),
+          stdio: ["pipe", "pipe", "pipe"],
+          windowsHide: true,
+        },
       );
-    const child = spawn(
-      command,
-      [
-        ...(Array.isArray(options.executableArgs)
-          ? options.executableArgs
-          : []),
-        ...antigravityLaunchArgs(),
-      ],
-      {
-        cwd,
-        env: localEnvironment(options),
-        stdio: ["pipe", "pipe", "pipe"],
-        windowsHide: true,
-      },
-    );
+    }
     run.child = child;
-    const requestedSessionId =
-      input.sessionId || input.input?.sessionId || undefined;
     if (
       requestedSessionId &&
       !/^[A-Za-z0-9][A-Za-z0-9._-]{2,160}$/.test(requestedSessionId)
     )
       throw new Error("Antigravity native session ID is invalid.");
-
-    const maxOutput = MAX_OUTPUT_CHARS;
-    const promptTimeoutMs = Number(options.promptTimeoutMs);
-    run.client = new AcpClient(child, {
+    const clientOptions = {
       mode,
       ...(officeMcpServers.length ? { mcpServers: officeMcpServers } : {}),
       authorizeTool: context.authorizeTool,
@@ -321,11 +422,12 @@ async function execute(run, input, context, options) {
             : undefined;
         if (thought)
           emit(run, context, "reasoning.summary", {
+            streamedSummary: true,
             reasoningSummary: thought,
           });
         const tool = toolEvent(update);
         if (tool) {
-          if (officeMcpServers.length) tool.data.tool.office = true;
+          markOfficeTool(run, update, tool.data.tool, office);
           const callId = tool.data?.tool?.callId;
           const previous = callId ? run.toolStates.get(callId) : undefined;
           if (!callId || previous !== tool.type) {
@@ -362,10 +464,25 @@ async function execute(run, input, context, options) {
           run.authPrompt = sanitizeEventText(line, 2048);
         }
       },
-    });
+    };
+    if (warmHandle) {
+      run.client = warmHandle.client;
+      run.client.bind(clientOptions);
+      run.child = child;
+    } else {
+      run.client = new AcpClient(child, clientOptions);
+    }
     // The prompt RPC carries its own bounded timeout; no extra watchdog is
     // needed for the turn lifecycle.
-    const session = await run.client.newSession(cwd, requestedSessionId);
+    const session = warmHandle
+      ? {
+          sessionId: warmHandle.sessionId,
+          init: warmHandle.init,
+          result: warmHandle.sessionResult,
+        }
+      : await run.client.newSession(cwd, requestedSessionId);
+    sessionResult = session.result;
+    sessionInit = session.init;
     run.sessionId = session.sessionId;
     const sessionConfigOptions = Array.isArray(session.result?.configOptions)
       ? session.result.configOptions
@@ -450,20 +567,59 @@ async function execute(run, input, context, options) {
     }
   } finally {
     if (run.cancelRequested) terminalStatus = "cancelled";
-    try {
-      await run.client?.close();
-    } catch {
-      if (terminalStatus === "succeeded") {
-        terminalStatus = "failed";
-        run.error = "Antigravity shutdown could not be confirmed.";
+    const client = run.client;
+    const reusable =
+      Boolean(pool) &&
+      warmKey &&
+      terminalStatus === "succeeded" &&
+      !run.cancelRequested &&
+      !run.permissionDenied &&
+      client &&
+      !client.dead;
+    if (reusable) {
+      deliveryBridge?.unbind();
+      const entry = {
+        client,
+        child: run.child,
+        sessionId: run.sessionId,
+        init: sessionInit,
+        sessionResult,
+        officeBridge,
+        officeUrl,
+        deliveryBridge,
+        deliveryUrl,
+        alive: () => !client.dead,
+        dispose: async () => {
+          await client.close().catch(() => undefined);
+          await deliveryBridge?.close().catch(() => undefined);
+          await officeBridge?.close().catch(() => undefined);
+        },
+      };
+      run.client = undefined;
+      run.child = undefined;
+      pool.release(warmKey, entry);
+    } else {
+      try {
+        await client?.close();
+      } catch {
+        if (terminalStatus === "succeeded") {
+          terminalStatus = "failed";
+          run.error = "Antigravity shutdown could not be confirmed.";
+        }
       }
-    }
-    try {
-      await officeBridge?.close();
-    } catch {
-      if (terminalStatus === "succeeded") {
+      try {
+        await deliveryBridge?.close();
+      } catch {
+        run.error ||= "Antigravity delivery bridge shutdown was not confirmed.";
         terminalStatus = "failed";
-        run.error ||= "Antigravity Office bridge shutdown was not confirmed.";
+      }
+      try {
+        await officeBridge?.close();
+      } catch {
+        if (terminalStatus === "succeeded") {
+          terminalStatus = "failed";
+          run.error ||= "Antigravity Office bridge shutdown was not confirmed.";
+        }
       }
     }
     run.status = terminalStatus;
@@ -479,6 +635,16 @@ async function execute(run, input, context, options) {
  */
 export function createAntigravityAcpAdapter(options = {}) {
   const runs = new Map();
+  // Warm native processes are reused for continuation turns and recycled after
+  // ten idle minutes, so a follow-up turn skips spawn and the ACP handshake.
+  const pool =
+    options.warm === false
+      ? undefined
+      : createWarmPool({
+          idleMs: Number.isFinite(options.warmIdleMs)
+            ? Math.max(30_000, options.warmIdleMs)
+            : 10 * 60_000,
+        });
   // The ACP client gates each native tool call by the requested Host mode, so
   // all three modes are executable. `allowWorkspaceWrites:false` is retained as
   // an operator opt-out for automatic workspace edits.
@@ -654,8 +820,11 @@ export function createAntigravityAcpAdapter(options = {}) {
         toolStates: new Map(),
       };
       runs.set(id, run);
-      run.completion = execute(run, input, context, options);
+      run.completion = execute(run, input, context, options, pool);
       return { vendorRunId: id, status: "running" };
+    },
+    async dispose() {
+      await pool?.disposeAll();
     },
     async getRun(id) {
       const run = runs.get(id);

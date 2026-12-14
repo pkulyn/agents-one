@@ -3,8 +3,13 @@ import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import test from "node:test";
-import { createAntigravityAcpAdapter } from "../src/adapters/antigravity-acp.mjs";
+import test, { after } from "node:test";
+import { createAntigravityAcpAdapter as createAdapter } from "../src/adapters/antigravity-acp.mjs";
+import { trackAdapters } from "./helpers/track-adapters.mjs";
+
+const { factory: createAntigravityAcpAdapter, disposeAll } =
+  trackAdapters(createAdapter);
+after(disposeAll);
 
 const nativeSession = "agy-fixture-session";
 const server = String.raw`

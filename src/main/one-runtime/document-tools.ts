@@ -55,7 +55,7 @@ export function createOneDocumentTools(options: {
     name: "document_read_pdf",
     label: "Read PDF document",
     description:
-      "Extract text from a text-based PDF in the workspace. Scanned pages require OCR and may return no text.",
+      "Read a workspace PDF. On Windows, scanned pages use local OCR when available. Check warnings and verify critical numbers.",
     parameters: {
       type: "object",
       properties: {
@@ -123,63 +123,7 @@ export function createOneDocumentTools(options: {
       throw new Error("A .docx workspace path is required");
     if (name === "document_read_word") {
       const file = readWorkspaceBinary(grant, args.path);
-      const zip = await JSZip.loadAsync(file.bytes);
-      const entries = Object.values(zip.files);
-      if (entries.length > 1000 || !zip.file("word/document.xml"))
-        throw new Error("Word document structure is invalid");
-      let expanded = 0;
-      for (const entry of entries) {
-        if (entry.dir) continue;
-        const size = (
-          entry as unknown as { _data?: { uncompressedSize?: number } }
-        )._data?.uncompressedSize;
-        if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0)
-          throw new Error("Word document size is invalid");
-        expanded += size;
-        if (expanded > 16 * 1024 * 1024)
-          throw new Error("Word document expands beyond the allowed size");
-      }
-      // Central-directory sizes are untrusted. Stream every entry once and
-      // enforce the limit on actual decompressed bytes before Mammoth reads it.
-      let actualSize = 0;
-      for (const entry of entries) {
-        if (entry.dir) continue;
-        if (signal.aborted) throw new Error("Task was cancelled");
-        await new Promise<void>((resolve, reject) => {
-          const stream = (
-            entry as unknown as {
-              internalStream(type: "uint8array"): {
-                on(event: "data", listener: (chunk: Uint8Array) => void): void;
-                on(event: "error", listener: (error: Error) => void): void;
-                on(event: "end", listener: () => void): void;
-                pause(): void;
-                resume(): void;
-              };
-            }
-          ).internalStream("uint8array");
-          stream.on("data", (chunk: Uint8Array) => {
-            actualSize += chunk.byteLength;
-            if (actualSize > 16 * 1024 * 1024 || signal.aborted) {
-              stream.pause();
-              reject(
-                new Error(
-                  signal.aborted
-                    ? "Task was cancelled"
-                    : "Word document expands beyond the allowed size",
-                ),
-              );
-            }
-          });
-          stream.on("error", reject);
-          stream.on("end", resolve);
-          stream.resume();
-        });
-      }
-      if (signal.aborted) throw new Error("Task was cancelled");
-      const result = await mammoth.extractRawText({ buffer: file.bytes });
-      if (signal.aborted) throw new Error("Task was cancelled");
-      if (Buffer.byteLength(result.value, "utf8") > 256 * 1024)
-        throw new Error("Word document text exceeds the allowed size");
+      const result = await readWordDocument(file.bytes, signal);
       return JSON.stringify({
         path: file.relativePath,
         sha256: file.sha256,
@@ -228,4 +172,76 @@ export function createOneDocumentTools(options: {
     return JSON.stringify({ ...result, path: result.relativePath });
   }
   return { tools, executeTool };
+}
+
+export async function readWordDocument(
+  bytes: Buffer,
+  signal: AbortSignal,
+): ReturnType<typeof mammoth.extractRawText> {
+  await openCheckedOfficeArchive(bytes, signal, "word/document.xml");
+  const result = await mammoth.extractRawText({ buffer: bytes });
+  if (signal.aborted) throw new Error("Task was cancelled");
+  if (Buffer.byteLength(result.value, "utf8") > 256 * 1024)
+    throw new Error("Word document text exceeds the allowed size");
+  return result;
+}
+
+export async function openCheckedOfficeArchive(
+  bytes: Buffer,
+  signal: AbortSignal,
+  main: string,
+): Promise<JSZip> {
+  const zip = await JSZip.loadAsync(bytes);
+  const entries = Object.values(zip.files);
+  if (entries.length > 1000 || !zip.file(main))
+    throw new Error("Word document structure is invalid");
+  let expanded = 0;
+  for (const entry of entries) {
+    if (entry.dir) continue;
+    const size = (entry as unknown as { _data?: { uncompressedSize?: number } })
+      ._data?.uncompressedSize;
+    if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0)
+      throw new Error("Word document size is invalid");
+    expanded += size;
+    if (expanded > 16 * 1024 * 1024)
+      throw new Error("Word document expands beyond the allowed size");
+  }
+  // Central-directory sizes are untrusted. Stream every entry once and
+  // enforce the limit on actual decompressed bytes before parsing.
+  let actualSize = 0;
+  for (const entry of entries) {
+    if (entry.dir) continue;
+    if (signal.aborted) throw new Error("Task was cancelled");
+    await new Promise<void>((resolve, reject) => {
+      const stream = (
+        entry as unknown as {
+          internalStream(type: "uint8array"): {
+            on(event: "data", listener: (chunk: Uint8Array) => void): void;
+            on(event: "error", listener: (error: Error) => void): void;
+            on(event: "end", listener: () => void): void;
+            pause(): void;
+            resume(): void;
+          };
+        }
+      ).internalStream("uint8array");
+      stream.on("data", (chunk: Uint8Array) => {
+        actualSize += chunk.byteLength;
+        if (actualSize > 16 * 1024 * 1024 || signal.aborted) {
+          stream.pause();
+          reject(
+            new Error(
+              signal.aborted
+                ? "Task was cancelled"
+                : "Word document expands beyond the allowed size",
+            ),
+          );
+        }
+      });
+      stream.on("error", reject);
+      stream.on("end", resolve);
+      stream.resume();
+    });
+  }
+  if (signal.aborted) throw new Error("Task was cancelled");
+  return zip;
 }

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { basename, extname, isAbsolute } from "node:path";
 import { sanitizeEventText } from "../event-stream.mjs";
 import { createPiOfficeBridge } from "./pi-office-bridge.mjs";
+import { createDeliveryBridge } from "./delivery-bridge.mjs";
 import { publishDeclaredOfficeDeliveries } from "./delivery-artifacts.mjs";
 import { createClaudeOfficeTools } from "./claude-office-tools.mjs";
 import {
@@ -154,6 +155,7 @@ async function execute(run, input, context, options) {
   let timer;
   let status = "failed";
   let officeBridge;
+  let deliveryBridge;
   try {
     const text = input.input?.text || "";
     if (/^\s*\/[A-Za-z0-9_-]+(?:\s|$)/.test(text))
@@ -182,6 +184,7 @@ async function execute(run, input, context, options) {
         : readTools,
     );
     let officeMcp;
+    let officeUrl;
     if (office) {
       if (typeof office.grantId !== "string" || !Array.isArray(office.scopes))
         throw new Error("Claude Office Grant is invalid.");
@@ -189,10 +192,35 @@ async function execute(run, input, context, options) {
         workspaceBridge: context.workspaceBridge,
         grantId: office.grantId,
         hostCwd: cwd,
+        officeRoot: office.rootPath,
         virtualCwd: office.virtualCwd,
         scopes: office.scopes,
       });
-      const officeUrl = await officeBridge.listen();
+      officeUrl = await officeBridge.listen();
+    }
+    if (typeof context.publishArtifact === "function") {
+      deliveryBridge = createDeliveryBridge({
+        publishArtifact: context.publishArtifact,
+        hostWorkspace: cwd,
+        office:
+          officeBridge && officeUrl
+            ? {
+                url: officeUrl,
+                token: officeBridge.token,
+                virtualCwd: office.virtualCwd,
+                rootPath: office.rootPath,
+              }
+            : null,
+      });
+    }
+    let deliveryInfo;
+    if (deliveryBridge) {
+      deliveryInfo = {
+        url: await deliveryBridge.listen(),
+        token: deliveryBridge.token,
+      };
+    }
+    if (officeBridge && officeUrl) {
       const sdk = await import("@anthropic-ai/claude-agent-sdk");
       officeMcp = await createClaudeOfficeTools({
         sdk,
@@ -200,6 +228,13 @@ async function execute(run, input, context, options) {
         token: officeBridge.token,
         scopes: office.scopes,
         virtualCwd: office.virtualCwd,
+        delivery: deliveryInfo || null,
+      });
+    } else if (deliveryInfo) {
+      const sdk = await import("@anthropic-ai/claude-agent-sdk");
+      officeMcp = await createClaudeOfficeTools({
+        sdk,
+        delivery: deliveryInfo,
       });
     }
     const writes = new Map();
@@ -283,8 +318,10 @@ async function execute(run, input, context, options) {
             }
           : {
               permissionMode: "default",
-              tools: officeMcp ? [] : [...tools],
-              allowedTools: officeMcp ? officeMcp.allowedTools : [...tools],
+              tools: officeBridge ? [] : [...tools],
+              allowedTools: officeBridge
+                ? officeMcp.allowedTools
+                : [...tools, ...(officeMcp?.allowedTools || [])],
               // Restricted modes still need the user settings source so the
               // native Claude login is discoverable; the tool allowlist above
               // remains the execution boundary.
@@ -372,6 +409,7 @@ async function execute(run, input, context, options) {
         // Claude exposes reasoning the same way OpenCode does; presenting it
         // keeps the desktop trace consistent across remote runtimes.
         emit(run, context, "reasoning.summary", {
+          streamedSummary: true,
           reasoningSummary: frame.event.delta.thinking,
         });
       }
@@ -492,6 +530,12 @@ async function execute(run, input, context, options) {
       await run.query?.close?.();
     } catch {
       run.error = "Claude SDK shutdown could not be confirmed.";
+      status = "failed";
+    }
+    try {
+      await deliveryBridge?.close();
+    } catch {
+      run.error ||= "Claude delivery bridge shutdown could not be confirmed.";
       status = "failed";
     }
     try {

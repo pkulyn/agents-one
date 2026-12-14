@@ -70,7 +70,9 @@ describe("One SDK session isolation", () => {
       workspace: dir,
       stateDir: join(dir, "native-max"),
       baseUrl: "http://127.0.0.1:" + address.port + "/v1",
-      modelId: "Ring-2.6-1T",
+      // The 1.10 catalogue no longer includes Ring-2.6-1T. Exercise a
+      // current Chat Completions mapping with xhigh but no native max.
+      modelId: "meta-models/muse-spark-open",
       apiKey: "fixture",
       thinkingLevel: "max",
     });

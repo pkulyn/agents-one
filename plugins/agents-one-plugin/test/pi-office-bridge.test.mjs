@@ -83,6 +83,7 @@ test("Pi Office bridge maps virtual paths and executes through the Host queue", 
     workspaceBridge: queue,
     grantId: "grant-1",
     hostCwd: process.cwd(),
+    officeRoot: `${process.cwd()}/separate-project`,
     scopes: ["workspace.read", "workspace.write", "process.execute"],
     token: "bridge-token",
   });
@@ -124,6 +125,18 @@ test("Pi Office bridge maps virtual paths and executes through the Host queue", 
       (await call("exists", { path: "/office-workspace/docs/note.md" })).body
         .data,
       true,
+    );
+    for (const path of [
+      `${process.cwd()}/docs/note.md`,
+      "C:/office-workspace/docs/note.md",
+      `${process.cwd()}/separate-project/docs/note.md`,
+    ]) {
+      assert.equal((await call("read", { path })).status, 200);
+      assert.equal(queue.requests.at(-1).path, "docs/note.md");
+    }
+    assert.equal(
+      (await call("read", { path: "/office-workspace/../other" })).status,
+      500,
     );
     const searchRequest = queue.requests.find(
       (request) => request.operation === "workspace.search",

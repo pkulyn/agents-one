@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { OfficeWorkspaceFileSnapshot } from "../../shared/office-workspace";
 import {
   matchOfficeDelivery,
+  reverifyOfficeDeliveries,
   verifiedOfficeDeliveries,
 } from "./delivery-evidence";
 
@@ -80,5 +81,29 @@ describe("Office delivery evidence", () => {
         "run-1",
       ),
     ).toEqual([]);
+  });
+
+  it("re-verifies an explicit delivery and reports a file edited afterwards", () => {
+    const delivery = {
+      absolutePath: join(root, "report.txt"),
+      relativePath: "report.txt",
+      label: "report.txt",
+      sha256: sha,
+      size: Buffer.byteLength(content),
+    };
+    expect(reverifyOfficeDeliveries(root, [delivery])).toEqual({
+      verified: [delivery],
+      changed: [],
+    });
+
+    writeFileSync(join(root, "report.txt"), "交付后被修改");
+    const afterEdit = reverifyOfficeDeliveries(root, [delivery]);
+    expect(afterEdit.verified).toEqual([]);
+    expect(afterEdit.changed).toEqual([delivery]);
+
+    rmSync(join(root, "report.txt"));
+    expect(reverifyOfficeDeliveries(root, [delivery]).changed).toEqual([
+      delivery,
+    ]);
   });
 });

@@ -23,6 +23,9 @@ const MAX_STANDARD_TUNNEL_REQUEST_BYTES = 4 * 1024 * 1024;
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const MAX_PENDING_REQUESTS_PER_DEVICE = 128;
 const MAX_PENDING_REQUESTS_PER_RUNTIME = 32;
+/** Concurrent live event subscriptions per Desktop/Runtime tunnel. */
+const MAX_SUBSCRIPTIONS_PER_RUNTIME = 4;
+const SUBSCRIPTION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const REQUEST_RATE_WINDOW_MS = 1_000;
 const MAX_REQUESTS_PER_DEVICE_WINDOW = 120;
 const MAX_REQUESTS_PER_RUNTIME_WINDOW = 40;
@@ -252,6 +255,23 @@ function tunnelFrame(value) {
     return value;
   }
   if (value.type === "request") {
+    // The deployed desktop adds a cursor to Run status reads. Legacy
+    // Connectors only accept bare paths, so relay a full snapshot instead.
+    const cursor =
+      value.method === "GET" &&
+      typeof value.path === "string" &&
+      value.path.length <= 2048
+        ? /^(\/runs\/[A-Za-z0-9._:-]+)\?afterSequence=([0-9]{1,16})$/.exec(
+            value.path,
+          )
+        : null;
+    if (
+      cursor &&
+      cursor[0] === value.path &&
+      Number.isSafeInteger(Number(cursor[2]))
+    ) {
+      value = { ...value, path: cursor[1] };
+    }
     if (
       typeof value.requestId !== "string" ||
       !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value.requestId) ||
@@ -292,6 +312,36 @@ function tunnelFrame(value) {
       value.sequence < 0
     )
       throw new Error("Invalid Gateway v1 event.");
+    if (
+      value.subscriptionId !== undefined &&
+      !SUBSCRIPTION_ID.test(String(value.subscriptionId))
+    )
+      throw new Error("Invalid Gateway v1 event subscription.");
+    return value;
+  }
+  if (value.type === "subscribe") {
+    if (
+      typeof value.subscriptionId !== "string" ||
+      !SUBSCRIPTION_ID.test(value.subscriptionId) ||
+      typeof value.runId !== "string" ||
+      !value.runId ||
+      value.runId.length > 128 ||
+      (value.afterSequence !== undefined &&
+        (!Number.isSafeInteger(value.afterSequence) || value.afterSequence < 0))
+    )
+      throw new Error("Invalid Gateway v1 subscription.");
+    if (value.runtimeId !== undefined && !validRuntimeId(value.runtimeId))
+      throw new Error("Invalid Runtime route.");
+    return value;
+  }
+  if (value.type === "unsubscribe" || value.type === "event_end") {
+    if (
+      typeof value.subscriptionId !== "string" ||
+      !SUBSCRIPTION_ID.test(value.subscriptionId)
+    )
+      throw new Error("Invalid Gateway v1 subscription.");
+    if (value.runtimeId !== undefined && !validRuntimeId(value.runtimeId))
+      throw new Error("Invalid Runtime route.");
     return value;
   }
   throw new Error("Unknown tunnel frame.");
@@ -423,6 +473,7 @@ export function createConnectService({
         ...device,
         socket: undefined,
         desktopSockets: undefined,
+        subscriptions: undefined,
         pendingRequests: undefined,
         onlineRuntimeIds: undefined,
         requestRates: undefined,
@@ -459,6 +510,7 @@ export function createConnectService({
           ...item,
           socket: null,
           desktopSockets: new Map(),
+          subscriptions: new Map(),
           pendingRequests: new Map(),
           onlineRuntimeIds: new Set(),
           requestRates: new Map(),
@@ -824,6 +876,7 @@ export function createConnectService({
           createdAt: now(),
           socket: null,
           desktopSockets: new Map(),
+          subscriptions: new Map(),
           pendingRequests: new Map(),
           requestRates: new Map(),
           deviceRequestRate: undefined,
@@ -986,6 +1039,7 @@ export function createConnectService({
           createdAt: now(),
           socket: null,
           desktopSockets: new Map(),
+          subscriptions: new Map(),
           pendingRequests: new Map(),
           requestRates: new Map(),
           deviceRequestRate: undefined,
@@ -1562,6 +1616,9 @@ export function createConnectService({
             runtimeId: hello.runtimeId,
             state: online ? "online" : "offline",
             runtimes: device.runtimes || [],
+            // A desktop may only send subscribe frames when this Connect
+            // understands them; older Connect closes the socket otherwise.
+            capabilities: { subscriptions: true },
           });
         } else {
           throw new Error("Unknown tunnel role.");
@@ -1646,7 +1703,102 @@ export function createConnectService({
           }
           frame = { ...frame, runtimeId: identity.runtimeId };
         }
+        if (
+          identity.role === "desktop" &&
+          (frame.type === "subscribe" || frame.type === "unsubscribe")
+        ) {
+          const subscriptions =
+            identity.device.subscriptions ||
+            (identity.device.subscriptions = new Map());
+          if (frame.runtimeId && frame.runtimeId !== identity.runtimeId) return;
+          const owned = [...subscriptions].find(
+            ([, sub]) =>
+              sub.desktopSocket === socket &&
+              sub.subscriptionId === frame.subscriptionId,
+          );
+          if (frame.type === "unsubscribe") {
+            if (owned) {
+              const [wireId, sub] = owned;
+              subscriptions.delete(wireId);
+              sendSocket(sub.connectorSocket, {
+                type: "unsubscribe",
+                subscriptionId: wireId,
+                runtimeId: sub.runtimeId,
+              });
+            }
+            return;
+          }
+          if (owned) return;
+          const target = identity.device.socket;
+          const runtimeOnline =
+            !identity.device.onlineRuntimeIds ||
+            identity.device.onlineRuntimeIds.has(identity.runtimeId);
+          if (!target || target.readyState !== 1 || !runtimeOnline) {
+            sendSocket(socket, {
+              type: "subscribe_error",
+              subscriptionId: frame.subscriptionId,
+              status: 503,
+              error: {
+                code: runtimeOnline ? "connector_offline" : "runtime_offline",
+                message: "The Connector or Runtime is offline.",
+              },
+            });
+            return;
+          }
+          const active = [...subscriptions.values()].filter(
+            (sub) => sub.runtimeId === identity.runtimeId,
+          ).length;
+          if (active >= MAX_SUBSCRIPTIONS_PER_RUNTIME) {
+            sendSocket(socket, {
+              type: "subscribe_error",
+              subscriptionId: frame.subscriptionId,
+              status: 429,
+              error: {
+                code: "subscription_limited",
+                message: "Too many live event subscriptions.",
+              },
+            });
+            return;
+          }
+          const wireId = "sub_" + randomUUID();
+          subscriptions.set(wireId, {
+            subscriptionId: frame.subscriptionId,
+            runId: frame.runId,
+            runtimeId: identity.runtimeId,
+            desktopSocket: socket,
+            connectorSocket: target,
+          });
+          sendSocket(target, {
+            ...frame,
+            subscriptionId: wireId,
+            runtimeId: identity.runtimeId,
+          });
+          return;
+        }
         if (identity.role === "connector") {
+          if (
+            frame.type === "event_end" ||
+            (frame.type === "event" && frame.subscriptionId !== undefined)
+          ) {
+            const subscriptions = identity.device.subscriptions;
+            const sub = subscriptions?.get(frame.subscriptionId);
+            if (
+              !sub ||
+              sub.connectorSocket !== socket ||
+              sub.runtimeId !== frame.runtimeId ||
+              sub.runId !== frame.runId ||
+              identity.device.desktopSockets?.get(sub.runtimeId) !==
+                sub.desktopSocket
+            )
+              return;
+            if (frame.type === "event_end")
+              subscriptions.delete(frame.subscriptionId);
+            sendSocket(sub.desktopSocket, {
+              ...frame,
+              subscriptionId: sub.subscriptionId,
+            });
+            return;
+          }
           if (frame.type === "response") {
             const pending = identity.device.pendingRequests?.get(
               frame.requestId,
@@ -1715,6 +1867,25 @@ export function createConnectService({
           "connector_offline",
           "The Connector disconnected before responding.",
         );
+      }
+      for (const [wireId, sub] of identity.device.subscriptions || []) {
+        if (sub.desktopSocket === socket) {
+          identity.device.subscriptions.delete(wireId);
+          sendSocket(sub.connectorSocket, {
+            type: "unsubscribe",
+            subscriptionId: wireId,
+            runtimeId: sub.runtimeId,
+          });
+        } else if (sub.connectorSocket === socket) {
+          identity.device.subscriptions.delete(wireId);
+          sendSocket(sub.desktopSocket, {
+            type: "event_end",
+            subscriptionId: sub.subscriptionId,
+            runtimeId: sub.runtimeId,
+            runId: sub.runId,
+            reason: "error",
+          });
+        }
       }
       if (identity.role === "desktop") {
         const sockets = identity.device.desktopSockets;

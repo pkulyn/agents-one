@@ -56,6 +56,7 @@ export class OfficeWorkspaceExecutor {
       case "workspace.write":
       case "workspace.move":
       case "workspace.delete":
+      case "workspace.deliver":
         return this.services.files.execute(
           grant,
           request as OfficeWorkspaceFileRequest,

@@ -1,9 +1,14 @@
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createOpenCodeAcpAdapter } from "../src/adapters/opencode-acp.mjs";
+import { createOpenCodeAcpAdapter as createAdapter } from "../src/adapters/opencode-acp.mjs";
+import { trackAdapters } from "./helpers/track-adapters.mjs";
+
+const { factory: createOpenCodeAcpAdapter, disposeAll } =
+  trackAdapters(createAdapter);
+after(disposeAll);
 
 test(
   "remote ACP permits a model turn longer than the handshake timeout",
@@ -19,6 +24,7 @@ test(
       "else if(m.method==='session/prompt')setTimeout(()=>{send({method:'session/update',params:{sessionId:'long-session',update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'long turn done'}}}});send({id:m.id,result:{stopReason:'end_turn'}})},31000);});",
     ].join("");
     const adapter = createOpenCodeAcpAdapter({
+      warm: false,
       executablePath: process.execPath,
       acpArgs: ["-e", program],
       workspaceRoot: workspace,
@@ -57,6 +63,7 @@ test(
       "else if(m.method==='session/new')send({id:m.id,result:{sessionId:'deadline-session'}});});",
     ].join("");
     const adapter = createOpenCodeAcpAdapter({
+      warm: false,
       executablePath: process.execPath,
       acpArgs: ["-e", program],
       workspaceRoot: workspace,

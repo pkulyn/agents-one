@@ -1495,6 +1495,18 @@ const agentsOneAPI = {
       revision,
       profile,
     ),
+  onAgentRuntimeRunUpdated: (
+    callback: (run: import("../shared/agent-runtimes").AgentRuntimeRun) => void,
+  ): (() => void) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      run: import("../shared/agent-runtimes").AgentRuntimeRun,
+    ): void => callback(run);
+    ipcRenderer.on("agent-runtime-run-updated", listener);
+    return () => {
+      ipcRenderer.removeListener("agent-runtime-run-updated", listener);
+    };
+  },
   onRuntimeConversationChanged: (
     callback: (
       change: import("../shared/runtime-conversations").RuntimeConversationChange,

@@ -16,7 +16,7 @@ Production Hosts should pass `trustedAdapterIds` and `requireAdapterManifest: tr
 
 A Main-only staging helper validates a remote artifact checksum and filename, uses isolated run and artifact directories, rejects aliases and conflicts, and permits identical retries. A separate fail-closed scope decision treats missing, unmatched, private or ambiguous intervention state as private. For active remote roles, Main rechecks the persisted assignment and scope after authenticated download, verifies the run and download checksums, and stages the file before exposing a relative delivery path. Projectless tasks use a Main-owned directory; project tasks resolve the saved workspace capability or an authorized legacy project root on each delivery. Revoked or unknown project authorization prevents shared staging.
 
-Published Artifact bytes are stored beside the atomic Host state when `statePath` is configured, so completed output remains downloadable after a Host restart. The persisted state contains metadata only; credentials, absolute paths, and raw provider output are not placed in the journal or diagnostic payload.
+Published Artifact bytes are stored beside the atomic Host state when `statePath` is configured, so completed output remains downloadable after a Host restart. The persisted state contains metadata only; credentials and raw provider payloads are excluded from the diagnostics, while explicit deliveries may retain their redacted source path in authorized artifact metadata.
 
 ## User-level Host launcher
 
@@ -71,6 +71,14 @@ The Pi adapter starts a local JSONL RPC process and requires proof of the truste
 Restricted analysis/automatic turns start with discovery of user extensions disabled and enable only the configured read or structured write tools. Full access starts Pi without the restricted policy extension or tool allowlist, so its native extensions, skills and built-in tools apply on the execution host; an Office Grant still installs the Office bridge for desktop project work. A supplied native session ID can resume a single local session file within the selected workspace's private bucket. Confirmed write results are eligible for bounded artifact delivery. The desktop pilots for Claude and Pi use separate enabled-by-default gates and discover the available permission modes through Gateway v1. Native CLI verification requires the real-host acceptance stage.
 
 Cancellation is bounded: the adapter sends a short native abort, tears the process down through the shared shutdown guard, and frees the Runtime concurrency slot within a fixed grace window even if the executor stalls, while native settlement frames (for example an aborted `agent_end`) still converge the turn.
+
+Pi loads a fixed-destination Bing RSS `web_search` tool under all three modes, including Office turns. It grants no file, arbitrary URL or shell access. Explicit Host delivery suppresses a matching automatic write echo only for the same path, name and bytes.
+
+### Delivery without a selected workspace
+
+A Pi conversation without a selected project uses its registered Host default directory for delivery. Restricted modes accept existing in-scope files only; the permission hook and the bridge both enforce that scope.
+
+The Office route still requires its independent Grant, and full access retains the execution host's existing read authority. The resulting Artifact is downloaded by ID and hash-checked, not opened by its source path.
 
 ## Antigravity CLI protocol pilot
 
@@ -132,3 +140,37 @@ Each remote CLI adapter is enabled by default in packaged builds, so the add-age
 | Antigravity | `AGENTS_ONE_REMOTE_ANTIGRAVITY_ACP_V1`  |
 
 An explicitly set rollout environment value still overrides the default: `1`/`true`/`on` keeps the adapter enabled, while any other non-empty value hides it for deployment, tests, or emergency rollback. When a gate is off, the registry removes the remote location/transport and Main rejects save, probe, and task dispatch for that adapter.
+
+## Explicit output delivery
+
+Remote CLI Runs can hand a file back to the desktop with the `deliver_file` tool.
+
+`plugins/agents-one-plugin/src/adapters/delivery-bridge.mjs#createDeliveryBridge` runs one loopback endpoint per Run. Office project paths are delegated to the desktop `workspace.deliver` operation and become cards that open the real document; execution-host paths are read, bounded, hashed and published as Host artifacts and then downloaded by the desktop. The Office MCP server, Pi extensions and Claude in-process tools share this endpoint, so a vendor CLI needs no upload helper and no raw bytes cross the workspace queue.
+
+Host bridge deliveries carry the execution machine name and real source path separately from the local cache path used by Main. The desktop file card in a saved conversation shows the machine in its caption and exposes source path and SHA-256 in its tooltip. It still opens by conversation and Artifact ID, never by the source path.
+
+## Live event streaming
+
+A Run's events are pushed instead of polled, so a remote turn no longer costs one tunnel round trip per progress check.
+
+`plugins/agents-one-plugin/src/remote-gateway-plugin.mjs` returns a finite snapshot from `GET /runs/{id}/events`; only `?live=1` keeps the response open: it writes the backlog after the cursor, forwards every journal append through `EventJournal.subscribe`, refreshes status, output, artifacts and model metadata on a bounded timer while a stream is open, and ends the response at the terminal state. Streaming deltas are transient and never enter the bounded journal, so they cannot evict durable tool or reasoning evidence. `GET /runs/{id}` accepts `afterSequence` and reports `lastSequence`, and the Host advertises `capabilities.eventStream.push`.
+
+The Connect tunnel carries `subscribe`, `unsubscribe` and `event_end` frames beside the existing `event` frame, caps concurrent subscriptions per Runtime, binds each relay to its exact Desktop and Connector sockets, and advertises `capabilities.subscriptions` in `hello_ack`. `plugins/agents-one-connector/src/connector-client.mjs` follows the Host stream incrementally and forwards each event; `plugins/agents-one-connector/adapters/gateway-v1-loopback.mjs` exposes `subscribe` next to the buffered snapshot path. Disconnecting a Desktop aborts its Connector stream; a Connector disconnect ends only its own subscriptions. A desktop only subscribes when Connect advertises support, and falls back to snapshots if the stream ends or delivers nothing. Slow live readers are disconnected instead of growing an unbounded write buffer.
+
+## Warm native processes
+
+A continuation turn no longer pays process spawn and the vendor handshake.
+
+`plugins/agents-one-plugin/src/adapters/warm-pool.mjs` keeps at most one idle native process per startup key and recycles it after ten idle minutes; a concurrent release disposes the superseded process and timer. Pi reuses only the same native session and compatible native tool configuration after a clean turn. Office Grant turns are cold to keep native MCP connections scoped to one Grant. An idle delivery bridge has no active publisher.
+
+## Office long poll
+
+An idle Office scheduler no longer sleeps a fixed second between remote tool calls.
+
+`plugins/agents-one-plugin/src/workspace-bridge.mjs` exposes `pullLong` and `waitForResult`; the Grant pull route holds an idle request for up to fifteen seconds and answers as soon as work is queued, and the Office bridge awaits the queue's completion notification instead of polling every 80 ms. The desktop pull transport uses a timeout above the hold. Revocation and expiry release waiters, and an aborted pull cannot lease future work.
+
+## Warm processes for the ACP adapters
+
+OpenCode and Antigravity reuse a native process the same way Pi does for compatible non-Office turns. Codex and Claude Code still start cold.
+
+`AcpClient.bind` replaces only the per-Run context — update handler, permission mode, tool authorizer, permission-denied handler, diagnostic handler and Office client, clearing any absent callbacks — while the child process and native session stay alive. Both adapters pool an entry per start configuration, reuse it only when the Run asks for the session that entry holds, and keep it only after a clean, uncancelled turn without a permission denial; a new conversation, a dead process or a failed turn discards the entry and cold-starts. `warm: false` disables pooling for callers that must own the full teardown, and `dispose()` releases every pooled process.

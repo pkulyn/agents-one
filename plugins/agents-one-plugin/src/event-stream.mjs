@@ -21,11 +21,12 @@ export const EVENT_TYPES = new Set([
   "handoff.completed",
 ]);
 
+// Credential values stay masked. Filesystem paths are intentionally kept:
+// every paired execution host belongs to the same user, and the desktop needs
+// the real project/document paths to trace and manage deliveries.
 const SENSITIVE_PATTERNS = [
   /\bBearer\s+[A-Za-z0-9._~-]+/gi,
   /\b(api[_ -]?key|token|secret|password)\s*[:=]\s*[^\s,;]+/gi,
-  /[A-Za-z]:\\(?:[^\s,:;]+\\)*[^\s,:;]*/g,
-  /\/(?:home|root|opt|etc|Users|var)\/(?:[^\s,:;]+\/)*[^\s,:;]*/g,
 ];
 
 function nonEmptyString(value) {
@@ -67,13 +68,10 @@ function sanitizeWorkspacePath(value) {
   const path = nonEmptyString(value);
   if (!path) return undefined;
   const normalized = path.replaceAll("\\", "/");
-  if (
-    normalized.startsWith("/") ||
-    /^[A-Za-z]:\//.test(normalized) ||
-    normalized.split("/").includes("..")
-  ) {
+  // Absolute paths are allowed so the desktop can show which real project
+  // file an operation touched. Traversal segments remain unacceptable.
+  if (normalized.includes("\0") || normalized.split("/").includes(".."))
     return undefined;
-  }
   return sanitizeEventText(normalized, 2048);
 }
 
@@ -143,6 +141,10 @@ function sanitizeArtifact(artifact) {
 /**
  * Durable, user-visible event store. It accepts only summaries, never raw
  * chain-of-thought or raw terminal payloads. Stable upstream IDs are deduped.
+ *
+ * `assistant.delta` is deliberately transient: it is forwarded to live
+ * subscribers but never stored, so streaming text cannot evict durable
+ * tool/reasoning evidence from the bounded window.
  */
 export class EventJournal {
   constructor({ runId, maxEvents = 200 } = {}) {
@@ -151,11 +153,95 @@ export class EventJournal {
     this.events = [];
     this.ids = new Set();
     this.nextSequence = 1;
+    this.listeners = new Set();
   }
 
+  /** Notify on every accepted event, including transient deltas. */
+  subscribe(listener) {
+    if (typeof listener !== "function") return () => undefined;
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  notify(event) {
+    for (const listener of this.listeners) {
+      try {
+        listener(event);
+      } catch {
+        // A broken subscriber must never break the Run.
+      }
+    }
+  }
+
+  // Only native token streams opt in. Replayed journal entries, snapshots and
+  // third-party summaries retain their original IDs and sequence semantics.
+  // Publish the first chunk promptly, then batch until the next boundary.
   append(rawEvent) {
+    const chunk = rawEvent?.data?.reasoningSummary;
+    if (
+      rawEvent?.type === "reasoning.summary" &&
+      rawEvent.data?.streamedSummary === true &&
+      typeof chunk === "string"
+    ) {
+      if (!chunk) return;
+      if (this.streamingSince === undefined) {
+        this.streamingSince = Date.now();
+        return this.commit(rawEvent);
+      }
+      if (this.ids.has(rawEvent.id) || this.pendingIds?.has(rawEvent.id))
+        return;
+      this.pendingIds ??= new Set();
+      this.pendingIds.add(rawEvent.id);
+      this.pendingSummary ??= {
+        id: rawEvent.id,
+        type: rawEvent.type,
+        createdAt: rawEvent.createdAt ?? new Date().toISOString(),
+        data: { reasoningSummary: "" },
+      };
+      this.pendingSummary.data.reasoningSummary += chunk;
+      if (
+        this.pendingSummary.data.reasoningSummary.length >= 2000 ||
+        Date.now() - this.streamingSince >= 2000
+      ) {
+        this.streamingSince = Date.now();
+        return this.flushSummary();
+      }
+      return;
+    }
+    this.streamingSince = undefined;
+    this.flushSummary();
+    return this.commit(rawEvent);
+  }
+
+  flushSummary() {
+    const pending = this.pendingSummary;
+    if (!pending) return;
+    this.pendingSummary = undefined;
+    this.pendingIds.clear();
+    return this.commit(pending);
+  }
+
+  commit(rawEvent) {
     if (!rawEvent || !EVENT_TYPES.has(rawEvent.type)) return undefined;
     const id = sanitizeEventId(rawEvent);
+    if (rawEvent.type === "assistant.delta") {
+      const data =
+        rawEvent.data && typeof rawEvent.data === "object"
+          ? rawEvent.data
+          : rawEvent;
+      const text = sanitizeEventText(data.text);
+      this.notify({
+        id,
+        type: rawEvent.type,
+        // Deltas share the current cursor and never advance it, so a resume
+        // cursor stays valid for durable events.
+        sequence: this.nextSequence,
+        createdAt: rawEvent.createdAt || new Date().toISOString(),
+        transient: true,
+        data: text ? { text } : {},
+      });
+      return undefined;
+    }
     if (this.ids.has(id)) return this.events.find((event) => event.id === id);
     const data =
       rawEvent.data && typeof rawEvent.data === "object"
@@ -211,11 +297,19 @@ export class EventJournal {
       const removed = this.events.shift();
       this.ids.delete(removed.id);
     }
+    this.notify(event);
     return event;
   }
 
   after(sequence = 0) {
     return this.events.filter((event) => event.sequence > sequence);
+  }
+
+  /** Highest durable sequence, or 0 when nothing was stored yet. */
+  lastSequence() {
+    return this.events.length
+      ? this.events[this.events.length - 1].sequence
+      : 0;
   }
 
   snapshot() {
