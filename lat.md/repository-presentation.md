@@ -38,6 +38,14 @@ CI blocks high or critical advisories in both production dependencies and the fu
 
 The gate checks production dependencies independently, then checks the full graph. Historical dependency exceptions do not waive a new candidate audit; unavailable or malformed results also fail the gate.
 
+Runtime HTTP dependencies stay within the MCP SDK's supported ranges. The semver patch is limited to affected 7.x consumers; 5.x and 6.x retain their own patched lines. Only tools using the named minimatch APIs opt into the new matcher. The legacy ASAR crawler and cleanup library still require the callback-style glob API, so a blanket major-version override is unsafe.
+
+## Packaging file privacy
+
+The packaging filter must retain application code and resources while excluding nested environment files, npm credentials, local backups and sandbox data, independent of Git ignore rules.
+
+A regression uses the actual builder FileMatcher and the configured file patterns so dependency upgrades cannot silently change the exclusions.
+
 ## CI change routing
 
 The required `check` job always returns. Explicit documentation-only changes run formatting and public-scope validation without application builds, runtime tests or dependency audits.
