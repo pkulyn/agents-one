@@ -119,3 +119,5 @@ build/                   打包配置资源
 ## 公开文档范围
 
 公开仓库只收录使用说明、接入协议和必要的贡献/架构文档。PRD、未来平台计划、进度日志、测评证据、内部审计和本地智能体配置保存在仓库外，不随代码提交。新增公开文档须由维护者明确批准，并更新 `.github/public-documents.json`；提交前运行 `npm run docs:check`。不要使用强制添加绕过忽略规则。
+
+推送前先获取公开 `origin/main` 的完整历史，运行 `npm run docs:check`、`npm run privacy:test` 和 `npm run privacy:check`。用 `node scripts/check-public-push.mjs <基线完整SHA> <目标完整SHA>` 检查待公开的所有提交。使用公开显示名和 GitHub 隐私邮箱。可选的 pre-push 入口从标准输入读取引用更新；克隆不会自动安装钩子。保留已有钩子，让各项检查读取同一份输入。CI 会复核提交范围，但无法挽回首次推送时的公开。二进制文件须先审阅内容再核准精确摘要。不要把命中原文贴进 Issue 或 CI 日志。

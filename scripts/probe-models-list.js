@@ -5,11 +5,11 @@ const { attach } = require("./e2e-attach");
   await page.click("text=/^Models$/").catch(() => {});
   await new Promise((r) => setTimeout(r, 400));
   const result = await page.evaluate(() => {
-    // Find any element containing "test-arc-codex-bug-A"
+    // Find any element containing "test-custom-provider"
     const matches = Array.from(document.querySelectorAll("*")).filter(
       (el) =>
         el.textContent &&
-        el.textContent.includes("test-arc-codex-bug-A") &&
+        el.textContent.includes("test-custom-provider") &&
         el.children.length < 10,
     );
     return {
@@ -17,7 +17,7 @@ const { attach } = require("./e2e-attach");
       examples: matches.slice(0, 3).map((el) => ({
         tag: el.tagName.toLowerCase(),
         cls: el.className,
-        html: el.outerHTML.slice(0, 400),
+        childCount: el.children.length,
       })),
       // Also dump all buttons in the model list area
       buttons: Array.from(document.querySelectorAll("button"))
@@ -25,7 +25,7 @@ const { attach } = require("./e2e-attach");
           // Find buttons inside elements that contain the test model name
           let p = b.parentElement;
           while (p) {
-            if ((p.textContent || "").includes("test-arc-codex-bug-A"))
+            if ((p.textContent || "").includes("test-custom-provider"))
               return true;
             p = p.parentElement;
           }

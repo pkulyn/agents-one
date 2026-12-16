@@ -2,6 +2,15 @@
   "apps/android/app/src/main/res/drawable/app_icon.png": {
     "sha256": "0dc1e4589ff161b3e6bf5b116817c21594b2d8dc897b689d2575472dadfdcfc4"
   },
+  "apps/android/app/src/main/res/font/manrope_regular.ttf": {
+    "sha256": "6383bd9f81e56d61139884d8e42cb7b2146a11dde4efde55c8bff1e4c2c0bbe8"
+  },
+  "apps/android/app/src/main/res/font/manrope_semibold.ttf": {
+    "sha256": "abbefa1f58c7355b663c19f29ffe4cd7fc8c93a9e5f8b68f08d1e9ba2bc4ba0d"
+  },
+  "apps/android/gradle/wrapper/gradle-wrapper.jar": {
+    "sha256": "81a82aaea5abcc8ff68b3dfcb58b3c3c429378efd98e7433460610fecd7ae45f"
+  },
   "assets/header.webp": {
     "sha256": "288d191958329dc2cda64990fa1879eeba10b21f9ad6c1f98c9d486bcd9413fd"
   },
@@ -35,6 +44,24 @@
   "build/icon.png": {
     "sha256": "0dc1e4589ff161b3e6bf5b116817c21594b2d8dc897b689d2575472dadfdcfc4"
   },
+  "plugins/agents-one-plugin/agents-one-plugin-sdk-0.1.0.tgz": {
+    "sha256": "b69de3c74fe325af77f984bb49d4fc2f8d1417d97c2b68ab6c3d4901a739a970"
+  },
+  "plugins/agents-one-plugin/agents-one-plugin-sdk-0.1.1.tgz": {
+    "sha256": "2ed928add91611b238dd272b4a66af90752aed9d574e854797ae8a5987b7dbbb"
+  },
+  "plugins/agents-one-plugin/agents-one-plugin-sdk-0.1.2.tgz": {
+    "sha256": "a5a3836a3c9bf229ce2a6e467b9f16a734b9332c956fdc55dcd085cebebde61a"
+  },
+  "plugins/agents-one-plugin/agents-one-plugin-sdk-0.1.3.tgz": {
+    "sha256": "d656ceb024e9e1db70628d7beb41d1e59955ab60e939335467bc7aff4a5305f1"
+  },
+  "plugins/agents-one-plugin/agents-one-plugin-sdk-0.1.4.tgz": {
+    "sha256": "7e754d5a21e8b5d83383eed0f63bc910b81e6fd14cf49f7b0ad3fc858f9c6d94"
+  },
+  "plugins/agents-one-plugin/agents-one-plugin-sdk-0.1.5.tgz": {
+    "sha256": "aa910c7f5c9cf5133e1f7559a12e9de295e89eacebb4f703581b5e9c16d56c06"
+  },
   "resources/icon.png": {
     "sha256": "0dc1e4589ff161b3e6bf5b116817c21594b2d8dc897b689d2575472dadfdcfc4"
   },
@@ -46,6 +73,30 @@
   },
   "src/renderer/src/assets/agents/codex.png": {
     "sha256": "2ce1c57dd3b312417106a487815ab1235bddce17e1fa9b32a2f048bd71ee25d3"
+  },
+  "src/renderer/src/assets/fonts/Cairo-Bold.ttf": {
+    "sha256": "cad8564334938a5867e2b8200e9b882067811bc09e26314f2d3aa95ccfe54015"
+  },
+  "src/renderer/src/assets/fonts/Cairo-Medium.ttf": {
+    "sha256": "361766f154ae7cab731b8aef8ee4470b64d7c8d1a4c9ad25b91a85b7bd2f1a1d"
+  },
+  "src/renderer/src/assets/fonts/Cairo-Regular.ttf": {
+    "sha256": "7ecb9b6a465072bce7b0e2a6d2d0355add8151fa9f8f342b516b57b26a2914c6"
+  },
+  "src/renderer/src/assets/fonts/Cairo-SemiBold.ttf": {
+    "sha256": "ed4acaa1f0bc99766193cb9536d166daa74aa09ea412e9ce7448ffdf75a997da"
+  },
+  "src/renderer/src/assets/fonts/Manrope-Bold.ttf": {
+    "sha256": "4aed5d180a4f41ed21f07e678486f889bb40eb0ddf5f473769b6302f507d1e36"
+  },
+  "src/renderer/src/assets/fonts/Manrope-Medium.ttf": {
+    "sha256": "88d3f8ef004b53483a202772d09acaab17ca99dd41905d9b4ab07ac635632378"
+  },
+  "src/renderer/src/assets/fonts/Manrope-Regular.ttf": {
+    "sha256": "6383bd9f81e56d61139884d8e42cb7b2146a11dde4efde55c8bff1e4c2c0bbe8"
+  },
+  "src/renderer/src/assets/fonts/Manrope-SemiBold.ttf": {
+    "sha256": "abbefa1f58c7355b663c19f29ffe4cd7fc8c93a9e5f8b68f08d1e9ba2bc4ba0d"
   },
   "src/renderer/src/assets/icons/etherium.webp": {
     "sha256": "7127b216eb036c930db6a0a38d726660ea65494daeaf0544aebebc8c14726d61"

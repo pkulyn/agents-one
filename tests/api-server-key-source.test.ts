@@ -120,7 +120,7 @@ describe("maskKey", () => {
   });
 
   it("keeps first 4 + last 4 for longer values", () => {
-    expect(maskKey("sk-test-arc-codex-AAAA-BBBB-CCCC")).toBe("sk-t…CCCC");
+    expect(maskKey("sk-test-0000-CCCC")).toBe("sk-t…CCCC");
     expect(maskKey("OPENROUTER123456789")).toBe("OPEN…6789");
   });
 

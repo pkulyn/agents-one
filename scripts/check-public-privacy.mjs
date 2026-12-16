@@ -5,7 +5,10 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const mediaPattern = /\.(?:png|jpe?g|webp|gif|ico|icns|mp4|pdf|zip|docx)$/i;
+const mediaPattern =
+  /\.(?:png|jpe?g|webp|gif|ico|icns|mp4|pdf|zip|docx|xlsx|pptx|tgz|tar|gz|7z|jar)$/i;
+const demoDomain =
+  /(?:^|\.)(?:example(?:\.com|\.org|\.net)?|invalid|test|localhost|users\.noreply\.github\.com)$/i;
 const demoUser =
   /^(?:a|b|demo|test\w*|user\d*|example|alice|bob|me|hermes|runner|public|default|<[^>]+>|\$.*|%.*|\{.*)$/i;
 
@@ -13,11 +16,33 @@ export function inspectText(text) {
   const reasons = new Set();
   // Inspect literal home directories; variables and documented demo accounts are safe.
   for (const match of text.matchAll(
-    /(?:[A-Za-z]:[\\/]+Users[\\/]+|\/(?:Users|home)\/)([^\\/\s"'\x60]+)/g,
+    /(?:[A-Za-z]:[\\/]+Users[\\/]+|[\\/]+(?:Users|home)[\\/]+)([^\\/\s"'\x60]+)/gi,
   )) {
     if (!demoUser.test(match[1]) && !match[1].startsWith("."))
       reasons.add("personal-home-directory");
   }
+  if (
+    /\b(?:sk-[A-Za-z0-9_-]{20,}|AIza[\w-]{35}|(?:AKIA|ASIA)[A-Z0-9]{16})(?![\w-])/.test(
+      text,
+    )
+  )
+    reasons.add("provider-credential");
+  if (text.includes("@"))
+    for (const [email, domain] of text.matchAll(
+      /\b[\w.+%-]{1,64}@([a-z0-9.-]{1,250}\.[a-z]{2,63})\b/gi,
+    )) {
+      if (
+        !demoDomain.test(domain) &&
+        !/^(?:web-flow|noreply)@github\.com$/i.test(email)
+      )
+        reasons.add("personal-email");
+    }
+  if (
+    /^\s*#{1,6}\s*(?:内部|项目)?(?:验收记录|进展日志|审计底稿|交接清单)|\b[A-Z]{2,}-(?:BRIDGE|OFFICE|PROOF)-20\d{6}\b|[\\/][\w-]+-private[\\/](?:maintenance|release-control|plans)[\\/]/i.test(
+      text,
+    )
+  )
+    reasons.add("private-record");
   if (/-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----/.test(text))
     reasons.add("private-key");
   if (
@@ -90,15 +115,24 @@ export function inspectFiles(files, media, read, fixtures = []) {
   const present = new Set(files);
   for (const path of files) {
     const bytes = read(path);
-    if (mediaPattern.test(path)) {
+    if (
+      inspectText(path).length ||
+      /(?:^|\/)\.env(?:$|\.(?!example$))|\.(?:p12|pfx|key|jks|keystore|agents-one-backup)$/i.test(
+        path,
+      )
+    )
+      findings.push({ path, rule: "private-file-name" });
+    if (mediaPattern.test(path) || bytes.includes(0)) {
       const approved = media[path];
       if (
         !approved ||
         approved.sha256 !== createHash("sha256").update(bytes).digest("hex")
       )
         findings.push({ path, rule: "media-review-required" });
-      for (const rule of inspectMetadata(bytes)) findings.push({ path, rule });
-    } else if (!bytes.includes(0)) {
+      if (mediaPattern.test(path))
+        for (const rule of inspectMetadata(bytes))
+          findings.push({ path, rule });
+    } else {
       for (const [index, line] of bytes
         .toString("utf8")
         .split(/\r?\n/)
@@ -138,10 +172,15 @@ if (
     (path) => readFileSync(resolve(root, path)),
     fixtures,
   );
-  for (const { path, rule } of findings) console.error(path + ": " + rule);
+  for (const { path, rule } of findings)
+    console.error(
+      (inspectText(path).length ? "[redacted path]" : JSON.stringify(path)) +
+        ": " +
+        rule,
+    );
   if (findings.length) process.exitCode = 1;
   else
     console.log(
-      "Public privacy checks passed (literal paths, selected credential formats, IP endpoints and reviewed media hashes/metadata). Pixel content and archives require separate review.",
+      "Public privacy checks passed. Reviewed binary digests do not replace manual review of pixels or archive contents.",
     );
 }

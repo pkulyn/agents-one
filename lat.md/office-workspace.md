@@ -36,7 +36,7 @@ Terminal, Git, test and build operations run only on the Office host under an ex
 
 ## Host queue and pull contract
 
-The WinPC Host only queues bounded requests and receipts; Office pulls them over the authenticated Gateway route and executes on its own device.
+The execution host only queues bounded requests and receipts; Office pulls them over the authenticated Gateway route and executes on its own device.
 
 `plugins/agents-one-plugin/src/workspace-bridge.mjs#createWorkspaceBridge` binds each queue to a Grant, Run and Runtime, deduplicates idempotency keys, leases one request at a time, requeues expired leases, stores results for retry queries, and clears state on revoke. The Gateway persists the bounded queue snapshot with its existing Host state and restores Grants, pending/in-flight requests, idempotency keys and completed results on startup, skipping expired Grants and preserving lease recovery. `plugins/agents-one-plugin/src/remote-gateway-plugin.mjs` exposes Grant registration, `/pull`, result submission, single-result lookup and revoke, with Runtime-scoped routing. The Connect, Connector loopback and shared tunnel path validators now allow the same pull and single-result shapes. `workspace-bridge.test.mjs` and `workspace-routes.test.mjs` cover queue state, idempotency, lease recovery, revocation, Runtime mismatch, HTTP routes and Host restart restoration.
 
@@ -54,7 +54,7 @@ When a remote Pi task selects a desktop project, Main probes the Gateway before 
 
 ## Pi grant-bound tool routing
 
-WinPC Pi is the first adapter that advertises the Office bridge and routes read, write, edit, ls and bash through it.
+The Pi adapter on the execution host is the first adapter that advertises the Office bridge and routes read, write, edit, ls and bash through it.
 
 Native Pi may expand project-relative tool paths against the Host process cwd or add a drive to `/office-workspace`. Both are aliases, not Host file access. The Office queue rechecks the resulting relative path against the active Grant. Each Pi ls invocation reuses one authorized directory listing for child types.
 
@@ -68,7 +68,7 @@ When a Claude Run carries an Office Grant, `claude-agent-sdk.mjs#createClaudeAge
 
 ## OpenCode grant-bound ACP routing
 
-OpenCode is the third provider and uses both ACP client file/terminal requests and an injected MCP server so its built-in tools never write the WinPC workspace.
+OpenCode is the third provider and uses both ACP client file/terminal requests and an injected MCP server so its built-in tools never write the execution host workspace.
 
 With an Office Grant, `opencode-acp.mjs` advertises ACP `fs/read_text_file`, `fs/write_text_file` and terminal capabilities, while `opencode-office-client.mjs` maps them to Office file and process operations. The child receives an `OPENCODE_CONFIG_CONTENT` config that disables built-in bash/edit/write/read/grep/glob/list/patch tools and adds the Office MCP server backed by `opencode-office-mcp.mjs`. Tool events carry the Office marker, writes publish project-relative artifacts, and the bridge closes with the run. Without a Grant the adapter keeps its original local behavior.
 
@@ -94,15 +94,13 @@ The Gateway `GET /models` route selects by Runtime id and calls the adapter's `l
 
 The Agents access view keeps a small local device registry and merges it with live Connect status, so deleting a Runtime does not erase the device identity.
 
-`connect-device-registry.ts` stores only non-secret fields in the `agentsOneConnectDevices` key of `desktop.json` using read-modify-write, preserving unknown keys. Each pairing materializes every advertised Runtime and records the device once. The device page lists online/offline/unknown/revoked state, Connector version, fingerprint, last-seen time and Runtime names; a desktop-scoped Runtime token can revoke a device through the Connect service, after which every local mapping is marked as needing re-authorization. [[src/renderer/src/screens/Agents/Agents.tsx#Agents]] renders this panel inside the existing access-management view. Server and registry tests cover desktop-token revocation, unknown-key preservation, and the built client was checked at 1440 and 720 widths.
+`connect-device-registry.ts` stores only non-secret fields in the `agentsOneConnectDevices` key of `desktop.json` using read-modify-write, preserving unknown keys. Each pairing materializes every advertised Runtime and records the device once. The device page lists online/offline/unknown/revoked state, Connector version, fingerprint, last-seen time and Runtime names; a desktop-scoped Runtime token can revoke a device through the Connect service, after which every local mapping is marked as needing re-authorization. [[src/renderer/src/screens/Agents/Agents.tsx#Agents]] renders this panel inside the existing access-management view. Server and registry tests cover desktop-token revocation and preservation of unknown keys.
 
 ## Bridge status
 
-The pilot now contains the Host queue, persistent multiplexed Connect client, Office pull scheduler, Grant-bound Pi tool routing and Product Main wiring.
+The execution host queues requests and the authorized desktop pulls them over Connect. The desktop enforces the project grant, executes tools and returns receipts.
 
-A real WinPC Pi run over a direct SSH-forwarded test Host created `office-proof.txt` in a synthetic Office project with exact content `OFFICE-BRIDGE-20261129`; the Office-side bash receipt returned the Office project path. A second run against SDK 0.1.6 confirmed that `/office-workspace/office-proof.txt` maps to the project root and that Office output appears in Pi tool results. A real three-role collaboration then used two WinPC Pi Runtimes over the same isolated Host and an Office desktop project: the coordinator planned, the implementer created `collab-proof.txt` through the Office `write` tool, the tester verified the published artifact, and the task ended `succeeded` with SHA-256 `994e7634…4646f64` and exact content `COLLAB-OFFICE-20261129`. A separate real Claude Code run over an isolated Host created `claude-proof.txt` with exact content `CLAUDE-OFFICE-20261129`, ran Office `pwd` and `cat` through the MCP bash tool, published the artifact and ended `succeeded`. Real OpenCode and Codex runs each created `opencode-proof.txt` / `codex-proof.txt` with exact `OPENCODE-OFFICE-20261129` / `CODEX-OFFICE-20261129`, read them back through Office bash, published artifacts and ended `succeeded`. The tests used isolated Host ports/state and synthetic data, not the deployed public Connect service; temporary Hosts, tokens and remote test directories were removed afterwards.
-
-It is not released or deployed: public Connect has not received the new routes. Atomic file snapshots/rollback, per-command approval and the five-provider Office routing are implemented and exercised against isolated Hosts; multi-machine collaboration uses the existing DAG.
+Tests should cover project-relative path resolution, read-back of a written file, artifact publication and verification by a separate collaboration role. A failed or revoked grant must not fall back to local operations on the execution host.
 
 ## Delivery verification and budgets
 

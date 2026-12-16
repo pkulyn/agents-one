@@ -52,6 +52,13 @@ jobs:
           node $classifier
           if ($LASTEXITCODE -ne 0) { throw 'CI classification failed' }
 
+      - name: Check all outgoing commits, including reverted changes
+        env:
+          PRIVACY_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          PRIVACY_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        shell: pwsh
+        run: node scripts/check-public-push.mjs "$env:PRIVACY_BASE" "$env:PRIVACY_HEAD"
+
       - name: Test CI routing
         run: node --test scripts/classify-ci-change.test.mjs scripts/write-windows-release-identity.test.mjs
 

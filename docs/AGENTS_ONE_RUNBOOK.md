@@ -14,7 +14,7 @@
 - 左侧“定时任务”只管理已启用的本地 CLI 智能体；远程智能体的计划任务由用户在对应对话中让智能体自行建立。
 - 到点触发等同于创建并启动一条普通 Runtime 任务对话：提示词、工作目录、文件权限、技能/MCP/插件与用户手动新建任务使用同一执行链。触发时立即显示 Windows 通知；打开执行对话可查看实时思考、工具和进度。
 - Agents One 计划任务由桌面端在应用运行时触发，可选 `skip`、`queue`、`replace` 并发策略。关闭应用后不会补跑错过的周期。
-- Hermes Cron 保持 NAS 端原有语义，仍由远端 Hermes 管理。不要将两类规则复制成相同周期，以免重复执行。
+- Hermes Cron 仍由远端 Hermes 管理。不要将两类规则复制成相同周期，以免重复执行。
 
 ## 推荐协作验收
 
@@ -62,6 +62,6 @@
 - Agents One 桌面壳偏好和受保护密文位于 Electron `userData`（Windows 通常为 `%APPDATA%\Agents One`）；Hermes 兼容 Profile、会话和状态库位于 `HERMES_HOME`（Windows 默认优先 `%LOCALAPPDATA%\hermes`，其他系统默认 `~/.hermes`）。用户选择的项目目录保持在原位置，不会被复制进上述目录。
 - Renderer 不保存 Runtime 密钥。事件、错误文本和上下文摘要会经过脱敏和长度限制。
 - 不自动路由、不自动合并、不自动提交代码、不自动执行高风险系统操作。
-- Windows 普通用户可运行开发版和解包产物；首个 Alpha 明确为未签名候选，自动更新关闭。后续只有在 CI 完成代码签名、发布源、升级和回滚验证后，才能启用构建时自动更新能力。
+- Windows 版目前未签名，采用手动更新。下载后请核对发布页提供的 SHA-256 校验值。
 
-当前没有正式安装包 Release。源码构建和本地测试包不代表正式发行；支持范围和已知限制见 [KNOWN_ISSUES.md](../KNOWN_ISSUES.md)。
+正式安装包见 [GitHub Releases](https://github.com/pkulyn/agents-one/releases/latest)。源码构建和本地测试包不代表正式发行；支持范围和已知限制见 [KNOWN_ISSUES.md](../KNOWN_ISSUES.md)。
