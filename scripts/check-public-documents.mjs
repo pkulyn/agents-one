@@ -15,9 +15,21 @@ const approved = new Set(
 
 export function findUnapprovedDocuments(paths) {
   return paths.filter((path) => {
-    if (/^(?:\.agents|\.claude)\//.test(path)) return true;
+    if (/^(?:\.agents|\.claude)\//i.test(path)) return true;
+    if (
+      /\.(?:txt|jsonl?|log|csv|ya?ml|html?|rst|pdf|docx?|xlsx?|pptx?|zip)$/i.test(
+        path,
+      ) &&
+      (/(?:^|\/)(?:audits?|reports?|handoffs?|evidence|acceptance|private)(?:\/|$)/i.test(
+        path,
+      ) ||
+        /(?:^|[/_.-])(?:prd|audit|handoff|baseline|results?|progress[-_]log|internal[-_]review|test[-_]evidence|acceptance|验收记录|审计报告|进展日志|交接清单)(?:[_.-]|$)/i.test(
+          path,
+        ))
+    )
+      return true;
     return (
-      (path.startsWith("docs/") || path.toLowerCase().endsWith(".md")) &&
+      (/^docs\//i.test(path) || /\.(?:md|mdx|markdown)$/i.test(path)) &&
       !approved.has(path)
     );
   });
@@ -38,7 +50,9 @@ if (
     console.error(
       "Public documentation scope check failed. Keep internal records outside the repository; a new public document requires explicit maintainer approval.",
     );
-    for (const path of unapproved) console.error(`- ${path}`);
+    console.error(
+      `Unapproved files: ${unapproved.length}. Review paths locally.`,
+    );
     process.exitCode = 1;
   } else {
     console.log("Public documentation scope check passed.");

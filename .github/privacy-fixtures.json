@@ -154,5 +154,95 @@
     "rule": "url-password",
     "lineSha256": "be6b0d4422189a127b6b5a04ad4f7cd21121d20315fe9ff40745151197a35774",
     "reason": "Synthetic URL credentials testing rejection or redaction"
+  },
+  {
+    "path": "THIRD_PARTY_NOTICES.md",
+    "rule": "personal-email",
+    "lineSha256": "321ae75bd5d969cd9f4e89479063de490ab87c7c996552efea06302b3a90cded",
+    "reason": "Preserve the upstream copyright or published npm deprecation notice"
+  },
+  {
+    "path": "package-lock.json",
+    "rule": "personal-email",
+    "lineSha256": "14390f75be285444c07ea70f49c2989c215b10dedf1cc3f4ce9e4f9104f2aba6",
+    "reason": "Preserve the upstream copyright or published npm deprecation notice"
+  },
+  {
+    "path": "scripts/repro-nous-detection-367.js",
+    "rule": "provider-credential",
+    "lineSha256": "c2ff4583a11f4d2da93d5c6bfa150bb818d3b7641d739b65d42e72a085a897ee",
+    "reason": "Existing synthetic key for masking, persistence or validation regression"
+  },
+  {
+    "path": "scripts/verify-compat-host-derived-key.js",
+    "rule": "provider-credential",
+    "lineSha256": "946b2009127ed3ad295125eb3c968049daaf55cdd89cab84f8ea8f4aff50598b",
+    "reason": "Existing synthetic key for masking, persistence or validation regression"
+  },
+  {
+    "path": "tests/compat-host-derived-key-persistence.test.ts",
+    "rule": "provider-credential",
+    "lineSha256": "0f40f26e0e9e2c6d0426de2aa66b0438d0ba104e5d341c06d066f17d693035cb",
+    "reason": "Existing synthetic key for masking, persistence or validation regression"
+  },
+  {
+    "path": "tests/compat-host-derived-key-persistence.test.ts",
+    "rule": "provider-credential",
+    "lineSha256": "39f036199efb609d6bc36063db3f28aeab5605cdd83daf5db6b499794aa1d5ab",
+    "reason": "Existing synthetic key for masking, persistence or validation regression"
+  },
+  {
+    "path": "tests/compat-host-derived-key-persistence.test.ts",
+    "rule": "provider-credential",
+    "lineSha256": "c102bee77a59ec83d675f729b32a136e1356148c79223ecc0de985dde3d74d7b",
+    "reason": "Existing synthetic key for masking, persistence or validation regression"
+  },
+  {
+    "path": "tests/config-health.test.ts",
+    "rule": "provider-credential",
+    "lineSha256": "5820b886c7a6ff7687df07a178a0cd529d432e90ab68ea8de44c66bc772e240d",
+    "reason": "Existing synthetic key for masking, persistence or validation regression"
+  },
+  {
+    "path": "tests/config-health.test.ts",
+    "rule": "provider-credential",
+    "lineSha256": "604fb39a009028dc9902c90d520fc82e14cc27dd7b11e9f86826887deaffdbb2",
+    "reason": "Existing synthetic key for masking, persistence or validation regression"
+  },
+  {
+    "path": "tests/config-health.test.ts",
+    "rule": "provider-credential",
+    "lineSha256": "68a14982db98b8972deb8134783baec561a79cd9a9a4639a22e96628b2e152c6",
+    "reason": "Existing synthetic key for masking, persistence or validation regression"
+  },
+  {
+    "path": "tests/sibling-hermes-home-drift.test.ts",
+    "rule": "provider-credential",
+    "lineSha256": "cab0e0732c792298fd6d6c1e317597510a8e351651a8f92ec7f03d6ea9160b5f",
+    "reason": "Existing synthetic key for masking, persistence or validation regression"
+  },
+  {
+    "path": "tests/sibling-hermes-home-drift.test.ts",
+    "rule": "provider-credential",
+    "lineSha256": "8c96ba0e6ac0af91d2fb169eaa2ea7629714124c8086eea838bb7e46e6cf3923",
+    "reason": "Existing synthetic key for masking, persistence or validation regression"
+  },
+  {
+    "path": "tests/sibling-hermes-home-drift.test.ts",
+    "rule": "provider-credential",
+    "lineSha256": "b7a4a7d9d078cd34993cd0c8da6add8925a3bd2fef6abe6fdcf6ce5a1c1b10b3",
+    "reason": "Existing synthetic key for masking, persistence or validation regression"
+  },
+  {
+    "path": "tests/sibling-hermes-home-drift.test.ts",
+    "rule": "provider-credential",
+    "lineSha256": "f28aedaae8314edb2004722ec01767c07369781fbfc52ee9ad69c0a797761b0c",
+    "reason": "Existing synthetic key for masking, persistence or validation regression"
+  },
+  {
+    "path": "tests/validation.test.ts",
+    "rule": "provider-credential",
+    "lineSha256": "5b80196b99e7931c3323950081e2c5574eec854a09183f0e455391769ee1030b",
+    "reason": "Existing synthetic key for masking, persistence or validation regression"
   }
 ]

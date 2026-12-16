@@ -80,6 +80,12 @@ The exclusion is limited to Android build/cache output; Android source, developm
 
 ## Public privacy gate
 
-Public source checks reject identifying literal home paths, selected credential formats and public IP endpoints; media changes require a reviewed SHA-256 entry and pass metadata checks.
+Public source checks reject identifying home paths, non-example email addresses, selected provider credentials, private record markers and public IP endpoints. Media and other binary files require reviewed SHA-256 entries.
 
-CI and Windows release validation run the gate. Synthetic security fixtures use exact file/rule/line fingerprints, so changed fixtures require review. The gate does not inspect pixel content or unpack archives; screenshots, films and downloadable packages still need separate review. Legacy unused previews are excluded from the public tree; tests use synthetic account and document names.
+CI and Windows release validation run the gate. Synthetic security fixtures use exact file/rule/line fingerprints, so changed fixtures require review. The gate does not inspect pixel content or unpack archives; screenshots, films and downloadable packages still need separate review. Keep legitimate copyright and package notices intact with exact line approvals. Legacy unused previews are excluded from the public tree; tests use synthetic account and document names.
+
+## Outgoing commit review
+
+The pre-push check and CI inspect newly reachable Git objects, including intermediate commits, rather than relying on the final working tree. A later revert cannot hide a sensitive commit.
+
+`scripts/check-public-push.mjs#checkPush` reads every ref update, compares new branches to the fetched public main and inspects annotated tags. `checkRange` checks raw authors, committers, messages, document paths and changed blobs. Missing history or unsupported entries block submission. Reports identify the rule and short commit ID without printing matched data. The check complements existing history protections and is not a full historical purge.

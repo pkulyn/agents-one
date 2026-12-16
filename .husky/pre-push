@@ -1,3 +1,6 @@
+# Review the actual outgoing objects before the release-only build guard.
+node scripts/check-public-push.mjs --pre-push || exit 1
+
 BRANCH=$(git symbolic-ref --short HEAD 2>/dev/null)
 if [[ "$BRANCH" != "release" && "$BRANCH" != release/* ]]; then
   exit 0
