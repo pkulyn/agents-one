@@ -164,7 +164,7 @@ describe("validateChatReadiness", () => {
         "model:",
         "  provider: custom",
         "  default: gpt-5.5",
-        "  base_url: https://www.arccodex.com/api/codex/v1",
+        "  base_url: https://provider.example.invalid/api/codex/v1",
         "",
       ].join("\n"),
     );

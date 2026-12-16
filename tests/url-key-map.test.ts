@@ -50,9 +50,9 @@ describe("URL_KEY_MAP", () => {
   });
 
   it("falls back to CUSTOM_API_KEY for unknown hosts", () => {
-    expect(expectedEnvKeyForUrl("https://www.arccodex.com/api/codex/v1")).toBe(
-      CUSTOM_API_KEY_ENV,
-    );
+    expect(
+      expectedEnvKeyForUrl("https://provider.example.invalid/api/codex/v1"),
+    ).toBe(CUSTOM_API_KEY_ENV);
     expect(expectedEnvKeyForUrl("http://localhost:11434/v1")).toBe(
       CUSTOM_API_KEY_ENV,
     );

@@ -1,5 +1,5 @@
 /**
- * Reproduce "Arc Codex" user's Bug A: the Edit Model dialog's API key
+ * Reproduce the custom provider bug: the Edit Model dialog's API key
  * field is empty when reopened, even though a key was saved.
  *
  * Steps:
@@ -20,9 +20,9 @@ const os = require("os");
 
 const ENV_FILE = path.join(os.homedir(), "AppData", "Local", "hermes", ".env");
 
-const TEST_BASE_URL = "https://www.arccodex.com/api/codex/v1";
-const TEST_KEY = "sk-test-arc-codex-AAAA-BBBB-CCCC";
-const TEST_MODEL_NAME = "test-arc-codex-bug-A";
+const TEST_BASE_URL = "https://provider.example.invalid/api/codex/v1";
+const TEST_KEY = "sk-test-demo-only";
+const TEST_MODEL_NAME = "test-custom-provider";
 const TEST_MODEL_ID = "gpt-5.5";
 
 function envEntries(file) {
@@ -45,7 +45,7 @@ async function clickByTitle(page, title) {
 }
 
 async function dumpModalState(page) {
-  return await page.evaluate(() => {
+  return await page.evaluate((testKey) => {
     const inputs = Array.from(
       document.querySelectorAll(
         ".models-modal input, .models-modal select, .models-modal textarea",
@@ -57,9 +57,10 @@ async function dumpModalState(page) {
       id: el.id,
       name: el.getAttribute("name"),
       placeholder: el.getAttribute("placeholder"),
-      value: el.value,
+      filled: Boolean(el.value),
+      matchesTestKey: el.value === testKey,
     }));
-  });
+  }, TEST_KEY);
 }
 
 (async () => {
@@ -100,7 +101,7 @@ async function dumpModalState(page) {
   console.log("[step 2] Modal inputs:");
   for (const i of inputs)
     console.log(
-      `           ${i.tag}[${i.type || ""}] id=${i.id || ""} placeholder=${i.placeholder || ""} value=${i.value || ""}`,
+      `           ${i.tag}[${i.type || ""}] id=${i.id || ""} filled=${i.filled}`,
     );
 
   // Fill the form — there are 4 text inputs we need:
@@ -161,7 +162,7 @@ async function dumpModalState(page) {
   console.log("[step 4] .env changes:");
   for (const k of newKeys) {
     console.log(
-      `           NEW: ${k}=${afterEnv[k].slice(0, 12)}…  (matches test key prefix? ${afterEnv[k] === TEST_KEY})`,
+      `           NEW: ${k} (matches test key? ${afterEnv[k] === TEST_KEY})`,
     );
   }
   for (const k of changedKeys) {
@@ -188,10 +189,7 @@ async function dumpModalState(page) {
   const reopenInputs = await dumpModalState(page);
   console.log("[step 6] Edit-dialog inputs after reopen:");
   for (const i of reopenInputs) {
-    const v = (i.value || "").slice(0, 25);
-    console.log(
-      `           ${i.tag}[${i.type || ""}] placeholder=${(i.placeholder || "").slice(0, 30)} value=${v}`,
-    );
+    console.log(`           ${i.tag}[${i.type || ""}] filled=${i.filled}`);
   }
 
   // The 4th text/password input is the apiKey field per Models.tsx
@@ -202,18 +200,14 @@ async function dumpModalState(page) {
   );
   console.log();
   if (apiKeyInput) {
-    if (apiKeyInput.value && apiKeyInput.value.includes("sk-test")) {
-      console.log(
-        `[VERDICT] ✅ API key persisted in the form: ${apiKeyInput.value.slice(0, 20)}…`,
-      );
-    } else if (!apiKeyInput.value) {
+    if (apiKeyInput.matchesTestKey) {
+      console.log(`[VERDICT] ✅ API key persisted in the form.`);
+    } else if (!apiKeyInput.filled) {
       console.log(
         `[VERDICT] 🔴 REPRODUCED — API key field is empty after reopen, even though .env has the value.`,
       );
     } else {
-      console.log(
-        `[VERDICT] ⚠️  Field has unexpected value: ${apiKeyInput.value}`,
-      );
+      console.log(`[VERDICT] ⚠️  Field has an unexpected value (redacted).`);
     }
   } else {
     console.log(`[VERDICT] ⚠️  Couldn't identify the API key field`);
@@ -229,6 +223,6 @@ async function dumpModalState(page) {
 
   await browser.close();
 })().catch((e) => {
-  console.error("FAILED:", e.stack || e.message || e);
+  console.error("Reproduction failed:", e.name);
   process.exit(1);
 });

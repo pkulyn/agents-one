@@ -292,7 +292,7 @@ function voiceSettingEnabled(env: Record<string, string>): boolean {
     .toLowerCase();
   if (explicit) return explicit === "1" || explicit === "true";
   // Preserve a prior explicit self-hosted endpoint, but never revive the old
-  // hard-coded Osaka endpoint for new/open-source installations.
+  // hard-coded service endpoint for new/open-source installations.
   return Boolean(
     (env[VOICE_URL_ENV_KEY] ?? process.env[VOICE_URL_ENV_KEY] ?? "").trim(),
   );
