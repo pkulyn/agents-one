@@ -120,7 +120,7 @@
     "react-dom": "^19.2.1",
     "tailwindcss": "^4.2.2",
     "typescript": "^5.9.3",
-    "vite": "^7.3.7",
+    "vite": "^7.3.8",
     "vitest": "^4.1.12"
   },
   "overrides": {
@@ -128,6 +128,16 @@
     "tar": "$tar",
     "@earendil-works/pi-coding-agent": {
       "minimatch": "11.0.10"
+    },
+    "semver@>=7.0.0 <7.8.6": "7.8.6",
+    "@electron/universal": {
+      "minimatch@9": "11.0.13"
+    },
+    "app-builder-lib": {
+      "minimatch@10": "11.0.13"
+    },
+    "@typescript-eslint/typescript-estree": {
+      "minimatch@10": "11.0.13"
     }
   }
 }
