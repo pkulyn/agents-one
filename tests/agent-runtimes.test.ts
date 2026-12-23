@@ -6706,7 +6706,7 @@ describe("agent runtime registry", () => {
       mode: "analysis",
       workspace: testHome,
     });
-    const occupancy = async () =>
+    const occupancy = async (): Promise<number | undefined> =>
       (await runtimes.getAgentRuntimeRun(run.id))?.usage?.contextUsedTokens;
     try {
       emit("message_start", 0, 0);

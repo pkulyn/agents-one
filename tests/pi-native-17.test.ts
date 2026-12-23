@@ -250,7 +250,7 @@ describe.skipIf(!executable)(`native Pi ${expectedVersion}`, () => {
     const control = (
       type: Parameters<typeof executePiRpcCommand>[1]["type"],
       params?: Record<string, unknown>,
-    ) =>
+    ): ReturnType<typeof executePiRpcCommand> =>
       executePiRpcCommand(
         { executablePath: executable },
         { sessionId: run.sessionId, workspace, type, params },
