@@ -172,11 +172,7 @@ export function RuntimeModelPicker({
             <button
               type="button"
               role="option"
-              aria-selected={
-                model.id === selected ||
-                (!models.some((m) => m.id === selected) &&
-                  model.isDefault === true)
-              }
+              aria-selected={model === current}
               disabled={disabled}
               key={model.id}
               onClick={() => onSelect(model.id)}
@@ -187,9 +183,7 @@ export function RuntimeModelPicker({
                   <small>{t("runtimeChat.model.vision")}</small>
                 )}
               </span>
-              {(model.id === selected ||
-                (!models.some((m) => m.id === selected) &&
-                  model.isDefault)) && <Check size={16} />}
+              {model === current && <Check size={16} />}
             </button>
           ))}
           {!visible.length && <p>{t("runtimeChat.model.empty")}</p>}

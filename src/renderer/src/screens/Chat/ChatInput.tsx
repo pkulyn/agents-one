@@ -15,6 +15,8 @@ import {
   Mic,
   LoaderCircle,
   ArrowUp,
+  WandSparkles,
+  X,
 } from "lucide-react";
 import { isImeComposing } from "./keyboard";
 import { useI18n } from "../../components/useI18n";
@@ -128,6 +130,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
     const [slashMenuOpen, setSlashMenuOpen] = useState(false);
     const [slashFilter, setSlashFilter] = useState("");
     const [slashSelectedIndex, setSlashSelectedIndex] = useState(0);
+    const navigatedSkills = useRef(false);
     const [attachments, setAttachments] = useState<Attachment[]>([]);
     const [attachmentError, setAttachmentError] = useState<string | null>(null);
     const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -192,6 +195,25 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       voice.transcribing,
     ]);
 
+    // Keep one canonical draft for sending, recall, rejection and voice input.
+    // Only the editable part belongs in the textarea, never the skill route.
+    const selectedSkill =
+      !slashMenuOpen && input.startsWith("/")
+        ? slashCommands.find(
+            (command) =>
+              command.skillName &&
+              (input === command.name || input.startsWith(command.name + " ")),
+          )
+        : undefined;
+    const taskText = selectedSkill
+      ? input.slice(selectedSkill.name.length + 1)
+      : input;
+
+    function removeSkill(): void {
+      setInput(taskText);
+      inputRef.current?.focus();
+    }
+
     const autoResize = useCallback((): void => {
       const el = inputRef.current;
       if (!el) return;
@@ -210,7 +232,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
     // @lat: [[chat-performance#Textarea auto-resize avoids per-keystroke reflow]]
     useLayoutEffect(() => {
       autoResize();
-    }, [input, autoResize]);
+    }, [taskText, selectedSkill?.skillName, autoResize]);
 
     const applyHistoryText = useCallback((text: string): void => {
       setInput(text);
@@ -397,6 +419,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
     const skillPickerAvailable = slashCommands.some(
       (command) => Boolean(command.skillName) || command.name === "/skill",
     );
+    const bareSkillQuery = !slashFilter.startsWith("/");
     const filteredSlashCommands = useMemo(() => {
       if (!slashMenuOpen) return [];
       const skillQuery = skillPickerAvailable
@@ -407,6 +430,8 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
         : slashFilter.toLowerCase();
       return searchableSlashCommands
         .filter(({ command, normalizedName, normalizedDescription }) => {
+          if (bareSkillQuery)
+            return command.skillName && normalizedName.startsWith(query);
           if (skillQuery && !command.skillName) return false;
           return (
             normalizedName.includes(
@@ -424,6 +449,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
         .map(({ command }) => command);
     }, [
       searchableSlashCommands,
+      bareSkillQuery,
       slashMenuOpen,
       slashFilter,
       skillPickerAvailable,
@@ -515,16 +541,31 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       e: React.ChangeEvent<HTMLTextAreaElement>,
     ): void {
       const value = e.target.value;
+      if (selectedSkill) {
+        setInput(`${selectedSkill.name} ${value}`);
+        return;
+      }
       setInput(value);
-      // Height is handled by the useLayoutEffect on `input` above.
+      const prefix = value.toLowerCase();
+      const suggestSkill =
+        skillPickerAvailable &&
+        !value.startsWith("/") &&
+        !/\s/.test(value) &&
+        searchableSlashCommands.some(
+          ({ command, normalizedName }) =>
+            command.skillName &&
+            (prefix.length >= 2 || prefix === normalizedName) &&
+            normalizedName.startsWith(prefix),
+        );
 
       if (
+        suggestSkill ||
         (value.startsWith("/") && !/\s/.test(value)) ||
         (skillPickerAvailable &&
           /^\/skills?(?:\s+[^\n]*)?$/i.test(value) &&
           !/^\/skills?\s+(?:user:|agents-user:|one:)/i.test(value))
       ) {
-        // No space yet, so the whole value is the command query.
+        navigatedSkills.current = false;
         setSlashMenuOpen(true);
         setSlashFilter(value);
         setSlashSelectedIndex(0);
@@ -538,8 +579,21 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
     function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>): void {
       if (isImeComposing(e) || composingRef.current) return;
 
+      if (
+        selectedSkill &&
+        e.key === "Backspace" &&
+        e.currentTarget.selectionStart === 0 &&
+        e.currentTarget.selectionEnd === 0
+      ) {
+        e.preventDefault();
+        removeSkill();
+        return;
+      }
+
       // Slash menu keyboard navigation
       if (slashMenuOpen && filteredSlashCommands.length > 0) {
+        if (e.key === "ArrowDown" || e.key === "ArrowUp")
+          navigatedSkills.current = true;
         if (e.key === "ArrowDown") {
           e.preventDefault();
           setSlashSelectedIndex((i) =>
@@ -554,12 +608,19 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
           );
           return;
         }
-        if (e.key === "Enter" || e.key === "Tab") {
+        const choice =
+          filteredSlashCommands[slashSelectedIndex] || filteredSlashCommands[0];
+        // Suggestions must not intercept Enter on ordinary partial words.
+        if (
+          e.key === "Tab" ||
+          (e.key === "Enter" &&
+            !e.shiftKey &&
+            (!bareSkillQuery ||
+              navigatedSkills.current ||
+              choice.skillName?.toLowerCase() === slashFilter.toLowerCase()))
+        ) {
           e.preventDefault();
-          handleSlashSelect(
-            filteredSlashCommands[slashSelectedIndex] ||
-              filteredSlashCommands[0],
-          );
+          handleSlashSelect(choice);
           return;
         }
         if (e.key === "Escape") {
@@ -664,6 +725,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
           >
             <div
               className="slash-menu"
+              data-suggestions={bareSkillQuery || undefined}
               ref={slashMenuRef}
               role="dialog"
               aria-modal="false"
@@ -734,7 +796,9 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
                         <span className="slash-menu-item-desc">
                           {row.command.description}
                         </span>
-                        {row.command.argumentHint ? (
+                        {bareSkillQuery ? (
+                          <kbd>Tab</kbd>
+                        ) : row.command.argumentHint ? (
                           <span className="slash-menu-item-args">
                             {row.command.argumentHint}
                           </span>
@@ -854,11 +918,24 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
             onChange={handleFileInputChange}
           />
           {leadingExtras && <>{leadingExtras}</>}
+          {selectedSkill && (
+            <button
+              type="button"
+              className="chat-skill-chip"
+              aria-label={`${t("common.remove")} ${selectedSkill.skillName}`}
+              title={selectedSkill.skillName}
+              onClick={removeSkill}
+            >
+              <WandSparkles size={14} aria-hidden />
+              <span>{selectedSkill.skillName}</span>
+              <X size={12} aria-hidden />
+            </button>
+          )}
           <textarea
             ref={inputRef}
             className="chat-input"
             placeholder={placeholder || t("chat.typeMessage")}
-            value={input}
+            value={taskText}
             onChange={handleInputChange}
             onKeyDown={handleKeyDown}
             onCompositionStart={() => {

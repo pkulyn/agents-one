@@ -136,7 +136,7 @@ Local Runtime context gauges use current prompt occupancy rather than total bill
 
 Remote gauges require reported context occupancy and capacity, or a newer explicit compaction result with both values. Desktop model lookup and per-turn billed input do not establish the remote window. Antigravity ACP reports the pair only from explicit metadata such as an ACP `usage_update` containing both valid `used` and `size`. Estimates from metadata fallback and post-compaction projections are labeled separately.
 
-Pi contributes `input/cacheRead/cacheWrite`; Claude Code contributes `input_tokens/cache_read_input_tokens/cache_creation_input_tokens`. Output tokens are excluded.
+Pi and One contribute `input/cacheRead/cacheWrite`; Claude Code contributes `input_tokens/cache_read_input_tokens/cache_creation_input_tokens`. Output tokens are excluded. Empty Pi SDK counters are not measurements: a new stream starts unknown and later placeholder frames leave the last reading intact. Cached-only input and smaller measurements after compaction remain valid. [[tests/agent-runtimes.test.ts]] exercises these transitions on the local run stream.
 
 [[src/renderer/src/screens/RuntimeChat/RuntimeChat.tsx]] restores the latest persisted usage when reopening a Runtime conversation. It prefers a provider-reported context window, then asynchronously resolves the selected local Runtime model through the main process; the shared model-family lookup is the final fallback. A fallback window or an input-token-only occupancy is marked as an estimate in the gauge tooltip instead of being presented as exact provider metadata. Provider-reported `contextUsedTokens`/`contextWindowTokens` always win.
 
@@ -302,7 +302,13 @@ Version health discovery runs without user loader controls, credentials or nativ
 
 Restricted Pi tasks require a reviewed native CLI version before any task content, attachments or workspace preparation reaches the executor. Unknown versions fail with a fixed diagnostic.
 
-[[src/main/pi-capabilities.ts#verifyPiStrictCapabilities]] resolves and binds the actual command and wrapper entry, queries version in a temporary isolated home/config with minimal OS environment and offline resource-disabled flags, and accepts only exact reviewed Pi 1.4.0, 1.5.0, 1.7.0 or 1.10.0. Each task rechecks file identity after metadata and before dispatch without a cached approval. Main checks task cancellation across startup waits so Stop cannot be followed by delayed prompt dispatch. Full access retains its explicit project requirement for the local Pi executor; the remote Host adapter does not share this local gate. Version metadata is compatibility evidence for a trusted user-selected CLI; it cannot sandbox a malicious binary or concurrent same-user filesystem changes.
+[[src/main/pi-capabilities.ts#verifyPiStrictCapabilities]] resolves and binds the actual command and wrapper entry, queries version in a temporary isolated home/config with minimal OS environment and offline resource-disabled flags, and accepts only exact reviewed Pi 1.4.0, 1.5.0, 1.7.0, 1.10.0 or 1.11.0. Each task rechecks file identity after metadata and before dispatch without a cached approval. Main checks task cancellation across startup waits so Stop cannot be followed by delayed prompt dispatch. Full access retains its explicit project requirement for the local Pi executor; the remote Host adapter does not share this local gate. Version metadata is compatibility evidence for a trusted user-selected CLI; it cannot sandbox a malicious binary or concurrent same-user filesystem changes.
+
+## Pi 1.11.0 native compatibility
+
+Pi 1.11.0 uses the reviewed restricted startup, native task RPC and Windows settlement drain. Set `AGENTS_ONE_TEST_PI_1_11` to the native launcher to test permissions, cancellation and model/effort persistence against a loopback provider.
+
+For [[model-selection#Local Pi model and thinking controls]], [[src/main/pi-runtime.ts#getPiConfiguredModels]] reads local model maps and native defaults without launching Pi. A session with missing metadata uses one `get_state` snapshot, not a runtime-wide effort cache. [[src/main/pi-runtime.ts#executePiRpcCommand]] validates supported efforts before applying a change and reads the actual state in the same process after either setter. A missing or mismatched confirmation is not a successful switch.
 
 ## Pi 1.10.0 native compatibility
 

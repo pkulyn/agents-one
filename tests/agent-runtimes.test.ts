@@ -94,6 +94,8 @@ vi.mock("../src/main/pi-runtime", () => ({
   executePiRpcPrompt: executePiRpcPromptMock,
   getPiConfiguredModels: getPiConfiguredModelsMock,
   getPiDefaultModelId: () => undefined,
+  piModelEfforts: (item?: { reasoning?: boolean }) =>
+    item?.reasoning === false ? ["off"] : [],
 }));
 
 // Runtime registry tests do not launch Electron. Keep them runnable when a
@@ -2302,6 +2304,7 @@ describe("agent runtime registry", () => {
               type: "message_end",
               message: {
                 role: "assistant",
+                usage: { input: 0, output: 0, totalTokens: 0 },
                 content: [{ type: "thinking", thinking: "Check sources" }],
               },
             });
@@ -2992,7 +2995,13 @@ describe("agent runtime registry", () => {
       .mockResolvedValueOnce({
         data: { models: [{ provider: "ark", id: "glm-5.2" }] },
       })
-      .mockResolvedValueOnce({ data: { provider: "ark", id: "glm-5.2" } })
+      .mockResolvedValueOnce({
+        data: { provider: "ark", id: "glm-5.2" },
+        state: {
+          model: { provider: "ark", id: "glm-5.2" },
+          thinkingLevel: "low",
+        },
+      })
       .mockImplementationOnce(async (_config, request) => {
         request.onEvent?.({ type: "compaction_start" });
         request.onEvent?.({ type: "compaction_end" });
@@ -3009,7 +3018,7 @@ describe("agent runtime registry", () => {
       }),
     ).resolves.toMatchObject({
       type: "handled",
-      statePatch: { model: "ark/glm-5.2" },
+      statePatch: { model: "ark/glm-5.2", thinkingLevel: "low" },
     });
     expect(executePiRpcCommandMock).toHaveBeenLastCalledWith(
       expect.any(Object),
@@ -3195,6 +3204,56 @@ describe("agent runtime registry", () => {
     expect(executePiRpcCommandMock).not.toHaveBeenCalled();
   });
 
+  it("opens local Pi models without RPC, resolving defaults and preserving a session's measured effort", async () => {
+    const { runtimes } = await loadModules();
+    runtimes.saveAgentRuntime({
+      id: "pi-default-thinking",
+      name: "Pi",
+      kind: "pi",
+      location: "local",
+      enabled: true,
+      config: { executablePath: "pi", transport: "cli", model: "p/model" },
+    });
+    getPiConfiguredModelsMock.mockReturnValue([
+      {
+        provider: "p",
+        id: "model",
+        reasoningEfforts: ["low", "max"],
+        defaultReasoningEffort: "max",
+      },
+    ]);
+    const base = { runtimeId: "pi-default-thinking", name: "model" };
+    await expect(
+      runtimes.executeAgentRuntimeCommand(base),
+    ).resolves.toMatchObject({
+      models: [
+        { id: "p/model", isDefault: true, defaultReasoningEffort: "max" },
+      ],
+      thinkingLevel: "max",
+    });
+    await expect(
+      runtimes.executeAgentRuntimeCommand({
+        ...base,
+        sessionId: "existing",
+        model: "p/model",
+        thinkingLevel: "low",
+      }),
+    ).resolves.toMatchObject({
+      models: [{ isDefault: true }],
+      thinkingLevel: "low",
+    });
+    await expect(
+      runtimes.executeAgentRuntimeCommand({
+        ...base,
+        args: "p/model",
+        thinkingLevel: "medium",
+      }),
+    ).resolves.toMatchObject({
+      statePatch: { model: "p/model", thinkingLevel: "" },
+    });
+    expect(executePiRpcCommandMock).not.toHaveBeenCalled();
+  });
+
   it("accepts a declared Pi reasoning choice before the first native session", async () => {
     const { runtimes } = await loadModules();
     runtimes.saveAgentRuntime({
@@ -3230,7 +3289,7 @@ describe("agent runtime registry", () => {
     expect(executePiRpcCommandMock).not.toHaveBeenCalled();
   });
 
-  it("uses Pi's session-scoped thinking controls and caches the verified levels", async () => {
+  it("uses Pi's session-scoped controls and rejects unconfirmed thinking changes", async () => {
     const { runtimes } = await loadModules();
     runtimes.saveAgentRuntime({
       id: "pi-thinking",
@@ -3248,7 +3307,8 @@ describe("agent runtime registry", () => {
         if (request.type === "get_state") {
           return { data: { thinkingLevel: "low" } };
         }
-        if (request.type === "set_thinking_level") return { data: {} };
+        if (request.type === "set_thinking_level")
+          return { state: { thinkingLevel: "high" } };
         throw new Error(`Unexpected Pi RPC command: ${request.type}`);
       },
     );
@@ -3291,6 +3351,50 @@ describe("agent runtime registry", () => {
         ([, request]) => request.type === "get_available_thinking_levels",
       ),
     ).toHaveLength(1);
+    await expect(
+      runtimes.executeAgentRuntimeCommand({
+        runtimeId: "pi-thinking",
+        sessionId: "pi-thinking-session",
+        name: "thinking",
+        args: "low",
+      }),
+    ).resolves.toMatchObject({ type: "error" });
+  });
+
+  it("isolates Pi session metadata and reads levels from a single state snapshot", async () => {
+    const { runtimes } = await loadModules();
+    runtimes.saveAgentRuntime({
+      id: "pi-sessions",
+      name: "Pi",
+      kind: "pi",
+      location: "local",
+      enabled: true,
+      config: { executablePath: "pi", transport: "cli", workspace: testHome },
+    });
+    getPiConfiguredModelsMock.mockReturnValue([
+      { provider: "p", id: "small", reasoningEfforts: ["low", "high"] },
+    ]);
+    executePiRpcCommandMock.mockResolvedValue({
+      data: {
+        model: { provider: "p", id: "small", reasoning: false },
+        thinkingLevel: "off",
+      },
+    });
+    await expect(
+      runtimes.executeAgentRuntimeCommand({
+        runtimeId: "pi-sessions",
+        name: "model",
+        sessionId: "existing",
+      }),
+    ).resolves.toMatchObject({
+      models: [{ id: "p/small", isDefault: true, reasoningEfforts: ["off"] }],
+      thinkingLevel: "off",
+    });
+    expect(executePiRpcCommandMock).toHaveBeenCalledTimes(1);
+    expect(executePiRpcCommandMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ type: "get_state", sessionId: "existing" }),
+    );
   });
 
   it("opens Pi thinking with the known current level when catalogue RPC is temporarily unavailable", async () => {
@@ -6553,6 +6657,76 @@ describe("agent runtime registry", () => {
     expect(result.status).toBe("cancelled");
     expect(result.error).toBe("Runtime task was cancelled.");
     expect(dispatched).toBe(false);
+  });
+
+  it("ignores empty Pi stream usage without hiding a real occupancy decrease", async () => {
+    const { runtimes } = await loadModules();
+    runtimes.saveAgentRuntime({
+      id: "pi-context",
+      name: "Pi Agent",
+      kind: "pi",
+      location: "local",
+      enabled: true,
+      config: { executablePath: "pi", transport: "cli" },
+    });
+    let emit!: (type: string, input: number, cacheRead: number) => void;
+    let finish!: () => void;
+    startPiProcessMock.mockImplementationOnce((_config, _task, onOutput) => {
+      emit = (type, input, cacheRead) => {
+        const usage = {
+          input,
+          cacheRead,
+          output: 0,
+          cacheWrite: 0,
+          totalTokens: input + cacheRead,
+        };
+        onOutput(
+          JSON.stringify({ type, message: { role: "assistant", usage } }) +
+            "\n",
+        );
+      };
+      const sessionId = "pi-context-session";
+      return Promise.resolve({
+        sessionId,
+        inputArtifacts: [],
+        cancel: vi.fn(),
+        completion: new Promise((resolve) => {
+          finish = () =>
+            resolve({
+              sessionId,
+              output: "done",
+              artifacts: [],
+              inputArtifacts: [],
+            });
+        }),
+      });
+    });
+    const run = await runtimes.startAgentRuntimeTask("pi-context", {
+      prompt: "Check the project",
+      mode: "analysis",
+      workspace: testHome,
+    });
+    const occupancy = async (): Promise<number | undefined> =>
+      (await runtimes.getAgentRuntimeRun(run.id))?.usage?.contextUsedTokens;
+    try {
+      emit("message_start", 0, 0);
+      expect(await occupancy()).toBeUndefined();
+      emit("message_end", 1800, 88000);
+      expect(await occupancy()).toBe(89800);
+      for (const type of [
+        "message_start",
+        "message_update",
+        "message_end",
+        "turn_end",
+      ]) {
+        emit(type, 0, 0);
+        expect(await occupancy()).toBe(89800);
+      }
+      emit("message_end", 0, 5100);
+      expect(await occupancy()).toBe(5100);
+    } finally {
+      finish();
+    }
   });
 
   it("probes and runs a local Pi Agent CLI runtime with a resumable session", async () => {

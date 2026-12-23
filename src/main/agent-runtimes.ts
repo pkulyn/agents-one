@@ -183,6 +183,7 @@ import {
   executePiRpcPrompt,
   getPiConfiguredModels,
   getPiDefaultModelId,
+  piModelEfforts,
   probePiRuntime,
   startPiProcess,
 } from "./pi-runtime";
@@ -470,28 +471,17 @@ const gatewayModelCatalog = new Map<
   { scope: string; fetchedAt?: number; read: Promise<RuntimeModelOption[]> }
 >();
 const GATEWAY_MODEL_CATALOG_TTL_MS = 15_000;
-const piThinkingLevelsCache = new Map<
-  string,
-  { fetchedAt: number; levels: string[] }
->();
-const piThinkingLevelsInFlight = new Map<string, Promise<string[]>>();
 const runtimeCommandRequestCache = new Map<
   string,
   { expiresAt: number; result: Promise<RuntimeCommandResult> }
 >();
 let runtimeProbeWriteQueue: Promise<void> = Promise.resolve();
 const RUNTIME_COMMAND_CATALOG_TTL_MS = 30_000;
-// A model's supported reasoning levels do not change within a normal desktop
-// session. Keeping this longer than the command catalogue avoids spawning a
-// fresh Pi RPC process on every toolbar click; model changes explicitly evict
-// the entry below.
-const PI_THINKING_LEVELS_CACHE_TTL_MS = 10 * 60_000;
 const RUNTIME_COMMAND_REQUEST_TTL_MS = 2 * 60_000;
 let runtimeTaskAdmissionOpen = true;
 
 function invalidateRuntimeCommandCatalog(runtimeId: string): void {
   gatewayModelCatalog.delete(runtimeId);
-  piThinkingLevelsCache.delete(runtimeId);
   const prefix = `${runtimeId}:`;
   for (const key of runtimeCommandCatalogCache.keys()) {
     if (key.startsWith(prefix)) runtimeCommandCatalogCache.delete(key);
@@ -1246,6 +1236,18 @@ function normalizeLocalRuntimeUsage(
     (inputTokens !== undefined
       ? inputTokens + (cacheReadTokens ?? 0) + (cacheWriteTokens ?? 0)
       : undefined);
+
+  // Pi and One seed each new assistant message with empty SDK counters.
+  // These are not occupancy reports. Keep genuine cache-only prompts,
+  // smaller post-compaction readings and explicit context measurements.
+  if (
+    source.input === 0 &&
+    contextUsedTokens === 0 &&
+    normalized?.contextUsedTokens === undefined &&
+    !outputTokens &&
+    !normalized?.totalTokens
+  )
+    return undefined;
 
   if (
     !normalized &&
@@ -3940,10 +3942,6 @@ export async function revokeAgentRuntimeDevice(
   if (changed) writeUserRuntimes(runtimes);
 }
 
-function piThinkingLevelsCacheKey(runtimeId: string): string {
-  return runtimeId;
-}
-
 function piThinkingLevelsFromResponse(data: unknown): string[] {
   if (!isRecord(data) || !Array.isArray(data.levels)) return [];
   return [
@@ -3956,47 +3954,16 @@ function piThinkingLevelsFromResponse(data: unknown): string[] {
   ];
 }
 
-async function piAvailableThinkingLevels(
+/** A single native snapshot binds the effective effort to the right model and session. */
+async function piSessionState(
   runtime: AgentRuntimeDefinition,
   sessionId: string,
-): Promise<string[]> {
-  const key = piThinkingLevelsCacheKey(runtime.id);
-  const cached = piThinkingLevelsCache.get(key);
-  if (
-    cached &&
-    Date.now() - cached.fetchedAt < PI_THINKING_LEVELS_CACHE_TTL_MS
-  ) {
-    return cached.levels;
-  }
-  const pending = piThinkingLevelsInFlight.get(key);
-  if (pending) return pending;
-  const request = executePiRpcCommand(
+): Promise<unknown> {
+  const response = await executePiRpcCommand(
     { executablePath: runtime.config.executablePath },
-    // This is an optional picker catalogue, never a task. Do not block the
-    // chat for the generic 20-second RPC timeout if Pi has a transient lock.
-    {
-      ...piControlScope(runtime.id, sessionId),
-      type: "get_available_thinking_levels",
-      sessionId,
-      timeoutMs: 2_500,
-    },
-  )
-    .then((response) => {
-      const levels = piThinkingLevelsFromResponse(response.data);
-      piThinkingLevelsCache.set(key, { fetchedAt: Date.now(), levels });
-      return levels;
-    })
-    .catch((error) => {
-      // A stale verified catalogue is safer and more useful than surfacing an
-      // internal RPC transport error to the user.
-      if (cached?.levels.length) return cached.levels;
-      throw error;
-    })
-    .finally(() => {
-      piThinkingLevelsInFlight.delete(key);
-    });
-  piThinkingLevelsInFlight.set(key, request);
-  return request;
+    { ...piControlScope(runtime.id, sessionId), type: "get_state", sessionId },
+  );
+  return response.data;
 }
 
 function baseRuntimeControlCommands(
@@ -4139,7 +4106,7 @@ function piModelsFromResponse(data: unknown): RuntimeModelOption[] {
         ? raw.thinkingLevels.filter(
             (level): level is string => typeof level === "string",
           )
-        : undefined;
+        : piModelEfforts(raw);
     result.push({
       id,
       ...(provider ? { provider } : {}),
@@ -4259,6 +4226,9 @@ async function piRuntimeModels(
         : {}),
       ...(model.reasoningEfforts?.length
         ? { reasoningEfforts: model.reasoningEfforts }
+        : {}),
+      ...(model.defaultReasoningEffort
+        ? { defaultReasoningEffort: model.defaultReasoningEffort }
         : {}),
     }));
   }
@@ -4492,16 +4462,6 @@ export async function getAgentRuntimeCommandCatalog(
   });
   const snapshot = { commands: catalog.commands, fetchedAt: now };
   runtimeCommandCatalogCache.set(key, snapshot);
-  // Catalogue refresh already happens after a Pi turn settles. Warm the
-  // optional reasoning-level catalogue in the background so opening
-  // `/thinking` is normally a cache read, never a visible RPC wait.
-  if (
-    runtime.kind === "pi" &&
-    runtime.location === "local" &&
-    sessionId?.trim()
-  ) {
-    void piAvailableThinkingLevels(runtime, sessionId).catch(() => undefined);
-  }
   return snapshot;
 }
 
@@ -4723,46 +4683,41 @@ async function executeAgentRuntimeCommandOnce(
           request.model,
         );
         let thinkingLevel = request.thinkingLevel;
-        if (
-          runtime.location === "local" &&
-          runtime.kind === "pi" &&
-          request.sessionId &&
-          !(
-            request.thinkingLevel &&
-            models.some(
-              (model) =>
-                model.id === request.model && model.reasoningEfforts?.length,
+        if (runtime.location === "local" && runtime.kind === "pi") {
+          let currentModel = request.model;
+          let levels: string[] = [];
+          if (!request.sessionId) {
+            currentModel ||= runtime.config.model || getPiDefaultModelId();
+            thinkingLevel ||= models.find(
+              (item) => item.id === currentModel,
+            )?.defaultReasoningEffort;
+          } else if (
+            !thinkingLevel ||
+            !models.some(
+              (item) =>
+                item.id === currentModel && item.reasoningEfforts?.length,
             )
-          )
-        ) {
-          const levels = await piAvailableThinkingLevels(
-            runtime,
-            request.sessionId,
-          ).catch(() => []);
-          const response = await executePiRpcCommand(
-            { executablePath: runtime.config.executablePath },
-            {
-              ...piControlScope(runtime.id, request.sessionId),
-              type: "get_state",
-              sessionId: request.sessionId,
-              timeoutMs: 2500,
-            },
-          ).catch(() => undefined);
-          const currentModel = response
-            ? piModelLabel(
-                isRecord(response.data) ? response.data.model : undefined,
-              )
-            : request.model;
-          thinkingLevel = response
-            ? stringField(response.data, "thinkingLevel") || thinkingLevel
-            : thinkingLevel;
-          const current = models.find((model) => model.id === currentModel);
-          if (current && levels.length)
-            models = models.map((model) =>
-              model === current
-                ? { ...model, reasoningEfforts: levels }
-                : model,
-            );
+          ) {
+            const state = await piSessionState(
+              runtime,
+              request.sessionId,
+            ).catch(() => undefined);
+            if (isRecord(state)) {
+              currentModel = piModelLabel(state.model) || currentModel;
+              thinkingLevel =
+                stringField(state, "thinkingLevel") || thinkingLevel;
+              levels = piModelEfforts(state.model);
+            }
+          }
+          models = models.map((model) =>
+            model.id === currentModel
+              ? {
+                  ...model,
+                  isDefault: true,
+                  ...(levels.length ? { reasoningEfforts: levels } : {}),
+                }
+              : model,
+          );
         }
         return {
           type: "needs-input",
@@ -4791,6 +4746,7 @@ async function executeAgentRuntimeCommandOnce(
         type: "error",
         message: "One 模型 ID 无效，请输入当前供应商支持的模型 ID。",
       };
+    let appliedPiEffort: string | undefined;
     // Model ids come from the provider's own catalogue. Never accept an
     // arbitrary identifier for adapters that can enumerate candidates: a
     // successful control message must match what the next Runtime request
@@ -4805,7 +4761,18 @@ async function executeAgentRuntimeCommandOnce(
     ) {
       try {
         const models = await runtimeModels(runtime, request.sessionId);
-        if (!models.some((model) => model.id === args)) {
+        const selected = models.find((model) => model.id === args);
+        if (
+          runtime.kind === "pi" &&
+          runtime.location === "local" &&
+          !request.sessionId &&
+          request.thinkingLevel &&
+          !selected?.reasoningEfforts?.includes(request.thinkingLevel)
+        ) {
+          // Clear an incompatible explicit override; the new model owns its default.
+          appliedPiEffort = "";
+        }
+        if (!selected) {
           return {
             type: "error",
             message: `模型 ${args} 不在当前 Runtime 返回的可用目录中。`,
@@ -4841,7 +4808,7 @@ async function executeAgentRuntimeCommandOnce(
         };
       }
       try {
-        await executePiRpcCommand(
+        const response = await executePiRpcCommand(
           { executablePath: runtime.config.executablePath },
           {
             ...piControlScope(runtime.id, request.sessionId),
@@ -4850,7 +4817,12 @@ async function executeAgentRuntimeCommandOnce(
             params: reference,
           },
         );
-        piThinkingLevelsCache.delete(piThinkingLevelsCacheKey(runtime.id));
+        if (
+          !isRecord(response.state) ||
+          piModelLabel(response.state.model) !== args
+        )
+          throw new Error("Pi 未确认切换到所选模型。");
+        appliedPiEffort = stringField(response.state, "thinkingLevel");
       } catch (error) {
         return {
           type: "error",
@@ -4880,7 +4852,12 @@ async function executeAgentRuntimeCommandOnce(
           : activeRun?.status === "running"
             ? `模型已设为 ${args}，当前任务不受影响，将在下一轮原生 Runtime 请求中生效。`
             : `模型已设为 ${args}，将在下一轮原生 Runtime 请求中生效。`,
-      statePatch: { model: args },
+      statePatch: {
+        model: args,
+        ...(appliedPiEffort !== undefined
+          ? { thinkingLevel: appliedPiEffort }
+          : {}),
+      },
     };
   }
 
@@ -4973,16 +4950,17 @@ async function executeAgentRuntimeCommandOnce(
     }
     if (!request.sessionId?.trim()) {
       const models = await piRuntimeModels(runtime);
-      const model = models.find(
-        (item) => item.id === (request.model || runtime.config.model),
-      );
+      const selectedModel =
+        request.model || runtime.config.model || getPiDefaultModelId();
+      const model = models.find((item) => item.id === selectedModel);
       const levels = model?.reasoningEfforts || [];
       if (!args)
         return {
           type: "needs-input",
           input: "thinking-picker",
           thinkingLevels: levels,
-          thinkingLevel: request.thinkingLevel || "",
+          thinkingLevel:
+            request.thinkingLevel || model?.defaultReasoningEffort || "",
         };
       if (levels.includes(args))
         return { type: "handled", statePatch: { thinkingLevel: args } };
@@ -4992,28 +4970,22 @@ async function executeAgentRuntimeCommandOnce(
       };
     }
     if (!args) {
-      // Read the small state record independently. It lets the picker still
-      // open with the current setting when the optional level catalogue is
-      // briefly unavailable.
-      const state = await executePiRpcCommand(
-        { executablePath: runtime.config.executablePath },
-        {
-          ...piControlScope(runtime.id, request.sessionId),
-          type: "get_state",
-          sessionId: request.sessionId,
-          timeoutMs: 2_500,
-        },
-      )
-        .then((response) => stringField(response.data, "thinkingLevel"))
-        .catch(() => "");
-      let levels: string[] = [];
-      try {
-        levels = await piAvailableThinkingLevels(runtime, request.sessionId);
-      } catch {
-        // Do not expose a raw Pi RPC exception in the chat transcript. The
-        // known current level remains inspectable; a subsequent click retries
-        // discovery once Pi is responsive again.
-        levels = state ? [state] : [];
+      const snapshot = await piSessionState(runtime, request.sessionId).catch(
+        () => undefined,
+      );
+      const state = stringField(snapshot, "thinkingLevel");
+      let levels = isRecord(snapshot) ? piModelEfforts(snapshot.model) : [];
+      if (!levels.length) {
+        const response = await executePiRpcCommand(
+          { executablePath: runtime.config.executablePath },
+          {
+            ...piControlScope(runtime.id, request.sessionId),
+            type: "get_available_thinking_levels",
+            sessionId: request.sessionId,
+          },
+        ).catch(() => undefined);
+        levels = piThinkingLevelsFromResponse(response?.data);
+        if (!levels.length && state) levels = [state];
       }
       if (!levels.length && !state) {
         return {
@@ -5029,17 +5001,7 @@ async function executeAgentRuntimeCommandOnce(
       };
     }
     try {
-      const levels = await piAvailableThinkingLevels(
-        runtime,
-        request.sessionId,
-      );
-      if (!levels.includes(args)) {
-        return {
-          type: "error",
-          message: `思考等级 ${args} 不受当前 Pi 模型支持。`,
-        };
-      }
-      await executePiRpcCommand(
+      const response = await executePiRpcCommand(
         { executablePath: runtime.config.executablePath },
         {
           ...piControlScope(runtime.id, request.sessionId),
@@ -5048,6 +5010,8 @@ async function executeAgentRuntimeCommandOnce(
           params: { level: args },
         },
       );
+      if (stringField(response.state, "thinkingLevel") !== args)
+        throw new Error("Pi 未确认切换到所选思考等级。");
       return {
         type: "handled",
         message: `当前会话已切换到思考等级：${args}`,

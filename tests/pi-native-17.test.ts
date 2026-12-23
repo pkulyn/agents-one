@@ -14,10 +14,14 @@ import { inspectPiVersion } from "../src/main/pi-capabilities";
 import { summarizeTaskOutput } from "../src/shared/runtime-output";
 
 const executable =
-  process.env.AGENTS_ONE_TEST_PI_1_10 || process.env.AGENTS_ONE_TEST_PI_1_7;
-const expectedVersion = process.env.AGENTS_ONE_TEST_PI_1_10
-  ? "1.10.0"
-  : "1.7.0";
+  process.env.AGENTS_ONE_TEST_PI_1_11 ||
+  process.env.AGENTS_ONE_TEST_PI_1_10 ||
+  process.env.AGENTS_ONE_TEST_PI_1_7;
+const expectedVersion = process.env.AGENTS_ONE_TEST_PI_1_11
+  ? "1.11.0"
+  : process.env.AGENTS_ONE_TEST_PI_1_10
+    ? "1.10.0"
+    : "1.7.0";
 const taskModel = "fixture/native-permissions";
 type ToolCall = { name: string; input: Record<string, unknown> };
 
@@ -116,7 +120,10 @@ describe.skipIf(!executable)(`native Pi ${expectedVersion}`, () => {
             baseUrl: `http://127.0.0.1:${(provider.address() as AddressInfo).port}/v1`,
             api: "openai-completions",
             apiKey: "test-fixture-only",
-            models: [{ id: "native-permissions" }],
+            models: [
+              { id: "native-permissions" },
+              { id: "reasoner", reasoning: true },
+            ],
           },
         },
       }),
@@ -236,6 +243,37 @@ describe.skipIf(!executable)(`native Pi ${expectedVersion}`, () => {
     },
     35_000,
   );
+
+  it("persists a model switch and thinking change in the native session", async () => {
+    const run = await start("analysis");
+    expect((await run.completion).error).toBeUndefined();
+    const control = (
+      type: Parameters<typeof executePiRpcCommand>[1]["type"],
+      params?: Record<string, unknown>,
+    ): ReturnType<typeof executePiRpcCommand> =>
+      executePiRpcCommand(
+        { executablePath: executable },
+        { sessionId: run.sessionId, workspace, type, params },
+      );
+    const switched = await control("set_model", {
+      provider: "fixture",
+      modelId: "reasoner",
+    });
+    expect(switched.state).toMatchObject({
+      model: { provider: "fixture", id: "reasoner" },
+      thinkingLevel: expect.any(String),
+    });
+    expect((await control("get_available_thinking_levels")).data).toMatchObject(
+      { levels: expect.arrayContaining(["low", "high"]) },
+    );
+    const changed = await control("set_thinking_level", { level: "high" });
+    expect(changed.state).toMatchObject({ thinkingLevel: "high" });
+    expect((await control("get_state")).data).toMatchObject({
+      model: { provider: "fixture", id: "reasoner" },
+      thinkingLevel: "high",
+    });
+    expect(requests).toHaveLength(1);
+  }, 60_000);
 
   it("discovers the installed CLI and stops an in-flight native request", async () => {
     expect(await probePiRuntime({ executablePath: executable })).toMatchObject({

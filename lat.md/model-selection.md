@@ -47,3 +47,9 @@ One remembers accepted thinking choices per desktop profile and runtime, default
 ## Runtime catalogue latency
 
 Remote model and thinking choices reuse the successfully retrieved Gateway catalogue for 15 seconds, without caching a failed fetch or replacing native validation. Remote Pi and Claude command discovery no longer starts a local provider process.
+
+## Local Pi model and thinking controls
+
+An active, idle local Pi chat previews the model catalogue and reported effort without setting an override. Both toolbar buttons open the same [[src/renderer/src/screens/RuntimeChat/RuntimeModelPicker.tsx#RuntimeModelPicker]] used by One.
+
+The preview is scoped to runtime, chat, native session and selected model. Toolbar opens can reuse it for one minute. Explicit slash queries and model changes still request live data; the Runtime validates each selection.

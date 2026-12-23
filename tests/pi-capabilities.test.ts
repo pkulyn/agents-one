@@ -32,6 +32,8 @@ it.each([
   "1.7.1",
   "1.10.0-rc.1",
   "1.10.1",
+  "1.11.0-rc.1",
+  "1.11.1",
   "2.0.0",
   "v1.4.0",
   "1.4.0-beta",
@@ -74,7 +76,7 @@ it("uses an isolated environment, native metadata flags and an ephemeral cwd", a
   ]);
   expect(fs.existsSync(state.cwd)).toBe(false);
 });
-it.each(["1.4.0", "1.5.0", "1.7.0", "1.10.0"])(
+it.each(["1.4.0", "1.5.0", "1.7.0", "1.10.0", "1.11.0"])(
   "accepts the reviewed Pi %s CLI for restricted tasks",
   async (version) => {
     const invocation = script(

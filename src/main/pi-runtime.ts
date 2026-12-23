@@ -124,6 +124,8 @@ export interface PiRpcCommandRequest {
 export interface PiRpcCommandResponse {
   command: PiRpcCommand;
   data: unknown;
+  /** Same-process get_state readback after a successful model or effort change. */
+  state?: unknown;
 }
 
 export interface PiRpcEvent {
@@ -468,7 +470,42 @@ export interface PiConfiguredModel {
   id: string;
   displayName?: string;
   reasoningEfforts?: string[];
+  defaultReasoningEffort?: string;
   imageInput?: boolean;
+}
+
+const PI_EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/** Pi maps null to unavailable; only the two extended levels require explicit opt-in. */
+export function piModelEfforts(item: unknown): string[] {
+  if (!record(item)) return [];
+  if (item.reasoning === false) return ["off"];
+  const map = record(item.thinkingLevelMap) ? item.thinkingLevelMap : {};
+  return PI_EFFORTS.filter((level) => {
+    if (map[level] === null) return false;
+    if (level === "xhigh" || level === "max" || item.reasoning !== true)
+      return typeof map[level] === "string";
+    return true;
+  });
+}
+
+function piDefaultEffort(
+  settings: Record<string, unknown>,
+  id: string,
+  levels: string[],
+): string | undefined {
+  const perModel = record(settings.modelThinkingLevels)
+    ? settings.modelThinkingLevels[id]
+    : undefined;
+  const level = perModel ?? settings.defaultThinkingLevel ?? "medium";
+  if (typeof level !== "string" || !PI_EFFORTS.includes(level))
+    return undefined;
+  // Pi clamps upwards first, then down to the highest available level.
+  return (
+    levels.find(
+      (item) => PI_EFFORTS.indexOf(item) >= PI_EFFORTS.indexOf(level),
+    ) ?? levels.at(-1)
+  );
 }
 
 /**
@@ -480,6 +517,15 @@ export function getPiConfiguredModels(
   configDir = process.env.PI_CODING_AGENT_DIR?.trim() ||
     join(homedir(), ".pi", "agent"),
 ): PiConfiguredModel[] {
+  let settings: Record<string, unknown> = {};
+  try {
+    const value: unknown = JSON.parse(
+      readFileSync(join(configDir, "settings.json"), "utf8"),
+    );
+    if (record(value)) settings = value;
+  } catch {
+    // The native settings file is optional.
+  }
   const result: PiConfiguredModel[] = [];
   const seen = new Set<string>();
   const appendModels = (providers: unknown): void => {
@@ -511,21 +557,12 @@ export function getPiConfiguredModels(
             : typeof item.name === "string"
               ? item.name.trim()
               : "";
-        const thinkingLevelMap = item.thinkingLevelMap;
-        const reasoningEfforts =
-          thinkingLevelMap &&
-          typeof thinkingLevelMap === "object" &&
-          !Array.isArray(thinkingLevelMap)
-            ? Object.entries(thinkingLevelMap as Record<string, unknown>)
-                .filter(
-                  ([level, mapped]) =>
-                    typeof level === "string" && mapped !== null,
-                )
-                .map(([level]) => level.trim())
-                .filter(Boolean)
-            : item.reasoning === true
-              ? ["off", "minimal", "low", "medium", "high"]
-              : [];
+        const reasoningEfforts = piModelEfforts(item);
+        const defaultReasoningEffort = piDefaultEffort(
+          settings,
+          `${provider}/${id}`,
+          reasoningEfforts,
+        );
         result.push({
           provider,
           id,
@@ -534,6 +571,7 @@ export function getPiConfiguredModels(
             : {}),
           ...(displayName ? { displayName } : {}),
           ...(reasoningEfforts.length ? { reasoningEfforts } : {}),
+          ...(defaultReasoningEffort ? { defaultReasoningEffort } : {}),
         });
       }
     }
@@ -795,7 +833,8 @@ function piControlArgs(
 }
 
 /**
- * Execute exactly one Pi RPC request over a short-lived JSONL control channel.
+ * Execute one control operation. Validate and read back setters in the same
+ * short-lived process: a success acknowledgement can hide native clamping.
  * Prompt execution remains on the existing streaming process path; this helper
  * is only for out-of-band controls and is safe to call from Electron main.
  */
@@ -813,7 +852,12 @@ export async function executePiRpcCommand(
   );
   const invocation = prepared.invocation;
   const sessionDirectory = sessionsRoot(prepared.profile);
-  const requestId = `agents-one-${randomUUID()}`;
+  let requestId: string;
+  let operation: PiRpcCommand =
+    request.type === "set_thinking_level"
+      ? "get_available_thinking_levels"
+      : request.type;
+  let applied: unknown;
   const timeoutMs = Math.min(
     Math.max(request.timeoutMs ?? 20_000, 1_000),
     60_000,
@@ -862,6 +906,14 @@ export async function executePiRpcCommand(
       fail(new Error(`Pi RPC ${request.type} timed out after ${timeoutMs}ms.`));
     }, timeoutMs);
 
+    const send = (type: PiRpcCommand): void => {
+      operation = type;
+      requestId = `agents-one-${randomUUID()}`;
+      const params = type === request.type ? request.params : undefined;
+      child.stdin?.write(
+        `${JSON.stringify({ ...params, id: requestId, type })}\n`,
+      );
+    };
     const parseFrame = (line: string): void => {
       if (!line.trim()) return;
       let frame: Record<string, unknown>;
@@ -881,13 +933,41 @@ export async function executePiRpcCommand(
         });
         return;
       }
-      if (frame.type !== "response" || frame.id !== requestId) return;
+      if (settled || frame.type !== "response" || frame.id !== requestId)
+        return;
       if (frame.success !== true) {
         const message =
           typeof frame.error === "string" && frame.error.trim()
             ? redact(frame.error)
             : `Pi RPC ${request.type} failed.`;
         fail(new Error(message));
+        return;
+      }
+      if (
+        operation === "get_available_thinking_levels" &&
+        request.type === "set_thinking_level"
+      ) {
+        const level = request.params?.level;
+        if (
+          typeof level !== "string" ||
+          !PI_EFFORTS.includes(level) ||
+          !record(frame.data) ||
+          !Array.isArray(frame.data.levels) ||
+          !frame.data.levels.includes(level)
+        ) {
+          fail(new Error("当前 Pi 模型不支持所选思考等级。"));
+          return;
+        }
+        send("set_thinking_level");
+        return;
+      }
+      if (operation === "set_thinking_level" || operation === "set_model") {
+        applied = frame.data;
+        send("get_state");
+        return;
+      }
+      if (operation === "get_state" && request.type !== "get_state") {
+        succeed({ command: request.type, data: applied, state: frame.data });
         return;
       }
       succeed({ command: request.type, data: frame.data });
@@ -907,6 +987,9 @@ export async function executePiRpcCommand(
       stderr = appendCapped(stderr, chunk.toString());
     });
     child.once("error", (error) => fail(new Error(redact(error.message))));
+    child.stdin?.once?.("error", (error) =>
+      fail(new Error(redact(error.message))),
+    );
     child.once("close", (code) => {
       parseFrame(stdoutBuffer.replace(/\r$/, ""));
       if (!settled) {
@@ -919,9 +1002,7 @@ export async function executePiRpcCommand(
         );
       }
     });
-    child.stdin?.write(
-      `${JSON.stringify({ ...(request.params ?? {}), id: requestId, type: request.type })}\n`,
-    );
+    send(operation);
   });
 }
 
@@ -1337,11 +1418,7 @@ export async function startPiProcess(
     config.model,
   );
   if (input.thinkingLevel) {
-    if (
-      !["off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(
-        input.thinkingLevel,
-      )
-    )
+    if (!PI_EFFORTS.includes(input.thinkingLevel))
       throw new Error("Invalid Pi thinking level");
     executionArgs.splice(
       executionArgs.length - 1,
@@ -1406,9 +1483,12 @@ export async function startPiProcess(
     },
   );
   const nativeVersion = strict?.version ?? nativeMetadata?.version;
-  // Pi 1.7 and 1.10 acknowledge after prompt preflight. Loading native resources
+  // Pi 1.7, 1.10 and 1.11 acknowledge after prompt preflight. Loading native resources
   // for bridged automatic or full access can outlast the normal 10s budget.
-  const needsRpcDrain = nativeVersion === "1.7.0" || nativeVersion === "1.10.0";
+  const needsRpcDrain =
+    nativeVersion === "1.7.0" ||
+    nativeVersion === "1.10.0" ||
+    nativeVersion === "1.11.0";
   const liveInput = liveRpc
     ? createPiLiveInput(child, needsRpcDrain && !strict ? 30_000 : undefined)
     : undefined;
@@ -1418,7 +1498,7 @@ export async function startPiProcess(
     if (rpcInputSettled) return;
     rpcInputSettled = true;
     if (process.platform === "win32" && needsRpcDrain) {
-      // Pi 1.7/1.10 with Node 25 on Windows can abort in libuv on immediate EOF
+      // Pi 1.7/1.10/1.11 with Node 25 on Windows can abort in libuv on immediate EOF
       // after agent_settled. Let native settlement drain before closing stdin.
       settleDrain = setTimeout(() => child.stdin?.end(), 200);
       return;

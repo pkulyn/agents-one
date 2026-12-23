@@ -4,8 +4,8 @@ import {
   ChevronRight,
   ChevronDown,
   SquareTerminal,
-  File,
 } from "lucide-react";
+import { FileTypeIcon } from "../../components/FileTypeIcon";
 import { FileViewer } from "./FileViewer";
 import { useI18n } from "../../components/useI18n";
 import { readMigratedStorageValue } from "../../utils/brandMigration";
@@ -36,16 +36,6 @@ interface TreeItemProps {
   workspaceId?: string;
   depth: number;
   onFileClick?: (filePath: string) => void;
-}
-
-function FileIcon({ filename }: { filename: string }): React.JSX.Element {
-  return (
-    <File
-      size={14}
-      aria-label={filename}
-      className="worktree-icon worktree-file-icon"
-    />
-  );
 }
 
 function TreeItem({
@@ -118,7 +108,7 @@ function TreeItem({
         ) : (
           <>
             <span className="worktree-chevron-placeholder" />
-            <FileIcon filename={entry.name} />
+            <FileTypeIcon name={entry.name} />
           </>
         )}
         <span className="worktree-name">{entry.name}</span>

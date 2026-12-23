@@ -1229,6 +1229,57 @@ describe("RuntimeChat inputs and persistence", () => {
     localStorage.clear();
   });
 
+  it("shows local Pi effort before opening and reuses one model query for both controls", async () => {
+    getAgentRuntimeCommandCatalog.mockResolvedValue({
+      commands: ["model", "thinking"].map((name) => ({
+        name,
+        description: name,
+        category: "Runtime",
+        source: "desktop",
+        target: "runtime-control",
+        availability: "idle",
+      })),
+      fetchedAt: Date.now(),
+    });
+    executeAgentRuntimeCommand.mockImplementation(async (request) =>
+      request.name === "model"
+        ? {
+            type: "needs-input",
+            input: "model-picker",
+            thinkingLevel: "medium",
+            models: [
+              {
+                id: "local/test",
+                isDefault: true,
+                reasoningEfforts: ["medium", "high"],
+              },
+            ],
+          }
+        : { type: "handled", statePatch: { thinkingLevel: request.args } },
+    );
+    render(
+      <RuntimeChat runId="pi-prefetch" runtime={piRuntime} profile="default" />,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "思考等级：中" }),
+    );
+    await screen.findByRole("option", { name: "local/test" });
+    fireEvent.click(screen.getByRole("button", { name: "高" }));
+    await waitFor(() =>
+      expect(screen.getByRole("dialog")).toHaveAttribute("aria-busy", "false"),
+    );
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.getByRole("button", { name: "思考等级：高" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: /模型：/ }));
+    expect(await screen.findByRole("button", { name: "高" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(
+      executeAgentRuntimeCommand.mock.calls.map(([req]) => req.name),
+    ).toEqual(["model", "thinking"]);
+  });
+
   it("routes the model label through the same Runtime /model handler", async () => {
     getAgentRuntimeCommandCatalog.mockResolvedValue({
       commands: [

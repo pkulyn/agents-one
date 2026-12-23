@@ -26,7 +26,7 @@ The dropdown's recent/empty/open-folder labels follow the application locale; st
 
 The context-folder tree panel uses a compact header and can be resized from its left edge, mirroring the in-app browser panel.
 
-[[src/renderer/src/screens/Chat/WorktreePanel.tsx#WorktreePanel]] stores its width in `localStorage` under `hermes:worktreePanelWidth`, clamps it between a usable minimum and the available chat width, and updates it through a pointer-drag handle styled by `.worktree-resize-handle`.
+[[src/renderer/src/screens/Chat/WorktreePanel.tsx#WorktreePanel]] uses the same 16px [[src/renderer/src/components/FileTypeIcon.tsx#FileTypeIcon]] assets as inline delivery links for files and retains folder disclosure controls. It stores its width in `localStorage` under `hermes:worktreePanelWidth`, clamps it between a usable minimum and the available chat width, and updates it through a pointer-drag handle styled by `.worktree-resize-handle`.
 
 Local Codex, Claude Code, and Pi conversations reuse the same panel in [[src/renderer/src/screens/RuntimeChat/RuntimeChat.tsx]]. Their folder-tree button therefore opens the selected project on the right, preserves file viewing and resizing, and launches [[src/main/ipc/register.ts]] `open-terminal` in that exact folder. Remote Runtime paths are not passed to the local tree panel.
 
