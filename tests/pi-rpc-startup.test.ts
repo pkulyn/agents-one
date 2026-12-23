@@ -44,7 +44,12 @@ vi.mock("child_process", async (original) => ({
                   type: "response",
                   id: frame.id,
                   success: true,
-                  data: { fixture: true },
+                  data:
+                    frame.type === "get_available_thinking_levels"
+                      ? { levels: ["low", "high"] }
+                      : frame.type === "get_state"
+                        ? { thinkingLevel: "high" }
+                        : { fixture: true },
                 }) + String.fromCharCode(10),
               ),
             ),
@@ -114,6 +119,33 @@ it("keeps the command envelope immutable against generic parameter overrides", a
   );
   expect(fixture.frames[0].type).toBe("get_state");
   expect(fixture.frames[0].id).not.toBe("forged");
+});
+it("verifies Pi effort support, applies and reads back within one restricted launch", async () => {
+  const response = await executePiRpcCommand(
+    { executablePath: process.execPath },
+    { type: "set_thinking_level", params: { level: "high" } },
+  );
+  expect(response.state).toEqual({ thinkingLevel: "high" });
+  expect(fixture.calls).toHaveLength(1);
+  expect(fixture.frames.map((frame) => frame.type)).toEqual([
+    "get_available_thinking_levels",
+    "set_thinking_level",
+    "get_state",
+  ]);
+  expect(new Set(fixture.frames.map((frame) => frame.id)).size).toBe(3);
+  expect(fixture.frames[0]).not.toHaveProperty("level");
+  expect(fixture.frames[2]).not.toHaveProperty("level");
+});
+it("does not send unsupported efforts to Pi even when another session supports them", async () => {
+  await expect(
+    executePiRpcCommand(
+      { executablePath: process.execPath },
+      { type: "set_thinking_level", params: { level: "max" } },
+    ),
+  ).rejects.toThrow("不支持");
+  expect(fixture.frames.map((frame) => frame.type)).toEqual([
+    "get_available_thinking_levels",
+  ]);
 });
 it("rejects methods outside the reviewed metadata/control contract", async () => {
   await expect(

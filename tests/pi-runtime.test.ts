@@ -39,6 +39,60 @@ describe("Pi Agent CLI runtime invocation", () => {
       permissionFs.rmSync(dir, { recursive: true, force: true });
     }
   });
+  it("projects Pi's per-model defaults, null exclusions and extended thinking levels", () => {
+    const dir = mkdtempSync(join(tmpdir(), "agents-one-pi-levels-"));
+    try {
+      writeFileSync(
+        join(dir, "settings.json"),
+        JSON.stringify({
+          defaultThinkingLevel: "max",
+          modelThinkingLevels: { "p/small": "low" },
+        }),
+      );
+      writeFileSync(
+        join(dir, "models.json"),
+        JSON.stringify({
+          providers: {
+            p: {
+              models: [
+                {
+                  id: "large",
+                  reasoning: true,
+                  thinkingLevelMap: {
+                    off: null,
+                    minimal: null,
+                    medium: null,
+                    max: "max",
+                  },
+                },
+                { id: "small", reasoning: true },
+                { id: "basic", reasoning: false },
+              ],
+            },
+          },
+        }),
+      );
+      expect(getPiConfiguredModels(dir)).toMatchObject([
+        {
+          id: "basic",
+          reasoningEfforts: ["off"],
+          defaultReasoningEffort: "off",
+        },
+        {
+          id: "large",
+          reasoningEfforts: ["low", "high", "max"],
+          defaultReasoningEffort: "max",
+        },
+        {
+          id: "small",
+          reasoningEfforts: ["off", "minimal", "low", "medium", "high"],
+          defaultReasoningEffort: "low",
+        },
+      ]);
+    } finally {
+      permissionFs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
   it("reads the selected model context window from Pi's custom catalogue", () => {
     const configDir = mkdtempSync(join(tmpdir(), "agents-one-pi-models-"));
     writeFileSync(

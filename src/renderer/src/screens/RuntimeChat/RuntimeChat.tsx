@@ -1637,7 +1637,8 @@ export default function RuntimeChat({
         takesArgs: command.source === "skill" || Boolean(command.argumentHint),
         ...(command.source === "skill"
           ? {
-              skillName: command.displayName || command.name,
+              skillName:
+                command.displayName || command.name.replace(/^skill:/i, ""),
               insertText: "/" + command.name + " ",
             }
           : {}),
@@ -1677,13 +1678,21 @@ export default function RuntimeChat({
         : [];
     return [...desktop, ...runtimeEntries, ...local];
   }, [loading, runtimeCommands, runtimeSkills, localSkillsAvailable, t]);
-  const modelCommandAvailable = runtimeCommands.some(
-    (command) => command.name === "model" && command.availability !== "running",
-  );
+  const localPi = runtime.kind === "pi" && runtime.location === "local";
+  // Explicit CLI installations expose desktop core controls independently of
+  // the slow optional extension catalogue, just like Main's fastCoreControl.
+  const piCore = localPi && Boolean(runtime.config.executablePath);
+  const modelCommandAvailable =
+    piCore ||
+    runtimeCommands.some(
+      (command) =>
+        command.name === "model" && command.availability !== "running",
+    );
   // Keep the current level visible while a task runs. The runtime only permits
   // changing it when idle, but hiding the badge makes the active configuration
   // look as if it has been lost.
   const thinkingCommandAvailable =
+    piCore ||
     (runtime.kind === "pi" &&
       Boolean(
         runtimeSessionIdRef.current ||
@@ -1699,6 +1708,76 @@ export default function RuntimeChat({
     thinkingCatalogLoading ||
     thinkingSwitching ||
     automaticThinkingStatus;
+  const piSession = runtimeSessionIdRef.current;
+  const piScope = JSON.stringify([
+    runtime.id,
+    runId,
+    piSession,
+    selectedRuntimeModel,
+  ]);
+  const [piPreview, setPiPreview] = useState<{
+    scope: string;
+    models: RuntimeModelOption[];
+    thinking?: string;
+    fetchedAt: number;
+  }>();
+  // Probe only the visible idle tab. Reading an effort must never turn it
+  // into an explicit override on the next task.
+  useEffect(() => {
+    if (
+      !active ||
+      !localPi ||
+      loading ||
+      modelSwitching ||
+      !modelCommandAvailable ||
+      !thinkingCommandAvailable ||
+      typeof window.agentsOneAPI.executeAgentRuntimeCommand !== "function"
+    )
+      return;
+    let stale = false;
+    void window.agentsOneAPI
+      .executeAgentRuntimeCommand({
+        runtimeId: runtime.id,
+        conversationId: conversationIdRef.current || undefined,
+        sessionId: piSession || undefined,
+        name: "model",
+        model: selectedRuntimeModel || undefined,
+      })
+      .then((result) => {
+        if (
+          stale ||
+          result?.type !== "needs-input" ||
+          result.input !== "model-picker" ||
+          !result.models?.length
+        )
+          return;
+        setPiPreview({
+          scope: piScope,
+          models: result.models,
+          thinking: result.thinkingLevel,
+          fetchedAt: Date.now(),
+        });
+      })
+      .catch(() => {
+        /* The foreground command remains available for retry. */
+      });
+    return () => {
+      stale = true;
+    };
+  }, [
+    active,
+    localPi,
+    loading,
+    modelSwitching,
+    modelCommandAvailable,
+    thinkingCommandAvailable,
+    runtime.id,
+    piScope,
+    piSession,
+    selectedRuntimeModel,
+  ]);
+  const preview =
+    localPi && piPreview?.scope === piScope ? piPreview : undefined;
   const compactCommandAvailable = runtimeCommands.some(
     (command) =>
       command.name === "compact" &&
@@ -5133,24 +5212,37 @@ ${reason}`,
     };
     let result: RuntimeCommandResult;
     try {
-      result = await window.agentsOneAPI.executeAgentRuntimeCommand({
-        requestId,
-        runtimeId: runtime.id,
-        conversationId: conversationIdRef.current || undefined,
-        sessionId: runtimeSessionIdRef.current || undefined,
-        runId:
-          taskRunRef.current?.status === "running"
-            ? taskRunRef.current.id
-            : undefined,
-        name,
-        ...(args ? { args } : {}),
-        model:
-          options?.model ||
-          selectedRuntimeModel ||
-          pendingRuntimeModel ||
-          undefined,
-        thinkingLevel: selectedRuntimeThinkingLevel || undefined,
-      });
+      result =
+        options?.toolbar &&
+        name === "model" &&
+        !args &&
+        !options.model &&
+        preview &&
+        Date.now() - preview.fetchedAt < 60_000
+          ? {
+              type: "needs-input",
+              input: "model-picker",
+              models: preview.models,
+              thinkingLevel: selectedRuntimeThinkingLevel || preview.thinking,
+            }
+          : await window.agentsOneAPI.executeAgentRuntimeCommand({
+              requestId,
+              runtimeId: runtime.id,
+              conversationId: conversationIdRef.current || undefined,
+              sessionId: runtimeSessionIdRef.current || undefined,
+              runId:
+                taskRunRef.current?.status === "running"
+                  ? taskRunRef.current.id
+                  : undefined,
+              name,
+              ...(args ? { args } : {}),
+              model:
+                options?.model ||
+                selectedRuntimeModel ||
+                pendingRuntimeModel ||
+                undefined,
+              thinkingLevel: selectedRuntimeThinkingLevel || undefined,
+            });
     } catch (error) {
       appendRuntimeControlMessage(
         error instanceof Error
@@ -5192,10 +5284,23 @@ ${reason}`,
         const availableModels = applyRuntimeModelPreferences(
           result.models || [],
           runtime,
-          selectedRuntimeModel.trim() || runtime.config.model?.trim(),
+          selectedRuntimeModel.trim() ||
+            runtime.config.model?.trim() ||
+            result.models?.find((model) => model.isDefault)?.id,
         );
         setRuntimeModels(availableModels);
-        if (result.thinkingLevel)
+        if (
+          localPi &&
+          result.models?.length &&
+          result.models !== preview?.models
+        ) {
+          setPiPreview({
+            scope: piScope,
+            models: result.models,
+            thinking: result.thinkingLevel,
+            fetchedAt: Date.now(),
+          });
+        } else if (!localPi && result.thinkingLevel)
           setSelectedRuntimeThinkingLevel(result.thinkingLevel);
         setPendingRuntimeModel(
           selectedRuntimeModel.trim() ||
@@ -5208,7 +5313,7 @@ ${reason}`,
           (snapshot) =>
             snapshot ?? {
               model: runtimeModelLabel,
-              thinking: selectedRuntimeThinkingLevel,
+              thinking: selectedRuntimeThinkingLevel || preview?.thinking || "",
             },
         );
         setModelPickerOpen(true);
@@ -5746,7 +5851,14 @@ ${reason}`,
   const selectedModelLabel = selectedModelOption
     ? [
         selectedModelOption.provider,
-        selectedModelOption.displayName || selectedModelOption.id,
+        selectedModelOption.displayName ||
+          (localPi &&
+          selectedModelOption.provider &&
+          selectedModelOption.id.startsWith(selectedModelOption.provider + "/")
+            ? selectedModelOption.id.slice(
+                selectedModelOption.provider.length + 1,
+              )
+            : selectedModelOption.id),
       ]
         .filter(Boolean)
         .join(" / ")
@@ -5762,6 +5874,7 @@ ${reason}`,
     reportedModelLabel ||
     selectedModelLabel ||
     configuredModelLabel ||
+    preview?.models.find((model) => model.isDefault)?.id ||
     t("runtimeChat.model.unavailable");
   const toolbarRuntimeModelLabel =
     modelPickerOpen && modelToolbarSnapshot
@@ -5770,7 +5883,7 @@ ${reason}`,
   const toolbarThinkingLevel =
     modelPickerOpen && modelToolbarSnapshot
       ? modelToolbarSnapshot.thinking
-      : selectedRuntimeThinkingLevel;
+      : selectedRuntimeThinkingLevel || preview?.thinking || "";
   const observedThinkingLevel = loading
     ? (taskRun?.actualModel || taskRun?.model)?.effectiveThinkingLevel
     : lastReportedModel?.effectiveThinkingLevel;
@@ -6094,7 +6207,9 @@ ${reason}`,
                   anchor={modelTriggerRef.current}
                   models={runtimeModels}
                   selected={selectedRuntimeModel || pendingRuntimeModel}
-                  thinking={selectedRuntimeThinkingLevel}
+                  thinking={
+                    selectedRuntimeThinkingLevel || preview?.thinking || ""
+                  }
                   disabled={loading || modelSwitching || thinkingSwitching}
                   onClose={() => {
                     setModelPickerOpen(false);
@@ -6115,7 +6230,7 @@ ${reason}`,
                       if (
                         accepted &&
                         runtime.location === "local" &&
-                        (runtime.kind === "opencode" || runtime.kind === "pi")
+                        runtime.kind === "opencode"
                       )
                         await executeRuntimeSlashCommand("/model", [], {
                           toolbar: true,
@@ -6443,7 +6558,11 @@ ${reason}`,
                         type="button"
                         disabled={thinkingControlDisabled && !modelPickerOpen}
                         onClick={() =>
-                          void executeRuntimeSlashCommand("/thinking")
+                          localPi && modelCommandAvailable
+                            ? void executeRuntimeSlashCommand("/model", [], {
+                                toolbar: true,
+                              })
+                            : void executeRuntimeSlashCommand("/thinking")
                         }
                         aria-label={
                           loading

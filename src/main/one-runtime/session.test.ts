@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { Type } from "typebox";
+import { shouldCompact } from "@earendil-works/pi-coding-agent";
 import { createOneSession } from "./session";
 import { startOneWorker } from "./controller";
 import { probeOneProvider } from "./probe";
@@ -937,6 +938,33 @@ describe("One SDK session isolation", () => {
     failedCleanup.cancel();
     await failure;
   }, 30000);
+  it.each([4096, 32768, 1_000_000])(
+    "starts automatic compaction for a %i-token model window at 95%",
+    async (contextWindow) => {
+      dir = await mkdtemp(join(tmpdir(), "agents-one-threshold-"));
+      const { session } = await createOneSession({
+        workspace: dir,
+        stateDir: join(dir, "state"),
+        baseUrl: "http://127.0.0.1:1234/v1",
+        modelId: "fixture",
+        apiKey: "fixture",
+        contextWindow,
+      });
+      try {
+        const settings = session.settingsManager.getCompactionSettings(
+          session.model,
+        );
+        const threshold = Math.ceil((contextWindow * 95) / 100);
+        expect(shouldCompact(threshold - 1, contextWindow, settings)).toBe(
+          false,
+        );
+        expect(shouldCompact(threshold, contextWindow, settings)).toBe(true);
+      } finally {
+        session.dispose();
+      }
+    },
+  );
+
   it("automatically compacts a long session and restores its saved summary", async () => {
     dir = await mkdtemp(join(tmpdir(), "agents-one-compact-"));
     let summaryRequests = 0;

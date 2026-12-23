@@ -1,4 +1,11 @@
-import { render, screen, fireEvent, cleanup } from "@testing-library/react";
+import { createRef } from "react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 // ChatInput pulls translations through useI18n (which requires the i18next
@@ -24,7 +31,7 @@ vi.mock("./hooks/useVoiceInput", () => ({
   }),
 }));
 
-import { ChatInput } from "./ChatInput";
+import { ChatInput, type ChatInputHandle } from "./ChatInput";
 
 afterEach(cleanup);
 
@@ -255,15 +262,101 @@ describe("skill selection in the shared composer", () => {
     fireEvent.change(textarea, { target: { value: "/skill pdf" } });
     expect(screen.getAllByRole("option")).toHaveLength(1);
     fireEvent.keyDown(textarea, { key: "Enter" });
-    expect(textarea.value).toBe("/skill user:pdf ");
+    expect(textarea.value).toBe("");
+    expect(screen.getByText("pdf")).toBeVisible();
     expect(onSubmit).not.toHaveBeenCalled();
-    fireEvent.change(textarea, {
-      target: { value: "/skill user:pdf summarize this" },
-    });
+    fireEvent.change(textarea, { target: { value: "summarize this" } });
     expect(screen.queryByRole("dialog")).toBeNull();
     fireEvent.keyDown(textarea, { key: "Enter" });
     expect(onSubmit).toHaveBeenCalledWith("/skill user:pdf summarize this", []);
   });
+  it("offers bare names without hijacking ordinary messages", () => {
+    const { textarea, onSubmit } = renderInput(commands);
+    fireEvent.change(textarea, { target: { value: "read" } });
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(onSubmit).toHaveBeenCalledWith("read", []);
+    fireEvent.change(textarea, { target: { value: "read today" } });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.change(textarea, { target: { value: "READER" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("reader")).toBeVisible();
+    fireEvent.change(textarea, { target: { value: "pdf" } });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", { name: "common.remove reader" }),
+    );
+    expect(textarea.value).toBe("pdf");
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(onSubmit).toHaveBeenLastCalledWith("pdf", []);
+  });
+
+  it("keeps completion opt-in through composition and Escape", () => {
+    const { textarea, onSubmit } = renderInput(commands);
+    fireEvent.compositionStart(textarea);
+    fireEvent.change(textarea, { target: { value: "pdf" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    fireEvent.compositionEnd(textarea);
+    expect(textarea.value).toBe("pdf");
+    fireEvent.keyDown(textarea, { key: "Escape" });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(onSubmit).toHaveBeenCalledWith("pdf", []);
+  });
+
+  it("keeps the selected route across submission, history and rejected drafts", () => {
+    const ref = createRef<ChatInputHandle>();
+    const { textarea, onSubmit } = renderInput(
+      [
+        ...commands,
+        {
+          ...commands[1],
+          name: "/skill agents-user:reader",
+          skillName: "reader",
+          insertText: "/skill agents-user:reader ",
+          description: "Other reader",
+        },
+      ],
+      { ref },
+    );
+    fireEvent.change(textarea, { target: { value: "rea" } });
+    fireEvent.click(screen.getByRole("option", { name: /Other reader/ }));
+    fireEvent.change(textarea, { target: { value: "summarize" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(onSubmit).toHaveBeenCalledWith(
+      "/skill agents-user:reader summarize",
+      [],
+    );
+    fireEvent.keyDown(textarea, { key: "ArrowUp" });
+    expect(screen.getByText("reader")).toBeVisible();
+    expect(textarea.value).toBe("summarize");
+    act(() => ref.current!.restore("/skill user:pdf revise"));
+    expect(textarea.value).toBe("revise");
+    expect(screen.getByText("pdf")).toBeVisible();
+    textarea.setSelectionRange(0, 0);
+    fireEvent.keyDown(textarea, { key: "Backspace" });
+    expect(screen.queryByText("pdf")).toBeNull();
+    expect(textarea.value).toBe("revise");
+  });
+
+  it("completes native skills with Tab and sends their original invocation", () => {
+    const { textarea, onSubmit } = renderInput([
+      {
+        ...commands[1],
+        name: "/skill:verify",
+        skillName: "verify",
+        insertText: "/skill:verify ",
+      },
+    ]);
+    fireEvent.change(textarea, { target: { value: "ver" } });
+    fireEvent.keyDown(textarea, { key: "Tab" });
+    expect(screen.getByText("verify")).toBeVisible();
+    expect(textarea.value).toBe("");
+    fireEvent.change(textarea, { target: { value: "/test" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(onSubmit).toHaveBeenCalledWith("/skill:verify /test", []);
+  });
+
   it("keeps an unmatched skill query editable and cancellable", () => {
     const { textarea, onSubmit } = renderInput(commands);
     fireEvent.change(textarea, { target: { value: "/skills missing" } });

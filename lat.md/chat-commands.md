@@ -128,7 +128,9 @@ Only a typed `send-prompt` result is permitted to re-enter the normal Runtime ta
 
 ### Runtime skill selection
 
-RuntimeChat uses the shared composer to select callable skills with /skill or /skills, search by name or description, complete a task draft, and submit through the existing Runtime command boundary.
+RuntimeChat lets users pick a callable skill by typing its name or searching names and descriptions with /skill or /skills. The shared composer shows a removable named chip alongside the editable task.
+
+A standalone name prefix of at least two characters opens compact suggestions. Click or Tab completes a choice; Enter accepts an exact name or a keyboard-navigated choice, not an incidental partial word. Escape dismisses suggestions. The chip or Backspace at the start of the task removes the skill without losing the task. [[src/renderer/src/screens/Chat/ChatInput.tsx#ChatInput]] keeps the original command in the draft for submission, history recall and rejected-input recovery; labels never determine the execution route.
 
 Local user and One-owned documents use [[src/main/runtime-skill-prompt.ts#runtimeSkillPrompt]] with the safe One document loader. Configured One plugin choices use [[src/main/runtime-skill-prompt.ts#onePluginSkillCommands]] and [[src/main/runtime-skill-prompt.ts#onePluginSkillPrompt]]; only the selected document is expanded and script execution remains subject to Runtime tools and task permissions. The chat history shows the short invocation while execution receives the document and its resource directory. Native skills keep their native command route. Remote agents offer only skills advertised by their own command catalogue; local documents are not silently sent to remote agents. Typing / opens the currently available command picker. No static metadata panel is inserted into the transcript.
 

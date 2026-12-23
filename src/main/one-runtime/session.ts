@@ -213,10 +213,9 @@ export async function createOneSession(
       images: { autoResize: false },
       compaction: {
         enabled: true,
-        reserveTokens: Math.max(
-          maxTokens,
-          Math.min(8192, Math.floor(contextWindow / 4)),
-        ),
+        // Pi tests used > window - reserve. Include the first token at 95%;
+        // the independent model output ceiling and overflow recovery stay intact.
+        reserveTokens: Math.floor(contextWindow / 20) + 1,
         keepRecentTokens: Math.min(8192, Math.floor(contextWindow / 4)),
       },
       retry: {
