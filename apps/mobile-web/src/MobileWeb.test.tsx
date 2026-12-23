@@ -777,7 +777,8 @@ describe("MobileWeb", () => {
     await screen.findByText("First", { exact: true });
     change("Search models", "Second");
     expect(screen.queryByText("First", { exact: true })).toBeNull();
-    click(/model-a Vision/);
+    // DOM engines differ on whitespace before the inline Vision badge.
+    click(/^model-a\s*Vision$/);
     await screen.findByRole("button", { name: /Choose model.*Second/ });
     expect(screen.queryByText("Change model", { exact: true })).toBeNull();
     expect(screen.queryByText("Recent actions in this tab")).toBeNull();
