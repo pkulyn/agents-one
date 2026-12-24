@@ -1249,6 +1249,13 @@ function Chat({
                 <>
                   <ContextFolderChip
                     contextFolder={contextFolder}
+                    workspaceId={contextWorkspaceId || ""}
+                    branchActive={
+                      active &&
+                      connectionModeLoaded &&
+                      connectionMode === "local"
+                    }
+                    taskRunning={isLoading}
                     show
                     worktreeVisible={worktreeVisible}
                     onPickFolder={handlePickFolder}

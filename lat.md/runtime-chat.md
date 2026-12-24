@@ -783,3 +783,15 @@ A detail read can opt into one live original desktop Run without refreshing ever
 A separate on-demand read uses a saved message ID and delivery hash under both conversation and artifact read scopes. The desktop resolves the original file capability and checks fresh bytes before producing bounded text; no general filesystem or download route is exposed.
 
 Supported mobile reading formats include UTF-8 notes and Markdown, PDF, DOCX, PPTX and XLSX. Office ZIPs have an expansion limit, XML rejects DTDs, and the reader does not execute formulas or follow external content. A Pi RPC state response is a readiness signal, not the start of model inference.
+
+## Answer cards and native commentary
+
+[[src/renderer/src/screens/Chat/MessageRow.tsx#MessageRow]] gives normal agent answers a rounded tinted surface without an accent rail. User bubbles, controls, loading indicators and error messages retain their own styling.
+
+The adapter marks native assistant progress only in the view. [[src/renderer/src/screens/Chat/MessageList.tsx#MessageList]] keeps leading and trailing progress visible as plain text. Commentary between completed trace sections of the same identity expands in sequence with the tools and reasoning, without folding the final answer or crossing a user correction.
+
+## Branch label in chat
+
+[[src/renderer/src/screens/Chat/ContextFolderChip.tsx#ProjectBranch]] shows a read-only branch or short detached revision beside an authorized project. Modified trees add an amber dot; hover reveals the full name even when space is limited.
+
+Only the active chat refreshes on task transitions, focus and a bounded interval. A changed binding unmounts the previous reader. Hidden windows skip probes and missing results take no space.

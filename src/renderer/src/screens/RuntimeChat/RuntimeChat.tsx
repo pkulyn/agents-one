@@ -6386,6 +6386,12 @@ ${reason}`,
                   <>
                     <ContextFolderChip
                       contextFolder={workspace || null}
+                      workspaceId={workspaceId}
+                      branchActive={
+                        active &&
+                        (runtime.location === "local" || Boolean(workspaceId))
+                      }
+                      taskRunning={loading}
                       show={
                         oneWorkspaceInputs ||
                         localFileInputs ||

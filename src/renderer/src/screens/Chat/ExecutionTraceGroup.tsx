@@ -3,12 +3,14 @@ import { ChevronRight } from "../../assets/icons";
 import { useI18n } from "../../components/useI18n";
 import { ReasoningRow, ToolActivityGroup } from "./HistoryRow";
 import {
+  MessageRow,
   AvatarSpacer,
   HermesAvatar,
   formatRuntimeDuration,
 } from "./MessageRow";
 import type {
   ChatMessage,
+  ChatBubbleMessage,
   ChatMessageAgentIdentity,
   ToolCallMessage,
   ToolResultMessage,
@@ -26,6 +28,18 @@ export function isTraceMessage(message: ChatMessage): message is TraceMessage {
   );
 }
 
+type TraceItem =
+  | TraceMessage
+  | (ChatBubbleMessage & { kind: "assistant"; assistantProgress: true });
+export function isTraceItem(message: ChatMessage): message is TraceItem {
+  return (
+    isTraceMessage(message) ||
+    (message.kind === "assistant" &&
+      message.role === "agent" &&
+      message.assistantProgress === true)
+  );
+}
+
 /** One completed execution's optional process, with its answer kept outside. */
 export function ExecutionTraceGroup({
   items,
@@ -34,7 +48,7 @@ export function ExecutionTraceGroup({
   identity,
   onAvatarClick,
 }: {
-  items: TraceMessage[];
+  items: TraceItem[];
   durationMs?: number;
   showAvatar: boolean;
   identity: ChatMessageAgentIdentity;
@@ -48,7 +62,9 @@ export function ExecutionTraceGroup({
   const thoughtCount = items.filter((item) => item.kind === "reasoning").length;
   const callCount = new Set(
     items
-      .filter((item) => item.kind !== "reasoning")
+      .filter(
+        (item) => item.kind === "tool_call" || item.kind === "tool_result",
+      )
       .map((item) => item.callId),
   ).size;
   const rows: React.JSX.Element[] = [];
@@ -56,11 +72,26 @@ export function ExecutionTraceGroup({
   // Keep it mounted after first expansion to preserve the nested open state.
   for (let i = 0; state !== "unopened" && i < items.length; i += 1) {
     const item = items[i];
-    if (item.kind === "reasoning") {
+    if (item.kind === "assistant") {
+      rows.push(
+        <MessageRow
+          key={item.id}
+          msg={item}
+          isLast={false}
+          isLoading={false}
+          showAvatar={false}
+          onApprove={() => {}}
+          onDeny={() => {}}
+        />,
+      );
+    } else if (item.kind === "reasoning") {
       rows.push(<ReasoningRow key={item.id} msg={item} showAvatar={false} />);
     } else {
       const tools: (ToolCallMessage | ToolResultMessage)[] = [];
-      while (i < items.length && items[i].kind !== "reasoning")
+      while (
+        i < items.length &&
+        (items[i].kind === "tool_call" || items[i].kind === "tool_result")
+      )
         tools.push(items[i++] as ToolCallMessage | ToolResultMessage);
       i -= 1;
       rows.push(

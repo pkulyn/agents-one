@@ -52,6 +52,12 @@ The desktop project file viewer renders PDF pages and modern Word, Excel, and Po
 
 [[src/main/ipc/workspace-document-preview.ts#readWorkspaceDocument]] reads only supported formats through the authorized workspace-relative path and caps raw bytes. [[src/renderer/src/screens/Chat/WorkspaceDocumentPreview.tsx]] paginates PDF and slide content and switches worksheets. Office package expansion is bounded, external relationships are ignored, and document content becomes text, tables, or embedded raster images. Older, encrypted, oversized, and unreadable documents show a fallback without interpreting binary data as text.
 
+## Read-only project branch
+
+[[src/main/ipc/project-branch.ts#readProjectBranch]] resolves the exact local root through [[src/main/workspace-authority.ts#resolveAuthorizedChatWorkspace]]. An ID never falls back to the supplied path. The result contains only a branch name or short detached commit, a detached flag and a dirty flag.
+
+The probe requires a standard SHA-1 repository at the project root. On Windows the stable `Git/cmd/git.exe` launcher avoids depending on the internal MinGW or UCRT layout. A fixed Git executable reads the index and objects through isolated temporary metadata with optional locks disabled. Repository config, hooks, external filters, global settings and submodule status are excluded. Dirty status therefore describes ordinary staged, unstaged and untracked files, not custom filter behavior. Missing Git, gitfiles, invalid metadata or failed probes yield no badge. Duplicate probes share a request; at most two Git processes run with a 2.5 second timeout and 1 MiB output limit. [[tests/project-branch.test.ts]] covers authorization, detached and packed refs, dirty state and inert external commands.
+
 ## Registered project update authority
 
 Project metadata updates can rename or pin existing registrations, but cannot create new filesystem authority.

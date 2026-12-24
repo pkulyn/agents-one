@@ -49,6 +49,8 @@ export interface ChatBubbleMessage {
   timestamp?: number;
   /** Renderer-only progress row while a slash command is executing. */
   isSlashLoader?: boolean;
+  /** Native tool-round commentary, not the final answer. */
+  assistantProgress?: boolean;
   /** Platform command/result notices retain their text but not message chrome. */
   isControlMessage?: boolean;
   /** Runtime-provided execution facts retained for optional message metadata. */

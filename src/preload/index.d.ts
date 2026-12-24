@@ -1303,6 +1303,10 @@ interface AgentsOneAPI {
   readDirectory: (
     dirPath: string,
   ) => Promise<{ name: string; isDirectory: boolean }[] | null>;
+  readProjectBranch: (
+    workspaceId: string,
+    folderPath: string,
+  ) => Promise<{ name: string; dirty: boolean; detached: boolean } | null>;
   readWorkspaceDirectory: (
     workspaceId: string,
     relativePath?: string,

@@ -1058,6 +1058,7 @@ it("keeps native assistant commentary between its surrounding tool rounds", () =
   expect(result[1]).toMatchObject({
     role: "agent",
     content: "已核对来源，接下来整理结果。",
+    assistantProgress: true,
     timestamp: 42,
   });
 });

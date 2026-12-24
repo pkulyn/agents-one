@@ -294,6 +294,8 @@ export default {
   recentFolders: "Recently used",
   noRecentFolders: "No recent folders",
   chooseFolder: "Choose folder…",
+  gitBranch: "Git branch",
+  gitDirty: "Uncommitted changes",
   showWorktree: "Show file explorer",
   hideWorktree: "Hide file explorer",
   followUs: {
