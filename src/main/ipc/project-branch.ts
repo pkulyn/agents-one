@@ -23,12 +23,13 @@ function installedGit(): string | undefined {
   const paths =
     process.platform === "win32"
       ? [
-          process.env.ProgramFiles,
+          process.env.ProgramFiles || process.env.PROGRAMFILES,
           process.env.LOCALAPPDATA &&
             join(process.env.LOCALAPPDATA, "Programs"),
         ]
           .filter((base): base is string => !!base && isAbsolute(base))
-          .map((base) => join(base, "Git", "mingw64", "bin", "git.exe"))
+          // Git for Windows 2.56 moved the internal binary from mingw64 to ucrt64.
+          .map((base) => join(base, "Git", "cmd", "git.exe"))
       : ["/usr/bin/git", "/opt/homebrew/bin/git", "/usr/local/bin/git"];
   return paths.find((path) => existsSync(path));
 }
@@ -126,7 +127,7 @@ async function inspect(root: string): Promise<Branch | null> {
         timeout: 2500,
         maxBuffer: 1024 * 1024,
         env: {
-          SystemRoot: process.env.SystemRoot,
+          SystemRoot: process.env.SystemRoot || process.env.SYSTEMROOT,
           GIT_CONFIG_NOSYSTEM: "1",
           GIT_CONFIG_GLOBAL: join(shadow, "config"),
           GIT_ATTR_NOSYSTEM: "1",
