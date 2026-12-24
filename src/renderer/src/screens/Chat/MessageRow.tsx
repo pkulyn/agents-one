@@ -313,10 +313,22 @@ export const MessageRow = memo(function MessageRow({
   const canBranch =
     showMessageChrome && msg.role === "agent" && Boolean(onBranchFromMessage);
 
+  const answerCard =
+    msg.role === "agent" &&
+    !msg.error &&
+    !msg.isControlMessage &&
+    !msg.isSlashLoader &&
+    !msg.assistantProgress;
   const bubble = (
     <div
       className={`chat-bubble chat-bubble-${msg.role}${
-        msg.error ? " chat-bubble-error" : ""
+        msg.error
+          ? " chat-bubble-error"
+          : answerCard
+            ? " chat-answer-card"
+            : msg.assistantProgress
+              ? " chat-agent-progress"
+              : ""
       }`}
     >
       {hasAttachments && (

@@ -1,7 +1,11 @@
 import { memo, useMemo } from "react";
 import { TaskExecutionIndicator } from "./TaskExecutionIndicator";
 import { MessageRow } from "./MessageRow";
-import { ExecutionTraceGroup, isTraceMessage } from "./ExecutionTraceGroup";
+import {
+  ExecutionTraceGroup,
+  isTraceMessage,
+  isTraceItem,
+} from "./ExecutionTraceGroup";
 import { ReasoningRow, ToolActivityGroup } from "./HistoryRow";
 import { ClarifyCard } from "./ClarifyCard";
 import { collapseHistoricalEchoes } from "./messageDedup";
@@ -216,11 +220,14 @@ export const MessageList = memo(function MessageList({
       let end = i + 1;
       while (
         end < visibleMessages.length &&
-        isTraceMessage(visibleMessages[end]) &&
+        isTraceItem(visibleMessages[end]) &&
         identityKey(messageIdentity(visibleMessages[end])) ===
           identityKey(currentIdentity)
       )
         end += 1;
+      // Fold only commentary between two trace sections. A leading or trailing
+      // message must remain visible even when the agent never sends a result.
+      while (end > i + 1 && !isTraceMessage(visibleMessages[end - 1])) end--;
       const following = visibleMessages[end];
       const answer =
         following &&
@@ -238,7 +245,7 @@ export const MessageList = memo(function MessageList({
         rows.push(
           <ExecutionTraceGroup
             key={msg.id}
-            items={visibleMessages.slice(i, end).filter(isTraceMessage)}
+            items={visibleMessages.slice(i, end).filter(isTraceItem)}
             durationMs={answer?.runtimeMeta?.durationMs}
             showAvatar={showAvatar}
             identity={{

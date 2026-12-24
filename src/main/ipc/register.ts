@@ -1,3 +1,4 @@
+import { readProjectBranch } from "./project-branch";
 import { readWorkspaceDocument } from "./workspace-document-preview";
 import {
   getOneProjectMemory,
@@ -2747,6 +2748,11 @@ export function registerIpcHandlers(context: IpcContext): void {
         return null;
       }
     },
+  );
+  ipcMain.handle(
+    "read-project-branch",
+    (_event, workspaceId: string, folderPath: string) =>
+      readProjectBranch(workspaceId, folderPath),
   );
   ipcMain.handle(
     "read-workspace-directory",

@@ -362,6 +362,7 @@ function runtimeEventMessages(
             kind: "assistant",
             role: "agent",
             content: event.detail,
+            assistantProgress: true,
             timestamp: event.createdAt,
           },
           options.agentIdentity,

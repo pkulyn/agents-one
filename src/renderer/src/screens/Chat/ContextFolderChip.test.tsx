@@ -3,6 +3,55 @@ import { describe, expect, it, vi } from "vitest";
 import { ContextFolderChip } from "./ContextFolderChip";
 import { I18nProvider } from "../../components/I18nProvider";
 describe("ContextFolderChip file explorer toggle", () => {
+  it("shows the registered branch, ignores late results and hides non-repositories", async () => {
+    const late = Promise.withResolvers<{
+      name: string;
+      dirty: boolean;
+      detached: boolean;
+    }>();
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce({
+        name: "feature/preview",
+        dirty: true,
+        detached: false,
+      })
+      .mockReturnValueOnce(late.promise)
+      .mockResolvedValue(null);
+    const original = window.agentsOneAPI;
+    vi.stubGlobal("agentsOneAPI", { ...original, readProjectBranch: read });
+    const chip = (id: string): React.JSX.Element => (
+      <I18nProvider>
+        <ContextFolderChip
+          contextFolder="project"
+          workspaceId={id}
+          show
+          worktreeVisible={false}
+          onPickFolder={vi.fn()}
+          onClearFolder={vi.fn()}
+          onToggleWorktree={vi.fn()}
+        />
+      </I18nProvider>
+    );
+    try {
+      const view = render(chip("one"));
+      await screen.findByText("feature/preview");
+      expect(read).toHaveBeenCalledWith("one", "");
+      expect(
+        view.container.querySelector(".chat-project-branch i"),
+      ).not.toBeNull();
+      view.rerender(chip("two"));
+      expect(screen.queryByText("feature/preview")).toBeNull();
+      view.rerender(chip("three"));
+      late.resolve({ name: "obsolete", dirty: false, detached: true });
+      await late.promise;
+      expect(view.container.querySelector(".chat-project-branch")).toBeNull();
+      view.unmount();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   // @lat: [[context-folder#File browser toolbar control]]
   it("opens and closes the file panel independently of folder selection and clearing", () => {
     const toggle = vi.fn(),

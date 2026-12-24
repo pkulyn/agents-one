@@ -21,6 +21,48 @@ describe("MessageList runtime identity and activity markers", () => {
     i18nTestState.locale = "zh-CN";
   });
 
+  it("keeps the introduction and answer outside one expandable completed process", () => {
+    const messages: ChatMessage[] = [
+      { id: "u", role: "user", content: "任务" },
+      {
+        id: "intro",
+        role: "agent",
+        content: "开始核对",
+        assistantProgress: true,
+      },
+      { id: "r1", role: "agent", kind: "reasoning", text: "核对" },
+      {
+        id: "note",
+        role: "agent",
+        kind: "assistant",
+        content: "正在整理",
+        assistantProgress: true,
+      },
+      { id: "r2", role: "agent", kind: "reasoning", text: "输出" },
+      { id: "a", role: "agent", content: "**核对完成**" },
+      { id: "c", role: "agent", content: "控制消息", isControlMessage: true },
+      { id: "e", role: "agent", content: "失败", error: "异常" },
+    ];
+    const { container } = render(
+      <MessageList
+        messages={messages}
+        isLoading={false}
+        toolProgress={null}
+        onApprove={vi.fn()}
+        onDeny={vi.fn()}
+        onClarifyResolved={vi.fn()}
+      />,
+    );
+    expect(container.querySelectorAll(".chat-answer-card")).toHaveLength(1);
+    expect(container.querySelector(".chat-answer-card")).toHaveTextContent(
+      "核对完成",
+    );
+    expect(screen.getByText("开始核对")).toBeVisible();
+    expect(screen.queryByText("正在整理")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /执行过程/ }));
+    expect(screen.getByText("正在整理")).toBeVisible();
+  });
+
   it("keeps the configured avatar on thought rows without a separate platform activity logo", () => {
     const avatar = "data:image/png;base64,YXZhdGFy";
     const messages: ChatMessage[] = [

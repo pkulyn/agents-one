@@ -1,5 +1,5 @@
 import { memo, useState, useEffect, useRef } from "react";
-import { FolderOpen, FolderSearch, X, Check } from "lucide-react";
+import { GitBranch, FolderOpen, FolderSearch, X, Check } from "lucide-react";
 import { useI18n } from "../../components/useI18n";
 
 interface ContextFolderChipProps {
@@ -7,6 +7,9 @@ interface ContextFolderChipProps {
   contextFolder: string | null;
   /** Hidden in remote mode, where the picker browses the wrong machine. */
   show: boolean;
+  workspaceId?: string;
+  branchActive?: boolean;
+  taskRunning?: boolean;
   worktreeVisible: boolean;
   onPickFolder: () => void;
   onClearFolder: () => void;
@@ -17,6 +20,72 @@ interface ContextFolderChipProps {
   }) => void;
   /** Legacy callback kept only for old path-only session bindings. */
   onSelectRecentFolder?: (path: string) => void;
+}
+
+function ProjectBranch({
+  workspaceId,
+  folder,
+  taskRunning,
+}: {
+  workspaceId: string;
+  folder: string;
+  taskRunning: boolean;
+}): React.JSX.Element | null {
+  const { t } = useI18n();
+  const [branch, setBranch] =
+    useState<Awaited<ReturnType<typeof window.agentsOneAPI.readProjectBranch>>>(
+      null,
+    );
+  useEffect(() => {
+    const read = window.agentsOneAPI?.readProjectBranch;
+    if (!read) return;
+    let disposed = false;
+    let pending = false;
+    const refresh = (): void => {
+      if (pending || document.hidden) return;
+      pending = true;
+      void read(workspaceId, workspaceId ? "" : folder)
+        .then((value) => {
+          if (!disposed) setBranch(value);
+        })
+        .catch(() => {
+          if (!disposed) setBranch(null);
+        })
+        .finally(() => {
+          pending = false;
+        });
+    };
+    refresh();
+    const timer = window.setInterval(refresh, taskRunning ? 10000 : 30000);
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [workspaceId, folder, taskRunning]);
+  if (!branch) return null;
+  const label = [
+    branch.detached ? "HEAD" : t("chat.gitBranch"),
+    branch.name,
+    branch.dirty ? t("chat.gitDirty") : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <span
+      className="chat-project-branch"
+      role="img"
+      title={label}
+      aria-label={label}
+    >
+      <GitBranch size={14} aria-hidden="true" />
+      <bdi dir="ltr">{branch.name}</bdi>
+      {branch.dirty && <i aria-hidden="true" />}
+    </span>
+  );
 }
 
 /** Last path segment, for the compact chip label (handles \ and /). */
@@ -32,6 +101,9 @@ function folderName(p: string): string {
  */
 export const ContextFolderChip = memo(function ContextFolderChip({
   contextFolder,
+  workspaceId = "",
+  branchActive = true,
+  taskRunning = false,
   show,
   worktreeVisible,
   onPickFolder,
@@ -217,6 +289,14 @@ export const ContextFolderChip = memo(function ContextFolderChip({
         <FolderOpen size={13} />
         <span className="chat-ctxfolder-name">{folderName(contextFolder)}</span>
       </button>
+      {branchActive && (
+        <ProjectBranch
+          key={JSON.stringify([workspaceId, contextFolder])}
+          workspaceId={workspaceId}
+          folder={contextFolder}
+          taskRunning={taskRunning}
+        />
+      )}
       <button
         className="chat-meta-chip-icon"
         onClick={onClearFolder}

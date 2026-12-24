@@ -276,6 +276,8 @@ export default {
   recentFolders: "最近使用",
   noRecentFolders: "暂无最近文件夹",
   chooseFolder: "选择文件夹…",
+  gitBranch: "Git 分支",
+  gitDirty: "有未提交修改",
   showWorktree: "显示文件浏览器",
   hideWorktree: "隐藏文件浏览器",
   followUs: {

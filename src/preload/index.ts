@@ -1917,6 +1917,11 @@ const agentsOneAPI = {
     dirPath: string,
   ): Promise<{ name: string; isDirectory: boolean }[] | null> =>
     ipcRenderer.invoke("read-directory", dirPath),
+  readProjectBranch: (
+    workspaceId: string,
+    folderPath: string,
+  ): Promise<{ name: string; dirty: boolean; detached: boolean } | null> =>
+    ipcRenderer.invoke("read-project-branch", workspaceId, folderPath),
   readWorkspaceDirectory: (
     workspaceId: string,
     relativePath = "",
