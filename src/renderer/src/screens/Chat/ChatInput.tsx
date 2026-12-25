@@ -29,6 +29,7 @@ import {
   SLASH_COMMAND_VIEWPORT_HEIGHT,
 } from "./slash/virtualSlashCommands";
 import { useInputHistory } from "./hooks/useInputHistory";
+import { VoiceWave } from "./VoiceWave";
 import { useVoiceInput } from "./hooks/useVoiceInput";
 import {
   processFiles,
@@ -884,17 +885,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
             aria-live="polite"
             data-testid="chat-voice-recording-indicator"
           >
-            <span className="chat-voice-wave" aria-hidden="true">
-              <i />
-              <i />
-              <i />
-              <i />
-              <i />
-            </span>
-            <span>{t("chat.voiceRecording")}</span>
-            <span className="chat-voice-recording-hint">
-              {t("chat.voiceRecordingHint")}
-            </span>
+            <span className="chat-voice-label">{t("chat.voiceRecording")}</span>
             <time
               className="chat-voice-recording-time"
               dateTime={`PT${voice.elapsedSeconds}S`}
@@ -907,6 +898,10 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
                 </>
               )}
             </time>
+            <VoiceWave analyser={voice.analyser} />
+            <span className="chat-voice-recording-hint">
+              {t("chat.voiceRecordingHint")}
+            </span>
           </div>
         )}
         <div className="chat-input-wrapper">
