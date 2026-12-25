@@ -6,6 +6,7 @@ const STREAM_SAMPLE_RATE = 16_000;
 export interface UseVoiceInput {
   supported: boolean;
   recording: boolean;
+  analyser: AnalyserNode | null;
   elapsedSeconds: number;
   recordingLimitSeconds: number | null;
   transcribing: boolean;
@@ -62,6 +63,7 @@ export function useVoiceInput(
   // @lat: [[voice-input#Shared composer behavior]]
   const { t } = useI18n();
   const [recording, setRecording] = useState(false);
+  const [analyser, setAnalyser] = useState<AnalyserNode | null>(null);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [transcribing, setTranscribing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -87,6 +89,7 @@ export function useVoiceInput(
     const capture = captureRef.current;
     captureRef.current = null;
     if (!capture) return;
+    setAnalyser(null);
     capture.processor.onaudioprocess = null;
     try {
       capture.source.disconnect();
@@ -219,6 +222,15 @@ export function useVoiceInput(
       recordingStartedAtRef.current = Date.now();
       setElapsedSeconds(0);
       setRecording(true);
+      // A passive tap: source.disconnect() also removes it on capture stop.
+      try {
+        const meter = context.createAnalyser();
+        meter.fftSize = 1024;
+        source.connect(meter);
+        setAnalyser(meter);
+      } catch {
+        // Visual feedback must not interrupt transcription.
+      }
     } catch (cause) {
       if (sessionId) {
         void window.agentsOneAPI.stopStreamingTranscription(
@@ -299,6 +311,7 @@ export function useVoiceInput(
   return {
     supported,
     recording,
+    analyser,
     elapsedSeconds,
     recordingLimitSeconds: null,
     transcribing,

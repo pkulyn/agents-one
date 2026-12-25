@@ -5783,57 +5783,50 @@ body {
   display: flex;
   align-items: center;
   box-sizing: border-box;
-  width: fit-content;
-  max-width: calc(100% - 8px);
-  gap: 8px;
-  min-height: 30px;
-  margin: 6px 4px;
-  padding: 4px 12px;
-  border-radius: 16px;
+  width: 100%;
+  container-type: inline-size;
+  gap: 10px;
+  min-height: 38px;
+  margin: 6px 0;
+  padding: 6px 16px;
+  border: 1px solid color-mix(in srgb, var(--voice-accent) 16%, transparent);
+  border-radius: var(--radius-lg);
   color: var(--text-primary);
-  background: color-mix(in srgb, var(--voice-accent) 7%, transparent);
+  background: color-mix(in srgb, var(--voice-accent) 5%, var(--bg-secondary));
   font-size: 12px;
   white-space: nowrap;
 }
 
-.chat-voice-wave {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  flex: none;
-  height: 18px;
-}
-
-.chat-voice-wave i {
-  width: 3px;
-  height: 6px;
-  border-radius: 99px;
+.chat-voice-label::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 7px;
+  vertical-align: 1px;
+  border-radius: 50%;
   background: var(--voice-accent);
-  transform-origin: center;
-  animation: chatVoiceWave 0.85s ease-in-out infinite alternate;
 }
 
-.chat-voice-wave i:nth-child(2) {
-  height: 12px;
-  animation-delay: 0.1s;
+.chat-voice-wave {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 24px;
+  margin: 0 4px;
+  fill: none;
+  stroke: var(--voice-accent);
+  stroke-width: 1.6;
+  stroke-linejoin: round;
+  opacity: 0.8;
 }
 
-.chat-voice-wave i:nth-child(3) {
-  height: 18px;
-  animation-delay: 0.2s;
-}
-
-.chat-voice-wave i:nth-child(4) {
-  height: 12px;
-  animation-delay: 0.3s;
-}
-
-.chat-voice-wave i:nth-child(5) {
-  animation-delay: 0.4s;
+@container (max-width: 570px) {
+  .chat-voice-recording-hint {
+    display: none;
+  }
 }
 
 .chat-voice-recording-hint {
-  order: 1;
   overflow: hidden;
   text-overflow: ellipsis;
   color: var(--text-secondary);
@@ -5844,23 +5837,6 @@ body {
   color: var(--voice-accent);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .chat-voice-wave i {
-    animation: none;
-  }
-}
-
-@keyframes chatVoiceWave {
-  from {
-    opacity: 0.5;
-    transform: scaleY(0.45);
-  }
-  to {
-    opacity: 1;
-    transform: scaleY(1);
-  }
 }
 
 /* Context-window gauge — circular % ring with a hover/focus tooltip. */
