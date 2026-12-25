@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { voicePath } from "./VoiceWave";
 
 it("returns to a flat line after voice-band input and rejects quiet noise and hum", () => {
-  const tone = (hz: number, amplitude: number) =>
+  const tone = (hz: number, amplitude: number): Float32Array =>
     Float32Array.from(
       { length: 1024 },
       (_, i) => amplitude * Math.sin((2 * Math.PI * hz * i) / 16000),

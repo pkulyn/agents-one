@@ -26,7 +26,11 @@ export function voicePath(samples: Float32Array): string {
   return path + " L128 0";
 }
 
-export function VoiceWave({ analyser }: { analyser: AnalyserNode | null }) {
+export function VoiceWave({
+  analyser,
+}: {
+  analyser: AnalyserNode | null;
+}): React.JSX.Element {
   const line = useRef<SVGPathElement>(null);
   useEffect(() => {
     if (!analyser) return;
